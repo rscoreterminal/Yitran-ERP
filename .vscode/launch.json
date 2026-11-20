@@ -1,0 +1,26 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Run Yitran Attendance",
+      "type": "node",
+      "request": "launch",
+      "runtimeExecutable": "C:/Program Files/WindowsApps/OpenAI.CodexPrimaryRuntime.v26-1118-904-0_26.1118.904.0_x64__3k8sg7r9htsxt/dependencies/node/bin/node.exe",
+      "program": "${workspaceFolder}/server.js",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "skipFiles": [
+        "<node_internals>/**"
+      ],
+      "env": {
+        "DAYMARK_OPEN_BROWSER": "1"
+      },
+      "serverReadyAction": {
+        "pattern": "Daymark is listening on (https?://localhost:[0-9]+)",
+        "uriFormat": "%s",
+        "action": "openExternally",
+        "killOnServerStop": true
+      }
+    }
+  ]
+}
