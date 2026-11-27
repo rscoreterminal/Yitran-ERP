@@ -5,18 +5,19 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { promisify } = require('node:util');
+const { Pool } = require('pg');
 const HOLIDAY_LISTS = require('./holiday-lists.js');
 
 const scrypt = promisify(crypto.scrypt);
 const HOST = process.env.HOST || '0.0.0.0';
 const PORT = Number(process.env.PORT) || 3000;
+const DATABASE_URL = process.env.DATABASE_URL;
 const ROOT = __dirname;
 const DATA_DIRECTORY = process.env.DAYMARK_DATA_DIR
   ? path.resolve(process.env.DAYMARK_DATA_DIR)
-  : process.env.RENDER
-    ? '/var/data'
-    : path.join(ROOT, 'data');
+  : path.join(ROOT, 'data');
 const DATABASE_FILE = path.join(DATA_DIRECTORY, 'attendance.json');
+const POSTGRES_TABLE = 'daymark_app_state';
 const SESSION_COOKIE = 'daymark_session';
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 const RESET_CODE_TTL_MS = 15 * 60 * 1000;
@@ -50,14 +51,31 @@ const CONTENT_TYPES = {
   '.svg': 'image/svg+xml',
 };
 const sessions = new Map();
+let database;
+let postgresPool;
 
-function readDatabase() {
-  fs.mkdirSync(DATA_DIRECTORY, { recursive: true });
+function emptyDatabase() {
+  return { users: [], records: [], customHolidays: [], passwordResetRequests: [] };
+}
+
+function validateDatabase(stored, source) {
+  if (!stored || typeof stored !== 'object' || Array.isArray(stored)
+    || !Array.isArray(stored.users) || !Array.isArray(stored.records)) {
+    throw new Error(`Database at ${source} has an invalid structure.`);
+  }
+  for (const key of ['customHolidays', 'passwordResetRequests']) {
+    if (stored[key] === undefined) stored[key] = [];
+    else if (!Array.isArray(stored[key])) throw new Error(`Database at ${source} has an invalid ${key} list.`);
+  }
+  return stored;
+}
+
+function readFileDatabase() {
   let contents;
   try {
     contents = fs.readFileSync(DATABASE_FILE, 'utf8');
   } catch (error) {
-    if (error.code === 'ENOENT') return { users: [], records: [], customHolidays: [], passwordResetRequests: [] };
+    if (error.code === 'ENOENT') return emptyDatabase();
     throw new Error(`Database could not be read at ${DATABASE_FILE}: ${error.message}`);
   }
 
@@ -67,20 +85,60 @@ function readDatabase() {
   } catch (error) {
     throw new Error(`Database file ${DATABASE_FILE} is not valid JSON: ${error.message}`);
   }
-  if (!stored || typeof stored !== 'object' || Array.isArray(stored)
-    || !Array.isArray(stored.users) || !Array.isArray(stored.records)) {
-    throw new Error(`Database file ${DATABASE_FILE} has an invalid structure.`);
-  }
-  for (const key of ['customHolidays', 'passwordResetRequests']) {
-    if (stored[key] === undefined) stored[key] = [];
-    else if (!Array.isArray(stored[key])) throw new Error(`Database file ${DATABASE_FILE} has an invalid ${key} list.`);
-  }
-  return stored;
+  return validateDatabase(stored, DATABASE_FILE);
 }
 
-let database = readDatabase();
+async function readDatabase() {
+  if (!DATABASE_URL) {
+    if (process.env.RENDER) {
+      throw new Error('DATABASE_URL is required on Render. Configure a PostgreSQL database to keep accounts and attendance data across deploys.');
+    }
+    fs.mkdirSync(DATA_DIRECTORY, { recursive: true });
+    return readFileDatabase();
+  }
 
-function saveDatabase() {
+  postgresPool = new Pool({
+    connectionString: DATABASE_URL,
+    max: 1,
+    connectionTimeoutMillis: 10000,
+  });
+  await postgresPool.query(`
+    CREATE TABLE IF NOT EXISTS ${POSTGRES_TABLE} (
+      id SMALLINT PRIMARY KEY CHECK (id = 1),
+      data JSONB NOT NULL
+    )
+  `);
+
+  const existing = await postgresPool.query(`SELECT data FROM ${POSTGRES_TABLE} WHERE id = 1`);
+  if (existing.rows.length) return validateDatabase(existing.rows[0].data, 'PostgreSQL');
+
+  const initialData = readFileDatabase();
+  const inserted = await postgresPool.query(
+    `INSERT INTO ${POSTGRES_TABLE} (id, data)
+     VALUES (1, $1::jsonb)
+     ON CONFLICT (id) DO NOTHING
+     RETURNING data`,
+    [JSON.stringify(initialData)],
+  );
+  if (inserted.rows.length) return validateDatabase(inserted.rows[0].data, 'PostgreSQL');
+
+  const createdByAnotherInstance = await postgresPool.query(`SELECT data FROM ${POSTGRES_TABLE} WHERE id = 1`);
+  if (!createdByAnotherInstance.rows.length) {
+    throw new Error('The PostgreSQL database row could not be initialized.');
+  }
+  return validateDatabase(createdByAnotherInstance.rows[0].data, 'PostgreSQL');
+}
+
+async function saveDatabase() {
+  if (postgresPool) {
+    await postgresPool.query(
+      `INSERT INTO ${POSTGRES_TABLE} (id, data)
+       VALUES (1, $1::jsonb)
+       ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data`,
+      [JSON.stringify(database)],
+    );
+    return;
+  }
   fs.mkdirSync(DATA_DIRECTORY, { recursive: true });
   const temporaryFile = `${DATABASE_FILE}.tmp`;
   fs.writeFileSync(temporaryFile, JSON.stringify(database), { mode: 0o600 });
@@ -273,7 +331,7 @@ async function handleApi(request, response, url) {
     }
     const admin = { id: `admin-${crypto.randomUUID()}`, name, username, role: 'admin', active: true, ...passwordRecord, createdAt: new Date().toISOString() };
     database.users.push(admin);
-    saveDatabase();
+    await saveDatabase();
     const token = crypto.randomBytes(32).toString('hex');
     sessions.set(token, { userId: admin.id, expiresAt: Date.now() + SESSION_TTL_MS });
     return sendJson(response, 201, { user: publicUser(admin) }, { 'Set-Cookie': sessionCookie(token, request) });
@@ -311,7 +369,7 @@ async function handleApi(request, response, url) {
           expiresAt: Date.now() + RESET_CODE_TTL_MS,
           attempts: 0,
         });
-        saveDatabase();
+        await saveDatabase();
       }
     }
     return sendJson(response, 200, { message: 'If that employee account is active, a reset request has been sent to the administrator.' });
@@ -326,7 +384,7 @@ async function handleApi(request, response, url) {
     const reset = database.passwordResetRequests.find((item) => item.employeeId.toLowerCase() === employeeId.toLowerCase());
     if (!reset || reset.expiresAt <= Date.now() || reset.attempts >= 5) {
       database.passwordResetRequests = database.passwordResetRequests.filter((item) => item !== reset);
-      saveDatabase();
+      await saveDatabase();
       return sendJson(response, 400, { error: 'That reset code is invalid or expired. Ask the administrator for a new code.' });
     }
     reset.attempts += 1;
@@ -335,14 +393,14 @@ async function handleApi(request, response, url) {
     const matches = /^\d{6}$/.test(code) && storedHash.length === submittedHash.length && crypto.timingSafeEqual(storedHash, submittedHash);
     if (!matches) {
       if (reset.attempts >= 5) database.passwordResetRequests = database.passwordResetRequests.filter((item) => item !== reset);
-      saveDatabase();
+      await saveDatabase();
       return sendJson(response, 400, { error: 'That reset code is invalid or expired. Ask the administrator for a new code.' });
     }
     const employee = database.users.find((user) => user.role === 'employee' && user.active && user.id === reset.employeeId);
     if (!employee) return sendJson(response, 400, { error: 'This employee account is not active.' });
     Object.assign(employee, await createPasswordRecord(password));
     database.passwordResetRequests = database.passwordResetRequests.filter((item) => item !== reset);
-    saveDatabase();
+    await saveDatabase();
     return sendJson(response, 200, { message: 'Password changed. Sign in with the new password.' });
   }
 
@@ -379,7 +437,7 @@ async function handleApi(request, response, url) {
     const auth = requireRole(request, response, 'admin');
     if (!auth) return;
     database.passwordResetRequests = database.passwordResetRequests.filter((item) => item.expiresAt > Date.now());
-    saveDatabase();
+    await saveDatabase();
     return sendJson(response, 200, {
       passwordResetRequests: database.passwordResetRequests.map(({ employeeId, employeeName, code, expiresAt }) => ({ employeeId, employeeName, code, expiresAt })),
     });
@@ -399,7 +457,7 @@ async function handleApi(request, response, url) {
     const passwordRecord = await createPasswordRecord(password);
     const employee = { id, name, role: 'employee', active: true, ...passwordRecord, createdAt: new Date().toISOString() };
     database.users.push(employee);
-    saveDatabase();
+    await saveDatabase();
     return sendJson(response, 201, { employee: cleanEmployee(employee) });
   }
 
@@ -416,7 +474,7 @@ async function handleApi(request, response, url) {
     if (!employee.active) {
       for (const session of sessions.values()) if (session.userId === employee.id) session.revoked = true;
     }
-    saveDatabase();
+    await saveDatabase();
     return sendJson(response, 200, { employee: cleanEmployee(employee) });
   }
 
@@ -429,7 +487,7 @@ async function handleApi(request, response, url) {
     database.users.splice(index, 1);
     database.passwordResetRequests = database.passwordResetRequests.filter((item) => item.employeeId !== employeeId);
     for (const [token, session] of sessions) if (session.userId === employeeId) sessions.delete(token);
-    saveDatabase();
+    await saveDatabase();
     return sendJson(response, 200, { ok: true, attendanceHistoryPreserved: true });
   }
 
@@ -442,7 +500,7 @@ async function handleApi(request, response, url) {
     if (!validDate(date) || name.length < 2 || name.length > 100) return sendJson(response, 400, { error: 'Enter a holiday name and valid date.' });
     if (allHolidays().some((holiday) => holiday.date === date)) return sendJson(response, 409, { error: 'A holiday is already set for that date.' });
     database.customHolidays.push({ date, name });
-    saveDatabase();
+    await saveDatabase();
     return sendJson(response, 201, { holidays: allHolidays() });
   }
 
@@ -451,7 +509,7 @@ async function handleApi(request, response, url) {
     const auth = requireRole(request, response, 'admin');
     if (!auth) return;
     database.customHolidays = database.customHolidays.filter((holiday) => holiday.date !== holidayMatch[1]);
-    saveDatabase();
+    await saveDatabase();
     return sendJson(response, 200, { holidays: allHolidays() });
   }
 
@@ -494,7 +552,7 @@ async function handleApi(request, response, url) {
       if (record.checkOut) return sendJson(response, 409, { error: 'You have already checked out today.' });
       record.checkOut = { time: timestamp.time, iso: timestamp.iso, photo: body.photo, locationId: allowed.location.id, locationName: allowed.location.name, distanceMeters: Math.round(allowed.distance) };
     }
-    saveDatabase();
+    await saveDatabase();
     return sendJson(response, 201, { record });
   }
 
@@ -560,8 +618,23 @@ server.on('error', (error) => {
   process.exitCode = 1;
 });
 
-server.listen(PORT, HOST, () => {
-  console.log(`Daymark is listening on http://localhost:${PORT}`);
-  console.log('For employee phones, publish this server behind HTTPS and use that secure address.');
-  openBrowserAfterStart();
+async function startServer() {
+  database = await readDatabase();
+  server.listen(PORT, HOST, () => {
+    console.log(`Daymark is listening on http://localhost:${PORT}`);
+    console.log('For employee phones, publish this server behind HTTPS and use that secure address.');
+    openBrowserAfterStart();
+  });
+}
+
+startServer().catch(async (error) => {
+  console.error('The attendance server could not start:', error.message);
+  if (postgresPool) {
+    try {
+      await postgresPool.end();
+    } catch (closeError) {
+      console.error('Could not close the PostgreSQL connection pool:', closeError.message);
+    }
+  }
+  process.exitCode = 1;
 });

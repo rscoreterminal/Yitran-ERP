@@ -5,5 +5,8 @@
   "description": "Employee attendance with administrator accounts, live selfies, and location zones",
   "scripts": {
     "start": "node server.js"
+  },
+  "dependencies": {
+    "pg": "^8.23.1"
   }
 }

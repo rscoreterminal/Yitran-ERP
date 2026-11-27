@@ -4,16 +4,17 @@ Daymark is a small Node.js attendance website with administrator and employee ac
 
 ## Run on your computer
 
-Requirements: Install Node.js 18 or newer (LTS) and Visual Studio Code. VS Code cannot find Node.js until Node is installed and VS Code is restarted. Download the Windows installer from https://nodejs.org/en/download, keep the default option to add Node to PATH, finish setup, then restart VS Code. npm is not required.
-
-1. Open this folder in Visual Studio Code.
-2. For the simplest start, open **Run and Debug** (Ctrl+Shift+D), choose **Run Yitran Attendance**, and press **F5**. VS Code starts the server and opens the website.
-3. Or double-click `start.bat` from File Explorer; it starts the server and opens your browser.
-4. You can also select **Terminal → New Terminal**, run `node server.js`, then open [http://localhost:3000](http://localhost:3000).
+Requirements: Install Node.js 18 or newer (LTS) and Visual Studio Code. Node.js includes npm, which installs the server's PostgreSQL driver. VS Code cannot find Node.js until Node is installed and VS Code is restarted. Download the Windows installer from https://nodejs.org/en/download, keep the default option to add Node to PATH, finish setup, then restart VS Code.
 
 Do not use VS Code’s generic **Run Code** button on `index.html` or `app.js`; that opens or runs a file directly without the server. The sign-in screen explains the correct startup steps if a file is opened directly.
-5. On first use, create the administrator name, username (or email address), and password.
-6. Sign in as administrator and create each employee with a name, employee ID, and password.
+
+1. Open this folder in Visual Studio Code.
+2. Select **Terminal → New Terminal** and run `npm install` once to install the server dependency.
+3. For the simplest start, open **Run and Debug** (Ctrl+Shift+D), choose **Run Yitran Attendance**, and press **F5**. VS Code starts the server and opens the website.
+4. Or double-click `start.bat` from File Explorer; it starts the server and opens your browser.
+5. You can also run `node server.js` in the terminal, then open [http://localhost:3000](http://localhost:3000).
+6. On first use, create the administrator name, username (or email address), and password.
+7. Sign in as administrator and create each employee with a name, employee ID, and password.
 
 Employees sign in with their employee ID and password. Admins sign in with their admin username or email address and password. Employee accounts cannot access employee management or holiday editing. The server also checks roles for those actions, even if someone changes the page in their browser.
 
@@ -38,19 +39,18 @@ Employee accounts receive only their own attendance records from the server. Emp
 
 Phone browsers require a secure HTTPS website before they allow camera and precise location access. `http://localhost:3000` is for running and setting up the site on the computer itself. To use phones, host the Node server behind an HTTPS reverse proxy and give staff that HTTPS address. Point the proxy to this server on port 3000. Keep the Node server and its `data` folder on a trusted machine; do not expose port 3000 directly to the public internet.
 
-## Deploying on Render with persistent data
+## Deploying on Render with free persistent data
 
-Render's normal service filesystem is temporary. Without a persistent disk, `data/attendance.json` can disappear when the service is replaced or restarted, so the app will show first-time administrator setup again. The server uses `/var/data` automatically on Render; that path is durable only when a Render persistent disk is mounted there.
+Render's free service filesystem is temporary, so its local `data/attendance.json` can disappear on a fresh deploy. For persistent storage without a Render disk, use a free [Neon Postgres](https://neon.com/pricing) database. Neon's free plan currently includes 1 GB of storage per project and scales compute to zero when idle; selfie images count toward the storage limit.
 
-Configure the disk **before creating the administrator account**:
+Configure Neon **before creating the administrator account**:
 
-1. In the Render Dashboard, open the web service and add a persistent disk.
-2. Set its mount path to `/var/data` and choose a size suitable for your attendance history and selfie images.
-3. In the service's environment settings, set `DAYMARK_DATA_DIR` to `/var/data`.
-4. Save the changes and deploy/restart the service.
-5. Complete administrator setup once. Subsequent deploys and service restarts will use the same `attendance.json` on the disk.
+1. Create a Neon free project and copy its pooled PostgreSQL connection string from the **Connect** dialog.
+2. In Render, open the web service's environment settings and add `DATABASE_URL` with the full connection string. Remove `DAYMARK_DATA_DIR` if it is set.
+3. Save and deploy. The server creates its PostgreSQL table automatically. On first initialization, it imports `data/attendance.json` if that file is still available; otherwise, the database starts empty.
+4. Open the app and create the administrator once. Admin and employee accounts, attendance, and holidays will then be stored in Neon and remain available after Render redeploys.
 
-Persistent disks are tied to one Render service instance; keep this service at a single instance. Do not remove or replace the disk without first backing it up. If the service already lost its previous temporary database, adding a disk cannot restore those records; it prevents future loss. If you still have access to the old database, copy `attendance.json` to `/var/data/attendance.json` before relying on the new disk.
+Keep the Render service at one instance. This app maintains its current state in one process and is not designed for multiple instances. Protect the Neon connection string as a secret, and back up your data. If a previous Render deploy already lost its temporary JSON file, Neon cannot recover those accounts or attendance records.
 
 ## Project files
 
@@ -61,6 +61,7 @@ daymark-vscode/
 ├── holiday-lists.js  Tripura and Central Government holidays for 2026
 ├── index.html        Website page structure
 ├── package.json      Start command and project details
+├── yarn.lock         Locked server dependency versions
 ├── README.md         Setup and deployment instructions
 ├── server.js         Accounts, attendance, geofence checks, and web server
 ├── start.bat         Starts the server on Windows without npm
@@ -68,9 +69,9 @@ daymark-vscode/
 └── assets/           Yitran and company logos shown at sign-in
 ```
 
-The server creates `attendance.json` in `DAYMARK_DATA_DIR` the first time it saves information. Locally, the default is `data/attendance.json`; on Render, the default is `/var/data/attendance.json`. This file contains account password hashes, attendance records, and selfie images. Keep it private and back it up securely. On Render, mount a persistent disk at `/var/data`; changing the default path alone does not make temporary storage durable.
+Locally, the server stores its database in `data/attendance.json` by default. On Render, set `DATABASE_URL` to use Neon Postgres; `DAYMARK_DATA_DIR` remains available for local file storage or a mounted persistent disk. The database contains password hashes, attendance records, and selfie images, so protect credentials and back up the data.
 
-The server treats a missing database as a fresh install, but it will stop rather than offer a new administrator setup if an existing database cannot be read or has an invalid structure. This avoids silently replacing damaged data with an empty database.
+The server treats a missing database file or PostgreSQL state row as a fresh install, but it stops rather than offering new administrator setup if existing data cannot be read or has an invalid structure. This avoids silently replacing damaged data with an empty database.
 
 ## Security limits
 

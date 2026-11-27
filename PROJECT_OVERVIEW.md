@@ -11,13 +11,13 @@ The application is intended to run locally or behind an HTTPS reverse proxy. Emp
 - **Runtime:** Node.js 18 or newer
 - **Backend:** Native Node.js HTTP server
 - **Frontend:** HTML, CSS, and vanilla JavaScript
-- **Storage:** JSON file at `data/attendance.json`
+- **Storage:** Local JSON file at `data/attendance.json`; PostgreSQL JSONB via `DATABASE_URL` on Render
 - **Password hashing:** Node.js `crypto.scrypt`
 - **Sessions:** In-memory session map with HTTP-only cookies
 - **Geolocation:** Browser Geolocation API
 - **Camera:** Browser MediaDevices `getUserMedia` API
 
-There are no third-party npm dependencies.
+The server uses the `pg` npm package to connect to PostgreSQL when `DATABASE_URL` is configured.
 
 ## Repository structure
 
@@ -54,10 +54,10 @@ Important server responsibilities include:
 - Holiday storage and merging
 - Attendance record creation
 - Haversine geofence calculation
-- JSON database reads and atomic JSON writes
+- Local JSON database reads and atomic writes, or PostgreSQL JSONB persistence
 - Static file serving with security headers
 
-The server listens on `0.0.0.0:3000` by default. It can be configured with the `HOST` and `PORT` environment variables. Runtime data is stored in `data/attendance.json` locally, `/var/data/attendance.json` on Render, or in a custom directory selected with `DAYMARK_DATA_DIR`. Render's `/var/data` path is durable only when a persistent disk is mounted there.
+The server listens on `0.0.0.0:3000` by default. It can be configured with the `HOST` and `PORT` environment variables. Locally, runtime data is stored in `data/attendance.json` by default or in a custom directory selected with `DAYMARK_DATA_DIR`. On Render, set `DATABASE_URL` to use persistent PostgreSQL storage; the server requires this setting on Render rather than silently using temporary local storage.
 
 ### `app.js`
 
@@ -98,7 +98,7 @@ This file seeds 2026 holidays for:
 - Tripura State public holidays
 - Compulsory Central Government holidays for Central Government offices in Tripura
 
-The browser and server each load the holiday list. Custom holidays are stored with the other runtime data in `attendance.json`.
+The browser and server each load the holiday list. Custom holidays are stored with the other runtime data.
 
 ### `styles.css`
 
@@ -210,7 +210,7 @@ The application does not send SMS or email.
 
 ## Data model
 
-The generated `data/attendance.json` file contains:
+The local `data/attendance.json` file, or the PostgreSQL JSONB record when `DATABASE_URL` is configured, contains:
 
 - `users`
 - `records`
@@ -221,7 +221,7 @@ Each user includes role, name or username, active status, password salt and hash
 
 Attendance records contain employee identity, date, status, check-in details, and optional check-out details. Check-in and check-out details include time, ISO timestamp, base64 JPEG selfie, location ID/name, and distance.
 
-The database file contains sensitive account and selfie data. It is ignored by Git and should be kept private and backed up securely.
+The database contains sensitive account and selfie data. Local database files are ignored by Git; hosted database credentials must remain private, and the data should be backed up securely.
 
 ## Running the project
 
@@ -247,20 +247,20 @@ node server.js
 
 Then open `http://localhost:3000`.
 
-The VS Code launch configuration sets `DAYMARK_OPEN_BROWSER=1`. The server also accepts `PORT`, `HOST`, and `DAYMARK_DATA_DIR` environment variables.
+The VS Code launch configuration sets `DAYMARK_OPEN_BROWSER=1`. The server also accepts `PORT`, `HOST`, `DAYMARK_DATA_DIR`, and `DATABASE_URL` environment variables.
 
 ## Deployment considerations
 
 - Employee phones need HTTPS for camera and location access.
 - The default localhost setup is suitable for local testing only.
 - Put the Node server behind an HTTPS reverse proxy for phone use.
-- On Render, mount a persistent disk at `/var/data` and set `DAYMARK_DATA_DIR=/var/data`; without the disk, filesystem data is temporary and administrator setup will reappear after data loss.
-- Keep the Render service at one instance when using its persistent disk.
+- On Render, set `DATABASE_URL` to a persistent PostgreSQL database; the service will refuse to start without it, rather than silently losing accounts in Render's temporary filesystem.
+- Keep the Render service at one instance because the application writes its full state as a single JSON document.
 - Do not expose port 3000 directly to the public internet.
-- Keep the server and `data/attendance.json` on a trusted machine.
+- Keep the server and its database on trusted infrastructure.
 - Browser GPS data and camera images are not strong proof of physical presence or a live person; a managed mobile application or trusted hardware would provide stronger attestation.
 - Session state is held in memory, so sessions end when the server restarts.
-- The JSON file is not a production database and does not provide concurrent transaction guarantees.
+- The single JSON state document does not provide concurrent transaction guarantees and is intended for a single server instance.
 
 ## Known naming and configuration notes
 
@@ -268,5 +268,5 @@ The VS Code launch configuration sets `DAYMARK_OPEN_BROWSER=1`. The server also 
 - `server.js` defaults to port `3000`.
 - The VS Code launch configuration opens the server through the launch configuration.
 - `start.bat` currently prints `http://localhost:4000` while the server default is `3000`; unless `PORT` is changed elsewhere, the actual server URL is `http://localhost:3000`.
-- The package has a `npm start` script mapped to `node server.js`, although it also works without npm installed.
-- A missing database file means first-time setup; an unreadable or malformed existing database stops server startup instead of silently appearing as a new installation.
+- The package has a `npm start` script mapped to `node server.js`; after installing dependencies, the server can also be started with `node server.js`.
+- A missing database file or PostgreSQL state row means first-time setup; an unreadable or malformed database stops startup instead of silently appearing as a new installation.
