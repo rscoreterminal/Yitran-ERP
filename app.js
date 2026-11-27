@@ -20,6 +20,7 @@ let pendingPhoto = '';
 let cameraLocationPromise = null;
 let cameraLocationReady = false;
 let calendarMonth = new Date();
+let toastTimeout = null;
 
 class ApiError extends Error {
   constructor(message, status, payload) {
@@ -59,6 +60,25 @@ function requestOptions(method, body) {
   return { method, body: body === undefined ? undefined : JSON.stringify(body) };
 }
 
+async function withFormBusy(form, button, busyText, action) {
+  if (form.dataset.busy === 'true') return;
+  const buttons = [...form.querySelectorAll('button')];
+  const originalDisabled = buttons.map((item) => item.disabled);
+  const originalText = button.textContent;
+  form.dataset.busy = 'true';
+  form.setAttribute('aria-busy', 'true');
+  buttons.forEach((item) => { item.disabled = true; });
+  button.textContent = busyText;
+  try {
+    return await action();
+  } finally {
+    buttons.forEach((item, index) => { item.disabled = originalDisabled[index]; });
+    button.textContent = originalText;
+    form.removeAttribute('aria-busy');
+    delete form.dataset.busy;
+  }
+}
+
 function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, (character) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -95,7 +115,11 @@ function showToast(message) {
   const toast = $('#toast');
   toast.textContent = message;
   toast.classList.add('visible');
-  window.setTimeout(() => toast.classList.remove('visible'), 3000);
+  if (toastTimeout) window.clearTimeout(toastTimeout);
+  toastTimeout = window.setTimeout(() => {
+    toast.classList.remove('visible');
+    toastTimeout = null;
+  }, 3000);
 }
 
 function setAuthMode(needsSetup) {
@@ -116,7 +140,11 @@ function setAuthMode(needsSetup) {
 function setLoginRole(role) {
   loginRole = role;
   const admin = role === 'admin';
-  $$('.auth-role-button').forEach((button) => button.classList.toggle('active', button.dataset.loginRole === role));
+  $$('.auth-role-button').forEach((button) => {
+    const active = button.dataset.loginRole === role;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
+  });
   $('#loginIdLabel').textContent = admin ? 'Administrator username or email' : 'Employee ID';
   $('#loginId').placeholder = admin ? 'Enter administrator username or email' : 'Enter your employee ID';
   $('#authTitle').textContent = admin ? 'Administrator sign in' : 'Employee sign in';
@@ -177,15 +205,24 @@ async function openWorkspace() {
   $('#accountAvatar').textContent = currentUser.role === 'admin' ? 'AD' : currentUser.name.split(/\s+/).map((part) => part[0]).join('').slice(0, 2).toUpperCase();
 
   const admin = currentUser.role === 'admin';
+  $('#searchInput').value = '';
+  $('#statusFilter').value = 'all';
+  $('#allSearchInput').value = '';
+  $('#recordFromDate').value = '';
+  $('#recordToDate').value = '';
   $$('.admin-only').forEach((element) => { element.hidden = !admin; });
   $$('.employee-only').forEach((element) => { element.hidden = admin; });
   $('.stats-grid').hidden = !admin;
-  $('.table-tools').hidden = !admin;
+  $('#todayTableTools').hidden = !admin;
   $('#todayRecordsTitle').textContent = admin ? 'Today’s attendance' : 'My attendance today';
   $('#allRecordsTitle').textContent = admin ? 'All attendance records' : 'My attendance history';
   $('#attendancePageDescription').textContent = admin
     ? 'Review employee check-in and check-out times.'
     : 'Review your own check-in and check-out times.';
+  $('#overviewTitle').textContent = admin ? 'Attendance overview' : 'Your attendance';
+  $('#overviewDescription').textContent = admin
+    ? 'Monitor today’s team attendance and account activity.'
+    : 'Check in securely and keep track of your workday.';
   $('#signedInEmployee').textContent = currentUser.name;
   const locationNames = locations.map((location) => location.name).join(' or ');
   $('#locationStatus').textContent = `Within 500 m of ${locationNames}. Location permission is required.`;
@@ -253,7 +290,8 @@ function renderTodayTable() {
   const status = $('#statusFilter').value;
   const filtered = todayRecords().filter((record) => {
     const matchesName = record.employeeName.toLowerCase().includes(search);
-    return matchesName && (status === 'all' || record.status === status);
+    const recordStatus = record.checkOut ? 'complete' : 'working';
+    return matchesName && (status === 'all' || recordStatus === status);
   });
   $('#todayRows').innerHTML = filtered.map((record) => `
     <tr>
@@ -267,18 +305,31 @@ function renderTodayTable() {
 }
 
 function renderAllRecords() {
-  const sorted = [...records].sort((left, right) => `${right.date}${right.checkIn?.iso || ''}`.localeCompare(`${left.date}${left.checkIn?.iso || ''}`));
-  $('#allRecordCount').textContent = `${records.length} total`;
-  $('#allRows').innerHTML = sorted.map((record, index) => `
+  const filtered = filteredRecords();
+  const filtersActive = Boolean($('#allSearchInput').value.trim() || $('#recordFromDate').value || $('#recordToDate').value);
+  $('#allRecordCount').textContent = filtersActive ? `${filtered.length} shown · ${records.length} total` : `${records.length} total`;
+  $('#allRows').innerHTML = filtered.map((record) => `
     <tr>
       <td>${displayDate(record.date)}</td>
       <td class="name">${escapeHtml(record.employeeName)}</td>
       <td>${escapeHtml(record.checkIn?.time || '—')}</td>
       <td>${escapeHtml(record.checkOut?.time || '—')}</td>
       <td><span class="status-pill">${record.checkOut ? 'Shift complete' : 'Checked in'}</span></td>
-      <td><button class="text-button selfie-view" data-index="${index}">View</button></td>
+      <td><button class="text-button selfie-view" type="button">View</button></td>
     </tr>`).join('') || '<tr><td colspan="6" class="empty-state">No attendance records yet.</td></tr>';
-  $$('.selfie-view').forEach((button) => button.addEventListener('click', () => showRecordSelfies(sorted[Number(button.dataset.index)])));
+  if (!filtered.length && records.length) $('#allRows').innerHTML = '<tr><td colspan="6" class="empty-state">No attendance records match these filters.</td></tr>';
+  $$('.selfie-view').forEach((button, index) => button.addEventListener('click', () => showRecordSelfies(filtered[index])));
+}
+
+function filteredRecords() {
+  const search = $('#allSearchInput').value.trim().toLowerCase();
+  const fromDate = $('#recordFromDate').value;
+  const toDate = $('#recordToDate').value;
+  return records.filter((record) => {
+    const matchesSearch = !search || record.employeeName.toLowerCase().includes(search)
+      || record.employeeId.toLowerCase().includes(search);
+    return matchesSearch && (!fromDate || record.date >= fromDate) && (!toDate || record.date <= toDate);
+  }).sort((left, right) => `${right.date}${right.checkIn?.iso || ''}`.localeCompare(`${left.date}${left.checkIn?.iso || ''}`));
 }
 
 function showRecordSelfies(record) {
@@ -378,10 +429,22 @@ function renderHolidayList() {
 function setPage(pageId) {
   if (['employees', 'holidays'].includes(pageId) && currentUser?.role !== 'admin') return;
   $$('.page').forEach((page) => page.classList.toggle('active', page.id === pageId));
-  $$('.nav-button').forEach((button) => button.classList.toggle('active', button.dataset.page === pageId));
+  $$('.nav-button').forEach((button) => {
+    const active = button.dataset.page === pageId;
+    button.classList.toggle('active', active);
+    if (active) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+  });
   $('#breadcrumbPage').textContent = ({ overview: 'Overview', attendance: 'Attendance', employees: 'Employees', holidays: 'Holidays & Sundays' })[pageId];
-  $('#sidebar').classList.remove('open');
+  setSidebarOpen(false);
   window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function setSidebarOpen(isOpen) {
+  $('#sidebar').classList.toggle('open', isOpen);
+  $('#sidebarBackdrop').hidden = !isOpen;
+  $('#menuButton').setAttribute('aria-expanded', String(isOpen));
+  $('#menuButton').setAttribute('aria-label', isOpen ? 'Close menu' : 'Open menu');
 }
 
 function currentLocation() {
@@ -407,18 +470,23 @@ async function beginCameraAction(action) {
   $('#cameraDescription').textContent = 'Take a live camera selfie from either approved location.';
   cameraDialog.showModal();
   cameraLocationReady = false;
-  cameraLocationPromise = currentLocation();
-  cameraLocationPromise.then(() => {
+  $('#cameraStatus').textContent = 'Waiting for camera and location permissions…';
+  $('#cameraError').textContent = '';
+  const locationPromise = currentLocation();
+  cameraLocationPromise = locationPromise;
+  locationPromise.then(() => {
+    if (cameraLocationPromise !== locationPromise) return;
     cameraLocationReady = true;
-    $('#cameraError').textContent = 'Location is ready. Take your selfie while you are at the work site.';
     updateTakePhotoAvailability();
   }).catch((error) => {
+    if (cameraLocationPromise !== locationPromise) return;
     cameraLocationReady = false;
     $('#cameraError').textContent = error.message;
     updateTakePhotoAvailability();
   });
   if (!navigator.mediaDevices?.getUserMedia) {
     $('#cameraError').textContent = 'Camera access needs HTTPS, or localhost during development.';
+    $('#cameraStatus').textContent = 'Camera is unavailable in this browser context.';
     return;
   }
   try {
@@ -436,11 +504,20 @@ async function beginCameraAction(action) {
     $('#cameraError').textContent = error.name === 'NotAllowedError'
       ? 'Camera permission was denied. Allow camera access in browser settings and try again.'
       : 'Could not open the camera. Check that it is available and not in use by another app.';
+    updateTakePhotoAvailability();
   }
 }
 
 function updateTakePhotoAvailability() {
-  $('#takePhotoButton').disabled = !cameraStream || !cameraVideo.videoWidth || !cameraLocationReady;
+  const cameraReady = Boolean(cameraStream && cameraVideo.videoWidth);
+  $('#takePhotoButton').disabled = !cameraReady || !cameraLocationReady;
+  $('#cameraStatus').textContent = cameraReady && cameraLocationReady
+    ? 'Camera and location are ready. Take your selfie while you are at the work site.'
+    : cameraReady
+      ? 'Camera ready. Waiting for location permission…'
+      : cameraLocationReady
+        ? 'Location ready. Starting camera preview…'
+        : 'Waiting for camera and location permissions…';
 }
 
 function resetCameraDialog() {
@@ -448,6 +525,7 @@ function resetCameraDialog() {
   cameraVideo.hidden = true;
   capturedImage.hidden = true;
   cameraPlaceholder.hidden = false;
+  $('#cameraStatus').textContent = '';
   $('#cameraError').textContent = '';
   $('#takePhotoButton').hidden = false;
   $('#takePhotoButton').disabled = true;
@@ -478,6 +556,7 @@ async function takeLivePhoto() {
   $('#takePhotoButton').disabled = true;
   $('#takePhotoButton').textContent = 'Saving attendance…';
   $('#cameraDescription').textContent = 'Checking location and saving your selfie…';
+  $('#cameraStatus').textContent = 'Saving attendance…';
   stopCamera();
 
   try {
@@ -495,6 +574,7 @@ async function takeLivePhoto() {
   } catch (error) {
     $('#cameraError').textContent = error.message;
     $('#cameraDescription').textContent = 'Your photo was not recorded. Retake it after checking your location and permissions.';
+    $('#cameraStatus').textContent = 'Attendance was not saved. Retake your selfie to try again.';
     $('#takePhotoButton').textContent = 'Retake live selfie';
     $('#takePhotoButton').disabled = true;
     $('#retakeButton').hidden = false;
@@ -524,11 +604,14 @@ function openFormDialog({ title, description, fields, submitText, onSubmit }) {
     if (event.submitter?.value === 'cancel') return;
     event.preventDefault();
     const data = Object.fromEntries(new FormData(form).entries());
-    try {
-      if (await onSubmit(data)) $('#formDialog').close();
-    } catch (error) {
-      $('#dialogError').textContent = error.message;
-    }
+    const submitButton = event.submitter || form.querySelector('.button.primary[type="submit"]');
+    await withFormBusy(form, submitButton, 'Saving…', async () => {
+      try {
+        if (await onSubmit(data)) $('#formDialog').close();
+      } catch (error) {
+        $('#dialogError').textContent = error.message;
+      }
+    });
   };
   $('#formDialog').showModal();
 }
@@ -609,9 +692,14 @@ async function removeHoliday(date) {
 }
 
 function exportCsv() {
+  const exportRecords = $('#attendance').classList.contains('active') ? filteredRecords() : records;
+  if (!exportRecords.length) {
+    showToast('No attendance records to export.');
+    return;
+  }
   const rows = [
     ['Date', 'Employee ID', 'Employee', 'Check-in', 'Check-in site', 'Check-out', 'Check-out site'],
-    ...records.map((record) => [record.date, record.employeeId, record.employeeName,
+    ...exportRecords.map((record) => [record.date, record.employeeId, record.employeeName,
       record.checkIn?.time || '', record.checkIn?.locationName || '',
       record.checkOut?.time || '', record.checkOut?.locationName || '']),
   ];
@@ -620,7 +708,8 @@ function exportCsv() {
   link.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
   link.download = 'daymark-attendance.csv';
   link.click();
-  URL.revokeObjectURL(link.href);
+  const downloadUrl = link.href;
+  window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 0);
 }
 
 async function signOut() {
@@ -636,14 +725,18 @@ async function signOut() {
 function attachEvents() {
   $('#loginForm').addEventListener('submit', async (event) => {
     event.preventDefault();
+    const form = event.currentTarget;
+    const submitButton = event.submitter || form.querySelector('button[type="submit"]');
     $('#loginError').textContent = '';
-    const values = Object.fromEntries(new FormData(event.currentTarget).entries());
-    try {
-      await api('/api/login', requestOptions('POST', { ...values, role: loginRole }));
-      await openWorkspace();
-    } catch (error) {
-      $('#loginError').textContent = error.message;
-    }
+    const values = Object.fromEntries(new FormData(form).entries());
+    await withFormBusy(form, submitButton, 'Signing in…', async () => {
+      try {
+        await api('/api/login', requestOptions('POST', { ...values, role: loginRole }));
+        await openWorkspace();
+      } catch (error) {
+        $('#loginError').textContent = error.message;
+      }
+    });
   });
   $$('.auth-role-button').forEach((button) => button.addEventListener('click', () => setLoginRole(button.dataset.loginRole)));
   $('#forgotPasswordButton').addEventListener('click', () => {
@@ -668,48 +761,58 @@ function attachEvents() {
       $('#resetError').textContent = 'Enter your employee ID.';
       return;
     }
-    try {
-      const result = await api('/api/password-reset/request', requestOptions('POST', { employeeId }));
-      $('#resetRequestMessage').textContent = result.message;
-      $('#resetCodeFields').hidden = false;
-      $('#resetCode').required = true;
-      $('#resetNewPassword').required = true;
-    } catch (error) {
-      $('#resetError').textContent = error.message;
-    }
+    await withFormBusy($('#forgotPasswordForm'), $('#sendResetCodeButton'), 'Sending…', async () => {
+      try {
+        const result = await api('/api/password-reset/request', requestOptions('POST', { employeeId }));
+        $('#resetRequestMessage').textContent = result.message;
+        $('#resetCodeFields').hidden = false;
+        $('#resetCode').required = true;
+        $('#resetNewPassword').required = true;
+      } catch (error) {
+        $('#resetError').textContent = error.message;
+      }
+    });
   });
   $('#forgotPasswordForm').addEventListener('submit', async (event) => {
     event.preventDefault();
+    const form = event.currentTarget;
+    const submitButton = event.submitter || form.querySelector('button[type="submit"]');
     $('#resetError').textContent = '';
     const employeeId = $('#resetEmployeeId').value.trim();
-    try {
-      const result = await api('/api/password-reset/complete', requestOptions('POST', {
-        employeeId,
-        code: $('#resetCode').value.trim(),
-        password: $('#resetNewPassword').value,
-      }));
-      $('#forgotPasswordForm').reset();
-      $('#resetCodeFields').hidden = true;
-      $('#forgotPasswordForm').hidden = true;
-      $('#loginForm').hidden = false;
-      $('#authTitle').textContent = 'Sign in';
-      $('#authDescription').textContent = 'Employees sign in with their employee ID. Admins sign in with their username.';
-      $('#loginId').value = employeeId;
-      $('#loginError').textContent = result.message;
-    } catch (error) {
-      $('#resetError').textContent = error.message;
-    }
+    await withFormBusy(form, submitButton, 'Changing password…', async () => {
+      try {
+        const result = await api('/api/password-reset/complete', requestOptions('POST', {
+          employeeId,
+          code: $('#resetCode').value.trim(),
+          password: $('#resetNewPassword').value,
+        }));
+        form.reset();
+        $('#resetCodeFields').hidden = true;
+        form.hidden = true;
+        $('#loginForm').hidden = false;
+        $('#authTitle').textContent = 'Sign in';
+        $('#authDescription').textContent = 'Employees sign in with their employee ID. Admins sign in with their username or email.';
+        $('#loginId').value = employeeId;
+        $('#loginError').textContent = result.message;
+      } catch (error) {
+        $('#resetError').textContent = error.message;
+      }
+    });
   });
   $('#setupForm').addEventListener('submit', async (event) => {
     event.preventDefault();
+    const form = event.currentTarget;
+    const submitButton = event.submitter || form.querySelector('button[type="submit"]');
     $('#setupError').textContent = '';
-    const values = Object.fromEntries(new FormData(event.currentTarget).entries());
-    try {
-      await api('/api/setup', requestOptions('POST', values));
-      await openWorkspace();
-    } catch (error) {
-      $('#setupError').textContent = error.message;
-    }
+    const values = Object.fromEntries(new FormData(form).entries());
+    await withFormBusy(form, submitButton, 'Creating account…', async () => {
+      try {
+        await api('/api/setup', requestOptions('POST', values));
+        await openWorkspace();
+      } catch (error) {
+        $('#setupError').textContent = error.message;
+      }
+    });
   });
 
   $$('.nav-button').forEach((button) => button.addEventListener('click', () => setPage(button.dataset.page)));
@@ -719,6 +822,7 @@ function attachEvents() {
   $('#takePhotoButton').addEventListener('click', takeLivePhoto);
   $('#retakeButton').addEventListener('click', reopenCamera);
   $('#cameraDialog').addEventListener('close', resetCameraDialog);
+  cameraVideo.addEventListener('loadedmetadata', updateTakePhotoAvailability);
   $('#formDialog').addEventListener('close', () => { $('#formDialogContent').onsubmit = null; });
   $('#signOutButton').addEventListener('click', signOut);
   $('#addEmployeeButton').addEventListener('click', addEmployee);
@@ -726,11 +830,31 @@ function attachEvents() {
   $('#refreshResetRequestsButton').addEventListener('click', refreshPasswordResetRequests);
   $('#searchInput').addEventListener('input', renderTodayTable);
   $('#statusFilter').addEventListener('change', renderTodayTable);
+  $('#allSearchInput').addEventListener('input', renderAllRecords);
+  $('#recordFromDate').addEventListener('change', renderAllRecords);
+  $('#recordToDate').addEventListener('change', renderAllRecords);
+  $('#clearRecordFilters').addEventListener('click', () => {
+    $('#allSearchInput').value = '';
+    $('#recordFromDate').value = '';
+    $('#recordToDate').value = '';
+    renderAllRecords();
+  });
   $('#previousMonth').addEventListener('click', () => { calendarMonth.setMonth(calendarMonth.getMonth() - 1); renderCalendar(); });
   $('#nextMonth').addEventListener('click', () => { calendarMonth.setMonth(calendarMonth.getMonth() + 1); renderCalendar(); });
   $('#exportButton').addEventListener('click', exportCsv);
   $('#exportAllButton').addEventListener('click', exportCsv);
-  $('#menuButton').addEventListener('click', () => $('#sidebar').classList.toggle('open'));
+  $('#menuButton').addEventListener('click', () => {
+    setSidebarOpen(!$('#sidebar').classList.contains('open'));
+  });
+  $('#sidebarBackdrop').addEventListener('click', () => {
+    setSidebarOpen(false);
+    $('#menuButton').focus();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || !$('#sidebar').classList.contains('open')) return;
+    setSidebarOpen(false);
+    $('#menuButton').focus();
+  });
 }
 
 attachEvents();
