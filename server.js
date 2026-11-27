@@ -13,7 +13,9 @@ const PORT = Number(process.env.PORT) || 3000;
 const ROOT = __dirname;
 const DATA_DIRECTORY = process.env.DAYMARK_DATA_DIR
   ? path.resolve(process.env.DAYMARK_DATA_DIR)
-  : path.join(ROOT, 'data');
+  : process.env.RENDER
+    ? '/var/data'
+    : path.join(ROOT, 'data');
 const DATABASE_FILE = path.join(DATA_DIRECTORY, 'attendance.json');
 const SESSION_COOKIE = 'daymark_session';
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
@@ -51,17 +53,29 @@ const sessions = new Map();
 
 function readDatabase() {
   fs.mkdirSync(DATA_DIRECTORY, { recursive: true });
+  let contents;
   try {
-    const stored = JSON.parse(fs.readFileSync(DATABASE_FILE, 'utf8'));
-    if (!Array.isArray(stored.users)) stored.users = [];
-    if (!Array.isArray(stored.records)) stored.records = [];
-    if (!Array.isArray(stored.customHolidays)) stored.customHolidays = [];
-    if (!Array.isArray(stored.passwordResetRequests)) stored.passwordResetRequests = [];
-    return stored;
+    contents = fs.readFileSync(DATABASE_FILE, 'utf8');
   } catch (error) {
-    if (error.code !== 'ENOENT') console.error('Database could not be read; starting with a new one.', error);
-    return { users: [], records: [], customHolidays: [], passwordResetRequests: [] };
+    if (error.code === 'ENOENT') return { users: [], records: [], customHolidays: [], passwordResetRequests: [] };
+    throw new Error(`Database could not be read at ${DATABASE_FILE}: ${error.message}`);
   }
+
+  let stored;
+  try {
+    stored = JSON.parse(contents);
+  } catch (error) {
+    throw new Error(`Database file ${DATABASE_FILE} is not valid JSON: ${error.message}`);
+  }
+  if (!stored || typeof stored !== 'object' || Array.isArray(stored)
+    || !Array.isArray(stored.users) || !Array.isArray(stored.records)) {
+    throw new Error(`Database file ${DATABASE_FILE} has an invalid structure.`);
+  }
+  for (const key of ['customHolidays', 'passwordResetRequests']) {
+    if (stored[key] === undefined) stored[key] = [];
+    else if (!Array.isArray(stored[key])) throw new Error(`Database file ${DATABASE_FILE} has an invalid ${key} list.`);
+  }
+  return stored;
 }
 
 let database = readDatabase();
@@ -221,6 +235,20 @@ function validDate(value) {
     && !Number.isNaN(new Date(`${value}T12:00:00Z`).valueOf());
 }
 
+function validAdminUsername(value) {
+  if (/^[a-z0-9._-]{3,30}$/.test(value)) return true;
+  if (value.length > 254) return false;
+
+  const parts = value.split('@');
+  if (parts.length !== 2 || parts[0].length > 64 || parts[1].length > 253) return false;
+  const localPartPattern = /^[a-z0-9!#$%&'*+\/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+\/=?^_`{|}~-]+)*$/;
+  if (!localPartPattern.test(parts[0])) return false;
+
+  const labels = parts[1].split('.');
+  return labels.length >= 2 && labels.every((label) => label.length > 0 && label.length <= 63
+    && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label));
+}
+
 async function handleApi(request, response, url) {
   const { pathname } = url;
   if (request.method === 'GET' && pathname === '/api/config') {
@@ -236,10 +264,13 @@ async function handleApi(request, response, url) {
     const name = String(body.name || '').trim();
     const username = String(body.username || '').trim().toLowerCase();
     const password = String(body.password || '');
-    if (name.length < 2 || !/^[a-z0-9._-]{3,30}$/.test(username) || password.length < 10) {
-      return sendJson(response, 400, { error: 'Enter a name, a username (3–30 letters, numbers, . _ or -), and a password of at least 10 characters.' });
+    if (name.length < 2 || !validAdminUsername(username) || password.length < 10) {
+      return sendJson(response, 400, { error: 'Enter a name, a username (3–30 letters, numbers, . _ or -) or a valid email address, and a password of at least 10 characters.' });
     }
     const passwordRecord = await createPasswordRecord(password);
+    if (database.users.some((user) => user.role === 'admin')) {
+      return sendJson(response, 409, { error: 'Administrator setup has already been completed.' });
+    }
     const admin = { id: `admin-${crypto.randomUUID()}`, name, username, role: 'admin', active: true, ...passwordRecord, createdAt: new Date().toISOString() };
     database.users.push(admin);
     saveDatabase();

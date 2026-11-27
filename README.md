@@ -12,10 +12,10 @@ Requirements: Install Node.js 18 or newer (LTS) and Visual Studio Code. VS Code 
 4. You can also select **Terminal → New Terminal**, run `node server.js`, then open [http://localhost:3000](http://localhost:3000).
 
 Do not use VS Code’s generic **Run Code** button on `index.html` or `app.js`; that opens or runs a file directly without the server. The sign-in screen explains the correct startup steps if a file is opened directly.
-5. On first use, create the administrator name, username, and password.
+5. On first use, create the administrator name, username (or email address), and password.
 6. Sign in as administrator and create each employee with a name, employee ID, and password.
 
-Employees sign in with their employee ID and password. Admins sign in with their admin username and password. Employee accounts cannot access employee management or holiday editing. The server also checks roles for those actions, even if someone changes the page in their browser.
+Employees sign in with their employee ID and password. Admins sign in with their admin username or email address and password. Employee accounts cannot access employee management or holiday editing. The server also checks roles for those actions, even if someone changes the page in their browser.
 
 The sign-in page has separate employee and administrator options. Only administrators receive the employee register and all attendance records. Employees receive their own attendance history only. The administrator can activate or deactivate employee accounts, or delete an account while keeping its attendance history in reports.
 
@@ -38,6 +38,20 @@ Employee accounts receive only their own attendance records from the server. Emp
 
 Phone browsers require a secure HTTPS website before they allow camera and precise location access. `http://localhost:3000` is for running and setting up the site on the computer itself. To use phones, host the Node server behind an HTTPS reverse proxy and give staff that HTTPS address. Point the proxy to this server on port 3000. Keep the Node server and its `data` folder on a trusted machine; do not expose port 3000 directly to the public internet.
 
+## Deploying on Render with persistent data
+
+Render's normal service filesystem is temporary. Without a persistent disk, `data/attendance.json` can disappear when the service is replaced or restarted, so the app will show first-time administrator setup again. The server uses `/var/data` automatically on Render; that path is durable only when a Render persistent disk is mounted there.
+
+Configure the disk **before creating the administrator account**:
+
+1. In the Render Dashboard, open the web service and add a persistent disk.
+2. Set its mount path to `/var/data` and choose a size suitable for your attendance history and selfie images.
+3. In the service's environment settings, set `DAYMARK_DATA_DIR` to `/var/data`.
+4. Save the changes and deploy/restart the service.
+5. Complete administrator setup once. Subsequent deploys and service restarts will use the same `attendance.json` on the disk.
+
+Persistent disks are tied to one Render service instance; keep this service at a single instance. Do not remove or replace the disk without first backing it up. If the service already lost its previous temporary database, adding a disk cannot restore those records; it prevents future loss. If you still have access to the old database, copy `attendance.json` to `/var/data/attendance.json` before relying on the new disk.
+
 ## Project files
 
 ```text
@@ -54,7 +68,9 @@ daymark-vscode/
 └── assets/           Yitran and company logos shown at sign-in
 ```
 
-The server creates `data/attendance.json` the first time it saves information. This file contains account password hashes, attendance records, and selfie images. Keep it private and back it up securely.
+The server creates `attendance.json` in `DAYMARK_DATA_DIR` the first time it saves information. Locally, the default is `data/attendance.json`; on Render, the default is `/var/data/attendance.json`. This file contains account password hashes, attendance records, and selfie images. Keep it private and back it up securely. On Render, mount a persistent disk at `/var/data`; changing the default path alone does not make temporary storage durable.
+
+The server treats a missing database as a fresh install, but it will stop rather than offer a new administrator setup if an existing database cannot be read or has an invalid structure. This avoids silently replacing damaged data with an empty database.
 
 ## Security limits
 

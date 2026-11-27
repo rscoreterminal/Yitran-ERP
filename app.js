@@ -117,8 +117,8 @@ function setLoginRole(role) {
   loginRole = role;
   const admin = role === 'admin';
   $$('.auth-role-button').forEach((button) => button.classList.toggle('active', button.dataset.loginRole === role));
-  $('#loginIdLabel').textContent = admin ? 'Administrator username' : 'Employee ID';
-  $('#loginId').placeholder = admin ? 'Enter administrator username' : 'Enter your employee ID';
+  $('#loginIdLabel').textContent = admin ? 'Administrator username or email' : 'Employee ID';
+  $('#loginId').placeholder = admin ? 'Enter administrator username or email' : 'Enter your employee ID';
   $('#authTitle').textContent = admin ? 'Administrator sign in' : 'Employee sign in';
   $('#authDescription').textContent = admin
     ? 'Administrator access to employee details, attendance, and account controls.'

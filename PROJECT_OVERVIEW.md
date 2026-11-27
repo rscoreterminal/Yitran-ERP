@@ -57,7 +57,7 @@ Important server responsibilities include:
 - JSON database reads and atomic JSON writes
 - Static file serving with security headers
 
-The server listens on `0.0.0.0:3000` by default. It can be configured with the `HOST` and `PORT` environment variables. Runtime data is stored in `data/attendance.json`, or in a custom directory selected with `DAYMARK_DATA_DIR`.
+The server listens on `0.0.0.0:3000` by default. It can be configured with the `HOST` and `PORT` environment variables. Runtime data is stored in `data/attendance.json` locally, `/var/data/attendance.json` on Render, or in a custom directory selected with `DAYMARK_DATA_DIR`. Render's `/var/data` path is durable only when a persistent disk is mounted there.
 
 ### `app.js`
 
@@ -170,7 +170,7 @@ The server calculates geofence membership using the Haversine formula.
 ## Authentication and password reset
 
 - The first user must be created through the setup endpoint.
-- Administrators sign in with a username.
+- Administrators sign in with a username or email address.
 - Employees sign in with an employee ID.
 - Passwords are stored as salted scrypt hashes.
 - Sessions expire after eight hours.
@@ -254,6 +254,8 @@ The VS Code launch configuration sets `DAYMARK_OPEN_BROWSER=1`. The server also 
 - Employee phones need HTTPS for camera and location access.
 - The default localhost setup is suitable for local testing only.
 - Put the Node server behind an HTTPS reverse proxy for phone use.
+- On Render, mount a persistent disk at `/var/data` and set `DAYMARK_DATA_DIR=/var/data`; without the disk, filesystem data is temporary and administrator setup will reappear after data loss.
+- Keep the Render service at one instance when using its persistent disk.
 - Do not expose port 3000 directly to the public internet.
 - Keep the server and `data/attendance.json` on a trusted machine.
 - Browser GPS data and camera images are not strong proof of physical presence or a live person; a managed mobile application or trusted hardware would provide stronger attestation.
@@ -267,3 +269,4 @@ The VS Code launch configuration sets `DAYMARK_OPEN_BROWSER=1`. The server also 
 - The VS Code launch configuration opens the server through the launch configuration.
 - `start.bat` currently prints `http://localhost:4000` while the server default is `3000`; unless `PORT` is changed elsewhere, the actual server URL is `http://localhost:3000`.
 - The package has a `npm start` script mapped to `node server.js`, although it also works without npm installed.
+- A missing database file means first-time setup; an unreadable or malformed existing database stops server startup instead of silently appearing as a new installation.
