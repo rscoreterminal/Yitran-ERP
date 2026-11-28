@@ -933,7 +933,7 @@ async function handleApiInternal(request, response, url) {
   }
 
   if (request.method === 'POST' && pathname === '/api/password/change') {
-    const auth = requireRole(request, response, 'employee', { allowPasswordChange: true });
+    const auth = requireRole(request, response, null, { allowPasswordChange: true });
     if (!auth) return;
     const body = await readRequestBody(request);
     if (!isObject(body) || Object.keys(body).some((key) => !['currentPassword', 'newPassword'].includes(key))

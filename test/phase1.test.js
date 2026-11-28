@@ -328,6 +328,42 @@ test('employee creation assigns sequential IDs and forces a current-password cha
   });
 });
 
+test('administrator can change their password from an authenticated session', async (t) => {
+  await withServer(t, async (app) => {
+    const adminCookie = await createAdmin(app);
+    const unauthenticated = await app.request('/api/password/change', {
+      method: 'POST',
+      body: { currentPassword: 'admin-password-123', newPassword: 'new-admin-password-123' },
+    });
+    assert.equal(unauthenticated.status, 401);
+
+    const wrongPassword = await app.request('/api/password/change', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: { currentPassword: 'wrong-password', newPassword: 'new-admin-password-123' },
+    });
+    assert.equal(wrongPassword.status, 400);
+    assert.equal(wrongPassword.payload.code, 'CURRENT_PASSWORD_INVALID');
+
+    const changed = await app.request('/api/password/change', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: { currentPassword: 'admin-password-123', newPassword: 'new-admin-password-123' },
+    });
+    assert.equal(changed.status, 200);
+    assert.equal(changed.payload.user.role, 'admin');
+    assert.equal((await app.request('/api/bootstrap', { cookie: adminCookie })).status, 200);
+    assert.equal((await app.request('/api/login', {
+      method: 'POST',
+      body: { username: 'phaseadmin', password: 'admin-password-123', role: 'admin' },
+    })).status, 401);
+    assert.equal((await app.request('/api/login', {
+      method: 'POST',
+      body: { username: 'phaseadmin', password: 'new-admin-password-123', role: 'admin' },
+    })).status, 200);
+  });
+});
+
 test('administrator roster import previews CSV and Excel, preserves existing access and attendance, and rejects invalid batches', async (t) => {
   await withServer(t, async (app, dataDirectory) => {
     const adminCookie = await createAdmin(app);

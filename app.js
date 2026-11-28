@@ -73,7 +73,7 @@ async function api(path, options = {}) {
       if ($('#fieldAttendanceDialog').open) $('#fieldAttendanceDialog').close();
       if ($('#reviewDialog').open) $('#reviewDialog').close();
       currentUser = null;
-      renderEmployeeProfile();
+      renderProfile();
       records = [];
       employees = [];
       holidays = [];
@@ -484,7 +484,7 @@ function render() {
   renderTodayTable();
   renderAllRecords();
   renderEmployeeTable();
-  renderEmployeeProfile();
+  renderProfile();
   renderCalendar();
   renderEvents();
   renderHolidayList();
@@ -492,9 +492,14 @@ function render() {
   updateAttendanceControls();
 }
 
-function renderEmployeeProfile() {
+function renderProfile() {
   const profile = currentUser?.role === 'employee' ? currentUser : {};
   const display = (value) => value || 'Not provided';
+  $('#profileAdminName').textContent = currentUser?.role === 'admin' ? currentUser.name || '—' : '—';
+  $('#profileAdminUsername').textContent = currentUser?.role === 'admin'
+    ? currentUser.username || currentUser.id || '—'
+    : '—';
+  $('#profileAdminRole').textContent = currentUser?.role === 'admin' ? 'Administrator' : '—';
   $('#profileEmployeeId').textContent = profile.id || '—';
   $('#profileEmployeeName').textContent = profile.name || '—';
   $('#profileEmployeeDesignation').textContent = display(profile.designation);
@@ -970,7 +975,6 @@ function renderHolidayList() {
 
 function setPage(pageId) {
   if (['employees', 'holidays', 'locations', 'fieldReview'].includes(pageId) && currentUser?.role !== 'admin') return;
-  if (pageId === 'profile' && currentUser?.role !== 'employee') return;
   const returnFocusToMenu = window.matchMedia('(max-width: 760px)').matches
     && $('#sidebar').classList.contains('open');
   const previousPage = $('.page.active')?.id;
@@ -991,7 +995,7 @@ function setPage(pageId) {
   $('#breadcrumbPage').textContent = ({
     overview: 'Overview',
     attendance: 'Attendance',
-    profile: 'My profile',
+    profile: 'Profile',
     employees: 'Employees',
     holidays: 'Holidays & Sundays',
     locations: 'Locations',
@@ -1834,6 +1838,32 @@ function reopenCamera() {
   window.setTimeout(() => beginCameraAction(action), 0);
 }
 
+function openPasswordChangeDialog() {
+  openFormDialog({
+    title: 'Change password',
+    description: 'Enter your current password, then choose a new password with at least 8 characters.',
+    fields: [
+      { id: 'currentPassword', label: 'Current password', type: 'password', autocomplete: 'current-password' },
+      { id: 'newPassword', label: 'New password', type: 'password', minlength: 8, maxlength: 128, autocomplete: 'new-password' },
+      { id: 'confirmNewPassword', label: 'Confirm new password', type: 'password', minlength: 8, maxlength: 128, autocomplete: 'new-password' },
+    ],
+    submitText: 'Update password',
+    onSubmit: async (values) => {
+      if (values.newPassword !== values.confirmNewPassword) {
+        throw new Error('The new passwords do not match.');
+      }
+      const result = await api('/api/password/change', requestOptions('POST', {
+        currentPassword: values.currentPassword,
+        newPassword: values.newPassword,
+      }));
+      currentUser = result.user;
+      renderProfile();
+      showToast('Your password has been updated.');
+      return true;
+    },
+  });
+}
+
 function openFormDialog({ title, description, fields, submitText, onSubmit }) {
   const form = $('#formDialogContent');
   form.innerHTML = `<div class="dialog-title-row"><h2>${escapeHtml(title)}</h2><button class="icon-button dialog-close" type="submit" value="cancel" formnovalidate aria-label="Close dialog"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button></div><p class="dialog-description">${escapeHtml(description)}</p>
@@ -2132,7 +2162,7 @@ async function signOut() {
   destroyLocationsMap();
   destroyReviewMaps();
   currentUser = null;
-  renderEmployeeProfile();
+  renderProfile();
   records = [];
   selectedAttendanceRecords.clear();
   selectedEmployees.clear();
@@ -2285,6 +2315,7 @@ function attachEvents() {
 
   $$('.nav-button').forEach((button) => button.addEventListener('click', () => setPage(button.dataset.page)));
   $$('[data-open-page]').forEach((button) => button.addEventListener('click', () => setPage(button.dataset.openPage)));
+  $('#openProfileButton').addEventListener('click', () => setPage('profile'));
   $('.sidebar-brand').addEventListener('click', (event) => {
     event.preventDefault();
     setPage('overview');
@@ -2305,6 +2336,7 @@ function attachEvents() {
   cameraVideo.addEventListener('loadedmetadata', updateTakePhotoAvailability);
   $('#formDialog').addEventListener('close', () => { $('#formDialogContent').onsubmit = null; });
   $('#signOutButton').addEventListener('click', signOut);
+  $('#changePasswordButton').addEventListener('click', openPasswordChangeDialog);
   $('#themeToggleButton').addEventListener('click', toggleTheme);
   $('#addEmployeeButton').addEventListener('click', addEmployee);
   $('#exportEmployeeRegisterButton').addEventListener('click', exportEmployeeRegister);
