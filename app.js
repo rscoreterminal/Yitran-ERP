@@ -198,7 +198,7 @@ function setTheme(theme) {
   const nextTheme = theme === 'dark' ? 'dark' : 'light';
   const update = () => {
     document.documentElement.dataset.theme = nextTheme;
-    $('meta[name="theme-color"]').content = nextTheme === 'dark' ? '#0a1422' : '#e8eff5';
+    $('meta[name="theme-color"]').content = nextTheme === 'dark' ? '#0a1422' : '#eef4f9';
     syncThemeControl();
   };
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -566,6 +566,8 @@ function renderHolidayList() {
 
 function setPage(pageId) {
   if (['employees', 'holidays', 'locations', 'fieldReview'].includes(pageId) && currentUser?.role !== 'admin') return;
+  const returnFocusToMenu = window.matchMedia('(max-width: 760px)').matches
+    && $('#sidebar').classList.contains('open');
   const previousPage = $('.page.active')?.id;
   if (previousPage !== pageId) {
     if (previousPage === 'locations') {
@@ -590,6 +592,7 @@ function setPage(pageId) {
     fieldReview: 'Field review',
   })[pageId] || 'Workspace';
   setSidebarOpen(false);
+  if (returnFocusToMenu) $('#menuButton').focus();
   window.scrollTo({ top: 0, behavior: 'smooth' });
   if (pageId === 'locations') openLocationsPage();
   if (pageId === 'fieldReview') refreshFieldReview();
@@ -631,7 +634,7 @@ function initLocationsMap() {
   const initialCenter = initialLocation
     ? [initialLocation.latitude, initialLocation.longitude]
     : [23.841758, 91.28048];
-  locationsMap = L.map(container).setView(initialCenter, initialLocation ? 13 : 14);
+  locationsMap = L.map(container, { zoomAnimation: false }).setView(initialCenter, initialLocation ? 13 : 14);
   addTileLayer(locationsMap, container);
   locationsMap.on('click', (event) => {
     if ($('#locationEditorPanel').hidden) openLocationEditor(null, event.latlng);
@@ -932,7 +935,7 @@ function createReviewMap(item, index) {
   const punch = item.punchData || {};
   const hasCoordinates = Number.isFinite(punch.latitude) && Number.isFinite(punch.longitude);
   const center = hasCoordinates ? [punch.latitude, punch.longitude] : [20, 0];
-  const map = L.map(container).setView(center, hasCoordinates ? 16 : 2);
+  const map = L.map(container, { zoomAnimation: false }).setView(center, hasCoordinates ? 16 : 2);
   addTileLayer(map, container);
   const bounds = L.latLngBounds();
   if (hasCoordinates) {
@@ -1086,8 +1089,32 @@ async function submitReviewDecision(event) {
 function setSidebarOpen(isOpen) {
   $('#sidebar').classList.toggle('open', isOpen);
   $('#sidebarBackdrop').hidden = !isOpen;
-  $('#menuButton').setAttribute('aria-expanded', String(isOpen));
-  $('#menuButton').setAttribute('aria-label', isOpen ? 'Close menu' : 'Open menu');
+  syncNavigationButton();
+}
+
+function syncNavigationButton() {
+  const isMobile = window.matchMedia('(max-width: 760px)').matches;
+  const sidebar = $('#sidebar');
+  const expanded = isMobile
+    ? sidebar.classList.contains('open')
+    : !$('#appRoot').classList.contains('sidebar-collapsed');
+  const label = isMobile
+    ? (expanded ? 'Close navigation' : 'Open navigation')
+    : (expanded ? 'Collapse navigation' : 'Expand navigation');
+  sidebar.inert = isMobile && !expanded;
+  sidebar.setAttribute('aria-hidden', String(isMobile && !expanded));
+  $('#menuButton').setAttribute('aria-expanded', String(expanded));
+  $('#menuButton').setAttribute('aria-label', label);
+  $('#menuButton').title = label;
+}
+
+function toggleNavigation() {
+  if (window.matchMedia('(max-width: 760px)').matches) {
+    setSidebarOpen(!$('#sidebar').classList.contains('open'));
+    return;
+  }
+  $('#appRoot').classList.toggle('sidebar-collapsed');
+  syncNavigationButton();
 }
 
 function currentLocation() {
@@ -1592,6 +1619,10 @@ function attachEvents() {
 
   $$('.nav-button').forEach((button) => button.addEventListener('click', () => setPage(button.dataset.page)));
   $$('[data-open-page]').forEach((button) => button.addEventListener('click', () => setPage(button.dataset.openPage)));
+  $('.sidebar-brand').addEventListener('click', (event) => {
+    event.preventDefault();
+    setPage('overview');
+  });
   $('#checkInButton').addEventListener('click', () => beginCameraAction('check-in'));
   $('#checkOutButton').addEventListener('click', () => beginCameraAction('check-out'));
   $('#takePhotoButton').addEventListener('click', takeLivePhoto);
@@ -1654,9 +1685,8 @@ function attachEvents() {
   $('#nextMonth').addEventListener('click', () => { calendarMonth.setMonth(calendarMonth.getMonth() + 1); renderCalendar(); });
   $('#exportButton').addEventListener('click', exportCsv);
   $('#exportAllButton').addEventListener('click', exportCsv);
-  $('#menuButton').addEventListener('click', () => {
-    setSidebarOpen(!$('#sidebar').classList.contains('open'));
-  });
+  $('#menuButton').addEventListener('click', toggleNavigation);
+  window.addEventListener('resize', syncNavigationButton);
   $('#sidebarBackdrop').addEventListener('click', () => {
     setSidebarOpen(false);
     $('#menuButton').focus();

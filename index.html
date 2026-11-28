@@ -3,11 +3,11 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#e8eff5">
+    <meta name="theme-color" content="#eef4f9">
     <link rel="icon" type="image/png" href="assets/company-mark.png">
     <title>Yitran — Employee Attendance</title>
     <script src="theme-init.js"></script>
-    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap">
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800;900&family=Space+Grotesk:wght@500;600;700&display=swap">
     <link rel="stylesheet" href="styles.css">
     <link rel="stylesheet" href="assets/leaflet/leaflet.css">
     <script src="holiday-lists.js" defer></script>
@@ -119,20 +119,20 @@
         </a>
         <p class="nav-heading">WORKSPACE</p>
         <nav class="navigation" aria-label="Main navigation">
-          <button class="nav-button active" data-page="overview"><svg class="icon" aria-hidden="true"><use href="#i-dashboard"></use></svg><span class="nav-label">Overview</span></button>
-          <button class="nav-button" data-page="attendance"><svg class="icon" aria-hidden="true"><use href="#i-clock"></use></svg><span class="nav-label">Attendance</span></button>
-          <button class="nav-button admin-only" data-page="employees"><svg class="icon" aria-hidden="true"><use href="#i-users"></use></svg><span class="nav-label">Employees</span></button>
-          <button class="nav-button admin-only" data-page="holidays"><svg class="icon" aria-hidden="true"><use href="#i-calendar"></use></svg><span class="nav-label">Holidays & Sundays</span></button>
-          <button class="nav-button admin-only" data-page="locations"><svg class="icon" aria-hidden="true"><use href="#i-map-pin"></use></svg><span class="nav-label">Locations</span></button>
-          <button class="nav-button admin-only" data-page="fieldReview"><svg class="icon" aria-hidden="true"><use href="#i-shield-check"></use></svg><span class="nav-label">Field review</span><span class="nav-badge" id="pendingReviewBadge" hidden>0</span></button>
+          <button class="nav-button active" data-page="overview" aria-label="Overview" title="Overview"><svg class="icon" aria-hidden="true"><use href="#i-dashboard"></use></svg><span class="nav-label">Overview</span></button>
+          <button class="nav-button" data-page="attendance" aria-label="Attendance" title="Attendance"><svg class="icon" aria-hidden="true"><use href="#i-clock"></use></svg><span class="nav-label">Attendance</span></button>
+          <button class="nav-button admin-only" data-page="employees" aria-label="Employees" title="Employees"><svg class="icon" aria-hidden="true"><use href="#i-users"></use></svg><span class="nav-label">Employees</span></button>
+          <button class="nav-button admin-only" data-page="holidays" aria-label="Holidays and Sundays" title="Holidays & Sundays"><svg class="icon" aria-hidden="true"><use href="#i-calendar"></use></svg><span class="nav-label">Holidays & Sundays</span></button>
+          <button class="nav-button admin-only" data-page="locations" aria-label="Locations" title="Locations"><svg class="icon" aria-hidden="true"><use href="#i-map-pin"></use></svg><span class="nav-label">Locations</span></button>
+          <button class="nav-button admin-only" data-page="fieldReview" aria-label="Field review" title="Field review"><svg class="icon" aria-hidden="true"><use href="#i-shield-check"></use></svg><span class="nav-label">Field review</span><span class="nav-badge" id="pendingReviewBadge" hidden>0</span></button>
         </nav>
-        <div class="account"><span class="account-avatar" id="accountAvatar">AD</span><div class="account-copy"><strong id="accountName">Administrator</strong><small id="accountRole">Workspace owner</small></div><button class="signout-button" id="signOutButton">Sign out</button></div>
+        <div class="account"><span class="account-avatar" id="accountAvatar">AD</span><div class="account-copy"><strong id="accountName">Administrator</strong><small id="accountRole">Workspace owner</small></div><button class="signout-button" id="signOutButton" aria-label="Sign out" title="Sign out"><svg class="icon" aria-hidden="true"><use href="#i-logout"></use></svg><span>Sign out</span></button></div>
       </aside>
       <button class="sidebar-backdrop" id="sidebarBackdrop" type="button" aria-label="Close navigation" hidden></button>
 
       <main class="main-area">
         <header class="topbar">
-          <button class="menu-button" id="menuButton" aria-label="Open menu" aria-controls="sidebar" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-menu"></use></svg></button>
+          <button class="menu-button" id="menuButton" type="button" aria-label="Collapse navigation" title="Collapse navigation" aria-controls="sidebar" aria-expanded="true"><svg class="icon" aria-hidden="true"><use href="#i-menu"></use></svg></button>
           <div class="breadcrumb">Workspace <span>/</span> <strong id="breadcrumbPage">Overview</strong></div>
           <div class="today-label"><i></i><span id="currentDate"></span></div>
           <button class="theme-toggle icon-button" id="themeToggleButton" type="button" aria-label="Switch to dark theme" title="Switch to dark theme"><svg class="icon" aria-hidden="true"><use href="#i-moon"></use></svg></button>
@@ -143,10 +143,10 @@
             <div class="page-heading"><div><p class="eyebrow" id="todayLabel"></p><h1 id="overviewTitle">Attendance overview</h1><p class="subheading" id="overviewDescription">Track your team’s daily attendance.</p></div><button class="button" id="exportButton"><svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg> Export report</button></div>
 
             <div class="stats-grid">
-              <article class="stat-card"><div class="stat-label">Checked in today <span class="stat-icon"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></span></div><strong class="stat-value" id="presentCount">0</strong><small>Employees who have started work</small></article>
-              <article class="stat-card"><div class="stat-label">Not checked in <span class="stat-icon pale-red"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg></span></div><strong class="stat-value" id="absentCount">0</strong><small>On scheduled working days</small></article>
-              <article class="stat-card"><div class="stat-label">Employees <span class="stat-icon"><svg class="icon" aria-hidden="true"><use href="#i-users"></use></svg></span></div><strong class="stat-value" id="teamCount">0</strong><small>Active team members</small></article>
-              <article class="stat-card"><div class="stat-label">Next holiday <span class="stat-icon pale-amber"><svg class="icon" aria-hidden="true"><use href="#i-calendar"></use></svg></span></div><strong class="stat-value small-value" id="nextHoliday">None planned</strong><small id="nextHolidayDate">Add a holiday to the calendar</small></article>
+              <article class="stat-card stat-card-primary"><div class="stat-label">Checked in today <span class="stat-icon"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></span></div><strong class="stat-value" id="presentCount">0</strong><small>Employees who have started work</small></article>
+              <article class="stat-card stat-card-blue"><div class="stat-label">Not checked in <span class="stat-icon pale-red"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg></span></div><strong class="stat-value" id="absentCount">0</strong><small>On scheduled working days</small></article>
+              <article class="stat-card stat-card-amber"><div class="stat-label">Employees <span class="stat-icon"><svg class="icon" aria-hidden="true"><use href="#i-users"></use></svg></span></div><strong class="stat-value" id="teamCount">0</strong><small>Active team members</small></article>
+              <article class="stat-card stat-card-green"><div class="stat-label">Next holiday <span class="stat-icon pale-amber"><svg class="icon" aria-hidden="true"><use href="#i-calendar"></use></svg></span></div><strong class="stat-value small-value" id="nextHoliday">None planned</strong><small id="nextHolidayDate">Add a holiday to the calendar</small></article>
             </div>
 
             <section class="panel admin-only reset-requests-panel" id="passwordResetPanel">

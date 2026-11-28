@@ -9,5 +9,5 @@
   }
   document.documentElement.dataset.theme = theme;
   const themeColor = document.querySelector('meta[name="theme-color"]');
-  if (themeColor) themeColor.content = theme === 'dark' ? '#0a1422' : '#e8eff5';
+  if (themeColor) themeColor.content = theme === 'dark' ? '#0a1422' : '#eef4f9';
 })();
