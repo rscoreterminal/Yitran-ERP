@@ -653,6 +653,7 @@ function sessionCookie(token, request, maxAge = SESSION_TTL_MS / 1000) {
 }
 
 function publicUser(user) {
+  const mustChangePassword = user.role === 'employee' && user.mustChangePassword === true;
   return {
     ...(user.role === 'employee' ? cleanEmployee(user) : {}),
     id: user.id,
@@ -660,11 +661,12 @@ function publicUser(user) {
     profilePicture: user.profilePicture || null,
     username: user.username || null,
     role: user.role,
-    mustChangePassword: user.role === 'employee' && user.mustChangePassword === true,
+    mustChangePassword,
+    passwordReminderDue: mustChangePassword && user.passwordReminderDate !== kolkataTimestamp().date,
   };
 }
 
-function requireRole(request, response, role, { allowPasswordChange = false } = {}) {
+function requireRole(request, response, role) {
   const auth = requestSession(request);
   if (!auth?.user) {
     sendJson(response, 401, { error: 'Please sign in again.' });
@@ -679,10 +681,6 @@ function requireRole(request, response, role, { allowPasswordChange = false } = 
   }
   if (role && auth.user.role !== role) {
     sendJson(response, 403, { error: 'Administrator access is required for this action.' });
-    return null;
-  }
-  if (auth.user.role === 'employee' && auth.user.mustChangePassword && !allowPasswordChange) {
-    sendCodedError(response, 403, 'Update your temporary password before continuing.', 'PASSWORD_CHANGE_REQUIRED');
     return null;
   }
   return auth;
@@ -853,6 +851,7 @@ function isStateMutationRequest(request, pathname) {
     '/api/password-reset/request',
     '/api/password-reset/complete',
     '/api/password/change',
+    '/api/password/reminder-seen',
     '/api/employees',
     '/api/employees/import',
     '/api/holidays',
@@ -928,6 +927,15 @@ async function handleApiInternal(request, response, url) {
     return sendJson(response, 200, { user: publicUser(user) }, { 'Set-Cookie': sessionCookie(token, request) });
   }
 
+  if (request.method === 'POST' && pathname === '/api/password/reminder-seen') {
+    const auth = requireRole(request, response, 'employee');
+    if (!auth) return;
+    if (!auth.user.mustChangePassword) return sendJson(response, 200, { seen: false, passwordReminderDue: false });
+    auth.user.passwordReminderDate = kolkataTimestamp().date;
+    await saveDatabase();
+    return sendJson(response, 200, { seen: true, passwordReminderDue: false });
+  }
+
   if (request.method === 'POST' && pathname === '/api/password-reset/request') {
     const body = await readRequestBody(request);
     const employeeId = String(body.employeeId || '').trim();
@@ -982,7 +990,7 @@ async function handleApiInternal(request, response, url) {
   }
 
   if (request.method === 'POST' && pathname === '/api/password/change') {
-    const auth = requireRole(request, response, null, { allowPasswordChange: true });
+    const auth = requireRole(request, response, null);
     if (!auth) return;
     const body = await readRequestBody(request);
     if (!isObject(body) || Object.keys(body).some((key) => !['currentPassword', 'newPassword'].includes(key))
@@ -998,6 +1006,7 @@ async function handleApiInternal(request, response, url) {
     }
     Object.assign(auth.user, await createPasswordRecord(body.newPassword));
     auth.user.mustChangePassword = false;
+    delete auth.user.passwordReminderDate;
     for (const [token, session] of sessions) {
       if (session.userId === auth.user.id && token !== auth.token) sessions.delete(token);
     }
@@ -1012,7 +1021,7 @@ async function handleApiInternal(request, response, url) {
   }
 
   if (request.method === 'GET' && pathname === '/api/me') {
-    const auth = requireRole(request, response, null, { allowPasswordChange: true });
+    const auth = requireRole(request, response, null);
     if (!auth) return;
     return sendJson(response, 200, { user: publicUser(auth.user) });
   }
@@ -1058,7 +1067,12 @@ async function handleApiInternal(request, response, url) {
   if (request.method === 'GET' && pathname === '/api/updates') {
     const auth = requireRole(request, response);
     if (!auth) return;
-    return sendJson(response, 200, { revision: databaseRevision });
+    return sendJson(response, 200, {
+      revision: databaseRevision,
+      passwordReminderDue: auth.user.role === 'employee'
+        && auth.user.mustChangePassword === true
+        && auth.user.passwordReminderDate !== kolkataTimestamp().date,
+    });
   }
 
   if (request.method === 'GET' && pathname === '/api/bootstrap') {

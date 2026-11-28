@@ -118,7 +118,7 @@ The stylesheet provides the application layout, navigation, tables, cards, authe
 An administrator can:
 
 - Complete the initial setup
-- Add employees with contact details, automatically assigned IDs, and a first-login password change
+- Add employees with contact details, automatically assigned IDs, and an initial password reminder
 - Search employees by partial name, employee ID, phone number, or email
 - Change employee profile pictures from the Employees directory and update the administrator's own picture from Profile
 - Update the administrator's own display name and sign-in username from Profile
@@ -141,7 +141,7 @@ An administrator can:
 An employee can:
 
 - Sign in with an employee ID and password
-- Change the administrator-provided initial password before entering the workspace
+- Choose to change the administrator-provided initial password at first sign-in or skip and change it later
 - Request a password reset
 - View only their own attendance history
 - Check in and check out with a live selfie
@@ -197,7 +197,7 @@ The map library is vendored under `assets/leaflet/`; map tiles are loaded from `
 - The first user must be created through the setup endpoint.
 - Administrators sign in with a username or email address.
 - Employees sign in with an employee ID.
-- New employee IDs are assigned sequentially as `YIT-ARA-NNN`. Their initial password is `Firstname@123`; first login is restricted to changing it with the current password.
+- New employee IDs are assigned sequentially as `YIT-ARA-NNN`. Their initial password is `Firstname@123`; first login recommends changing it with the current password, but the employee may skip and continue working. Until changed, the app reminds the employee at most once per India Standard Time calendar day.
 - Passwords are stored as salted scrypt hashes.
 - Sessions expire after eight hours.
 - Sessions use HttpOnly, SameSite=Strict cookies.
@@ -226,7 +226,8 @@ The application does not send SMS or email.
 | PATCH | `/api/admin/profile` | Update the signed-in administrator's name and username |
 | PATCH | `/api/profile/picture` | Update the signed-in user's profile picture |
 | POST | `/api/password/change` | Change an employee password using the current password |
-| GET | `/api/updates` | Check whether saved workspace data changed |
+| POST | `/api/password/reminder-seen` | Record that the signed-in employee saw today's temporary-password reminder |
+| GET | `/api/updates` | Check whether saved workspace data changed and whether a password reminder is due |
 | GET | `/api/bootstrap` | Get role-filtered workspace data |
 | POST | `/api/password-reset/request` | Request an employee password reset |
 | POST | `/api/password-reset/complete` | Complete a password reset |
@@ -261,7 +262,7 @@ The local `data/attendance.json` file, or the PostgreSQL JSONB record when `DATA
 - `auditLog`
 - `employeeIdSequence`
 
-Each user includes role, name or username, optional JPEG profile picture, active status, password salt and hash, and creation metadata. Employee profiles also store phone, email, and address; newly created accounts have `mustChangePassword: true` until their first password change. `employeeIdSequence` prevents reuse of generated employee IDs.
+Each user includes role, name or username, optional JPEG profile picture, active status, password salt and hash, and creation metadata. Employee profiles also store phone, email, and address; newly created accounts retain `mustChangePassword: true` until their first password change, while `passwordReminderDate` ensures a skipped prompt is repeated no more than once per India Standard Time calendar day. `employeeIdSequence` prevents reuse of generated employee IDs.
 
 Attendance records contain employee identity, date, status, check-in details, and optional check-out details. Each punch includes time, ISO timestamp, base64 JPEG selfie, coordinates, GPS accuracy, nearest location and distance, mode, review status, and review metadata. Historical punches without mode/status display as office/verified.
 

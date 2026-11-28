@@ -84,17 +84,6 @@
             <p class="form-error" id="loginError" role="alert"></p>
             <button class="text-button auth-link" id="forgotPasswordButton" type="button">Forgot your password?</button>
           </form>
-          <form id="passwordChangeForm" class="auth-form" hidden>
-            <p class="setup-note" id="passwordChangeNotice">For your security, update the temporary password before continuing.</p>
-            <label class="field-label" for="currentPassword">Current password</label>
-            <input class="input" id="currentPassword" type="password" autocomplete="current-password" required>
-            <label class="field-label" for="newPassword">New password (at least 8 characters)</label>
-            <input class="input" id="newPassword" type="password" minlength="8" maxlength="128" autocomplete="new-password" required>
-            <label class="field-label" for="confirmNewPassword">Confirm new password</label>
-            <input class="input" id="confirmNewPassword" type="password" minlength="8" maxlength="128" autocomplete="new-password" required>
-            <button class="button primary auth-submit" type="submit">Update password</button>
-            <p class="form-error" id="passwordChangeError" role="alert"></p>
-          </form>
           <form id="forgotPasswordForm" class="auth-form" hidden>
             <label class="field-label" for="resetEmployeeId">Employee ID</label>
             <input class="input" id="resetEmployeeId" autocomplete="username" required>

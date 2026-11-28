@@ -45,6 +45,7 @@ let originalLocationValues = null;
 let reviewMaps = [];
 let calendarMonth = new Date();
 let toastTimeout = null;
+let passwordReminderShownKey = '';
 
 class ApiError extends Error {
   constructor(message, status, payload) {
@@ -310,7 +311,6 @@ function setAuthMode(needsSetup) {
   $('#appRoot').hidden = true;
   $('#setupForm').hidden = !needsSetup;
   $('#loginForm').hidden = needsSetup;
-  $('#passwordChangeForm').hidden = true;
   $('#loginRoleSwitch').hidden = needsSetup;
   $('#forgotPasswordForm').hidden = true;
   $('#forgotPasswordButton').hidden = needsSetup;
@@ -350,23 +350,6 @@ function setLoginPasswordVisibility(visible) {
   button.querySelector('use').setAttribute('href', visible ? '#i-eye-off' : '#i-eye');
 }
 
-function showPasswordChangeScreen() {
-  $('#authScreen').hidden = false;
-  $('#appRoot').hidden = true;
-  $('#setupForm').hidden = true;
-  $('#loginForm').hidden = true;
-  $('#forgotPasswordForm').hidden = true;
-  $('#loginRoleSwitch').hidden = true;
-  $('#forgotPasswordButton').hidden = true;
-  $('#passwordChangeForm').hidden = false;
-  $('#passwordChangeForm').reset();
-  $('#passwordChangeError').textContent = '';
-  $('#passwordChangeNotice').textContent = `${currentUser?.name || 'Welcome'} — update your temporary password before you can continue.`;
-  $('#authTitle').textContent = 'Update your temporary password';
-  $('#authDescription').textContent = 'Enter the password shared by your administrator, then choose a new password for your account.';
-  $('#currentPassword').focus();
-}
-
 async function bootstrap() {
   if (location.protocol === 'file:') {
     $('#authTitle').textContent = 'Start the attendance service';
@@ -379,20 +362,14 @@ async function bootstrap() {
   try {
     const response = await fetch('/api/me', { credentials: 'same-origin' });
     if (response.ok) {
-      const session = await response.json();
-      if (session.user?.mustChangePassword) {
-        currentUser = session.user;
-        showPasswordChangeScreen();
-        return;
-      }
       await openWorkspace();
       return;
     }
-      const sessionMessage = await response.json().then((payload) => payload.error || '').catch(() => '');
-      const config = await api('/api/config');
-      setAuthMode(config.setupRequired);
-      if (!config.setupRequired && sessionMessage.toLowerCase().includes('deactivated')) $('#loginError').textContent = sessionMessage;
-      return;
+    const sessionMessage = await response.json().then((payload) => payload.error || '').catch(() => '');
+    const config = await api('/api/config');
+    setAuthMode(config.setupRequired);
+    if (!config.setupRequired && sessionMessage.toLowerCase().includes('deactivated')) $('#loginError').textContent = sessionMessage;
+    return;
   } catch (error) {
     $('#authTitle').textContent = 'Attendance service unavailable';
     $('#authDescription').textContent = 'The app cannot connect to its server. Start the service with “Yitran Attendance” in VS Code or run start.bat, then reload this page.';
@@ -455,6 +432,7 @@ async function openWorkspace() {
   updateDateLabels();
   render();
   setPage('overview');
+  await showPasswordReminderIfDue(currentUser.passwordReminderDue);
 }
 
 async function refreshWorkspaceData() {
@@ -481,6 +459,7 @@ async function checkWorkspaceForUpdates() {
   checkingWorkspaceUpdates = true;
   try {
     const data = await api('/api/updates');
+    await showPasswordReminderIfDue(data.passwordReminderDue);
     if (data.revision !== workspaceRevision) await refreshWorkspaceData();
   } catch (error) {
     if (error.status !== 401) showToast(error.message);
@@ -2098,11 +2077,37 @@ function openPasswordChangeDialog() {
         newPassword: values.newPassword,
       }));
       currentUser = result.user;
-      renderProfile();
+      render();
       showToast('Your password has been updated.');
       return true;
     },
   });
+}
+
+async function showPasswordReminderIfDue(isDue) {
+  if (!isDue || currentUser?.role !== 'employee' || !currentUser.mustChangePassword) return;
+  const today = dateKey();
+  const reminderKey = `${currentUser.id}:${today}`;
+  if (passwordReminderShownKey === reminderKey || $('#formDialog').open) return;
+  passwordReminderShownKey = reminderKey;
+  const employeeId = currentUser.id;
+  const form = $('#formDialogContent');
+  $('#formDialog').classList.remove('employee-create-dialog');
+  form.innerHTML = `<div class="dialog-title-row"><h2>Update your temporary password</h2><button class="icon-button dialog-close" type="button" value="cancel" aria-label="Close dialog"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button></div>
+    <p class="dialog-description">Your account is still using the temporary password shared by your administrator. We recommend choosing a private password. You can continue working and change it later; we’ll remind you once each day until you do.</p>
+    <div class="dialog-actions"><button class="button" type="button" value="cancel">Skip for now</button><button class="button primary" id="changeTemporaryPasswordButton" type="button">Update password</button></div>`;
+  form.onsubmit = (event) => event.preventDefault();
+  $('#changeTemporaryPasswordButton').addEventListener('click', () => {
+    $('#formDialog').addEventListener('close', openPasswordChangeDialog, { once: true });
+    $('#formDialog').close();
+  });
+  $('#formDialog').showModal();
+  try {
+    await api('/api/password/reminder-seen', requestOptions('POST'));
+    if (currentUser?.id === employeeId) currentUser.passwordReminderDue = false;
+  } catch (error) {
+    showToast(`Reminder status could not be saved. ${error.message}`);
+  }
 }
 
 function openFormDialog({ title, description, fields, submitText, onSubmit, variant = '' }) {
@@ -2468,43 +2473,12 @@ function attachEvents() {
     const values = Object.fromEntries(new FormData(form).entries());
     await withFormBusy(form, submitButton, 'Signing in…', async () => {
       try {
-        const result = await api('/api/login', requestOptions('POST', { ...values, role: loginRole }));
-        if (result.user.mustChangePassword) {
-          currentUser = result.user;
-          form.reset();
-          setLoginPasswordVisibility(false);
-          showPasswordChangeScreen();
-          return;
-        }
+        await api('/api/login', requestOptions('POST', { ...values, role: loginRole }));
         await openWorkspace();
         form.reset();
         setLoginPasswordVisibility(false);
       } catch (error) {
         $('#loginError').textContent = error.message;
-      }
-    });
-  });
-  $('#passwordChangeForm').addEventListener('submit', async (event) => {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const submitButton = event.submitter || form.querySelector('button[type="submit"]');
-    $('#passwordChangeError').textContent = '';
-    if ($('#newPassword').value !== $('#confirmNewPassword').value) {
-      $('#passwordChangeError').textContent = 'The new passwords do not match.';
-      return;
-    }
-    await withFormBusy(form, submitButton, 'Updating password…', async () => {
-      try {
-        const result = await api('/api/password/change', requestOptions('POST', {
-          currentPassword: $('#currentPassword').value,
-          newPassword: $('#newPassword').value,
-        }));
-        currentUser = result.user;
-        form.reset();
-        await openWorkspace();
-        showToast('Password updated. You can now record attendance.');
-      } catch (error) {
-        $('#passwordChangeError').textContent = error.message;
       }
     });
   });

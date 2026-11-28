@@ -251,7 +251,7 @@ test('startup migration seeds once, assigns legacy record ids, preserves punches
   assert.equal(afterRestart.auditLog.filter((entry) => entry.action === 'system.migrate_locations').length, 1);
 });
 
-test('employee creation assigns sequential IDs and forces a current-password change at first sign-in', async (t) => {
+test('employee creation assigns sequential IDs and permits postponing the initial password change', async (t) => {
   await withServer(t, async (app, dataDirectory) => {
     const adminCookie = await createAdmin(app);
     const firstId = (await app.request('/api/employees/next-id', { cookie: adminCookie })).payload.id;
@@ -320,8 +320,26 @@ test('employee creation assigns sequential IDs and forces a current-password cha
     });
     assert.equal(login.status, 200);
     assert.equal(login.payload.user.mustChangePassword, true);
-    assert.equal((await app.request('/api/bootstrap', { cookie: login.cookie })).payload.code, 'PASSWORD_CHANGE_REQUIRED');
+    assert.equal(login.payload.user.passwordReminderDue, true);
+    const workspace = await app.request('/api/bootstrap', { cookie: login.cookie });
+    assert.equal(workspace.status, 200);
+    assert.equal(workspace.payload.user.mustChangePassword, true);
+    assert.equal(workspace.payload.user.passwordReminderDue, true);
     assert.equal((await app.request('/api/employees/next-id', { cookie: login.cookie })).status, 403);
+
+    const reminderSeen = await app.request('/api/password/reminder-seen', {
+      method: 'POST',
+      cookie: login.cookie,
+    });
+    assert.deepEqual(reminderSeen.payload, { seen: true, passwordReminderDue: false });
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dataDirectory, 'attendance.json'), 'utf8')).users
+      .find((user) => user.id === 'YIT-ARA-001').passwordReminderDate, currentKolkataDate());
+    const sameDayLogin = await app.request('/api/login', {
+      method: 'POST',
+      body: { username: 'YIT-ARA-001', password: 'Subradeep@123', role: 'employee' },
+    });
+    assert.equal(sameDayLogin.payload.user.passwordReminderDue, false);
+    assert.equal((await app.request('/api/updates', { cookie: login.cookie })).payload.passwordReminderDue, false);
 
     const wrongPassword = await app.request('/api/password/change', {
       method: 'POST',
@@ -1289,7 +1307,7 @@ test('local UI and Leaflet assets are served with the required CSP', async (t) =
     assert.equal(page.status, 200);
     const markup = await page.text();
     assert.match(markup, /id="toggleLoginPassword"/);
-    assert.match(markup, /id="passwordChangeForm"/);
+    assert.doesNotMatch(markup, /id="passwordChangeForm"/);
     assert.match(markup, /id="attendanceActionButton"/);
     assert.doesNotMatch(markup, /id="checkInButton"|id="checkOutButton"/);
     assert.match(markup, /id="deleteSelectedRecordsButton"/);
