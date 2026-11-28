@@ -11,9 +11,15 @@ let currentUser = null;
 let loginRole = 'employee';
 let employees = [];
 let records = [];
+let selectedAttendanceRecords = new Set();
+let selectedEmployees = new Set();
+let selectedReviewItems = new Set();
 let holidays = [];
 let passwordResetRequests = [];
 let locations = [];
+let workspaceRevision = null;
+let workspaceRefreshPromise = null;
+let checkingWorkspaceUpdates = false;
 let pendingReviewCount = 0;
 let pendingFieldAttendance = [];
 let recentAuditEntries = [];
@@ -69,10 +75,15 @@ async function api(path, options = {}) {
       holidays = [];
       passwordResetRequests = [];
       locations = [];
+      selectedAttendanceRecords.clear();
+      selectedEmployees.clear();
+      selectedReviewItems.clear();
+      workspaceRevision = null;
       pendingFieldAttendance = [];
       recentAuditEntries = [];
       pendingFieldSubmission = null;
       pendingPhoto = '';
+      $('#loginForm').reset();
       updatePendingBadge(0);
       setAuthMode(false);
       $('#loginError').textContent = message;
@@ -155,7 +166,10 @@ function punchSite(punch) {
 function employeeReviewNote(punch) {
   if (currentUser?.role !== 'employee') return '';
   const state = punchState(punch);
-  if (state.reviewStatus === 'pending') return '<small class="employee-review-note">Pending administrator review</small>';
+  if (state.reviewStatus === 'pending') {
+    const reason = punch.reviewReason ? `: ${escapeHtml(punch.reviewReason)}` : '';
+    return `<small class="employee-review-note">Pending administrator review${reason}</small>`;
+  }
   if (state.reviewStatus === 'rejected' && state.review?.comment) {
     return `<small class="employee-review-note rejected-note">Administrator comment: ${escapeHtml(state.review.comment)}</small>`;
   }
@@ -286,6 +300,18 @@ function setLoginRole(role) {
     ? 'Sign in to manage employee accounts, attendance, and workspace settings.'
     : 'Sign in with your employee ID and password to record attendance.';
   $('#forgotPasswordButton').hidden = admin;
+  setLoginPasswordVisibility(false);
+}
+
+function setLoginPasswordVisibility(visible) {
+  const password = $('#loginPassword');
+  const button = $('#toggleLoginPassword');
+  if (!password || !button) return;
+  password.type = visible ? 'text' : 'password';
+  button.setAttribute('aria-label', visible ? 'Hide password' : 'Show password');
+  button.setAttribute('title', visible ? 'Hide password' : 'Show password');
+  button.setAttribute('aria-pressed', String(visible));
+  button.querySelector('use').setAttribute('href', visible ? '#i-eye-off' : '#i-eye');
 }
 
 async function bootstrap() {
@@ -324,16 +350,22 @@ async function bootstrap() {
   }
 }
 
-async function openWorkspace() {
-  const data = await api('/api/bootstrap');
+function applyWorkspaceData(data) {
   currentUser = data.user;
   employees = data.employees || [];
   records = data.records || [];
   holidays = data.holidays || [];
   passwordResetRequests = data.passwordResetRequests || [];
   locations = data.locations || [];
+  workspaceRevision = data.revision ?? workspaceRevision;
+  selectedAttendanceRecords = new Set([...selectedAttendanceRecords].filter((id) => records.some((record) => record.id === id)));
+  selectedEmployees = new Set([...selectedEmployees].filter((id) => employees.some((employee) => employee.id === id)));
   updatePendingBadge(data.pendingCount || 0);
+}
 
+async function openWorkspace() {
+  const data = await api('/api/bootstrap');
+  applyWorkspaceData(data);
   $('#authScreen').hidden = true;
   $('#appRoot').hidden = false;
   $('#accountName').textContent = currentUser.name;
@@ -364,6 +396,38 @@ async function openWorkspace() {
   updateDateLabels();
   render();
   setPage('overview');
+}
+
+async function refreshWorkspaceData() {
+  if (!currentUser) return;
+  if (workspaceRefreshPromise) return workspaceRefreshPromise;
+  const activePage = $('.page.active')?.id;
+  workspaceRefreshPromise = (async () => {
+    const data = await api('/api/bootstrap');
+    applyWorkspaceData(data);
+    updateDateLabels();
+    render();
+    if (currentUser.role === 'admin' && activePage === 'locations') renderLocationsPage();
+    if (currentUser.role === 'admin' && activePage === 'fieldReview') await refreshFieldReview();
+  })();
+  try {
+    await workspaceRefreshPromise;
+  } finally {
+    workspaceRefreshPromise = null;
+  }
+}
+
+async function checkWorkspaceForUpdates() {
+  if (!currentUser || checkingWorkspaceUpdates) return;
+  checkingWorkspaceUpdates = true;
+  try {
+    const data = await api('/api/updates');
+    if (data.revision !== workspaceRevision) await refreshWorkspaceData();
+  } catch (error) {
+    if (error.status !== 401) showToast(error.message);
+  } finally {
+    checkingWorkspaceUpdates = false;
+  }
 }
 
 function updateDateLabels() {
@@ -441,10 +505,12 @@ function renderTodayTable() {
 
 function renderAllRecords() {
   const filtered = filteredRecords();
+  const isAdmin = currentUser?.role === 'admin';
   const filtersActive = Boolean($('#allSearchInput').value.trim() || $('#recordFromDate').value || $('#recordToDate').value);
   $('#allRecordCount').textContent = filtersActive ? `${filtered.length} shown · ${records.length} total` : `${records.length} total`;
   $('#allRows').innerHTML = filtered.map((record) => `
     <tr>
+      ${isAdmin ? `<td class="checkbox-cell"><input class="attendance-record-checkbox" type="checkbox" data-record-id="${escapeHtml(record.id)}" aria-label="Select ${escapeHtml(record.employeeName)} attendance for ${escapeHtml(record.date)}" ${selectedAttendanceRecords.has(record.id) ? 'checked' : ''}></td>` : ''}
       <td>${displayDate(record.date)}</td>
       <td class="name">${escapeHtml(record.employeeName)}</td>
       <td>${punchCellHtml(record.checkIn)}</td>
@@ -452,8 +518,21 @@ function renderAllRecords() {
       <td>${dayStatusHtml(record)}</td>
       <td><button class="text-button selfie-view" type="button">View</button></td>
     </tr>`).join('') || '<tr><td colspan="6" class="empty-state">No attendance records are available.</td></tr>';
-  if (!filtered.length && records.length) $('#allRows').innerHTML = '<tr><td colspan="6" class="empty-state">No attendance records match these filters.</td></tr>';
+  if (!filtered.length && (records.length || isAdmin)) {
+    $('#allRows').innerHTML = `<tr><td colspan="${isAdmin ? 7 : 6}" class="empty-state">No attendance records ${records.length ? 'match these filters' : 'are available'}.</td></tr>`;
+  }
+  $$('.attendance-record-checkbox').forEach((checkbox) => checkbox.addEventListener('change', () => {
+    if (checkbox.checked) selectedAttendanceRecords.add(checkbox.dataset.recordId);
+    else selectedAttendanceRecords.delete(checkbox.dataset.recordId);
+    updateAttendanceSelectionControls(filtered);
+  }));
+  $('#selectAllAttendanceRecords').checked = isAdmin && filtered.length > 0
+    && filtered.every((record) => selectedAttendanceRecords.has(record.id));
+  $('#selectAllAttendanceRecords').indeterminate = isAdmin
+    && filtered.some((record) => selectedAttendanceRecords.has(record.id))
+    && !filtered.every((record) => selectedAttendanceRecords.has(record.id));
   $$('.selfie-view').forEach((button, index) => button.addEventListener('click', () => showRecordSelfies(filtered[index])));
+  updateAttendanceSelectionControls(filtered);
 }
 
 function filteredRecords() {
@@ -465,6 +544,47 @@ function filteredRecords() {
       || record.employeeId.toLowerCase().includes(search);
     return matchesSearch && (!fromDate || record.date >= fromDate) && (!toDate || record.date <= toDate);
   }).sort((left, right) => `${right.date}${right.checkIn?.iso || ''}`.localeCompare(`${left.date}${left.checkIn?.iso || ''}`));
+}
+
+function updateAttendanceSelectionControls(filtered = filteredRecords()) {
+  const fromDate = $('#recordFromDate').value;
+  const toDate = $('#recordToDate').value;
+  const validRange = /^\d{4}-\d{2}-\d{2}$/.test(fromDate)
+    && /^\d{4}-\d{2}-\d{2}$/.test(toDate) && fromDate <= toDate;
+  const count = selectedAttendanceRecords.size;
+  $('#attendanceSelectionSummary').textContent = `${count} record${count === 1 ? '' : 's'} selected. Deletion requires an inclusive date range.`;
+  $('#deleteSelectedRecordsButton').disabled = currentUser?.role !== 'admin' || count === 0 || !validRange;
+}
+
+function clearAttendanceSelection() {
+  selectedAttendanceRecords.clear();
+  renderAllRecords();
+}
+
+async function deleteSelectedAttendanceRecords() {
+  const fromDate = $('#recordFromDate').value;
+  const toDate = $('#recordToDate').value;
+  const selectedIds = [...selectedAttendanceRecords];
+  if (!selectedIds.length || !/^\d{4}-\d{2}-\d{2}$/.test(fromDate)
+    || !/^\d{4}-\d{2}-\d{2}$/.test(toDate) || fromDate > toDate) {
+    showToast('Choose a valid date range and select attendance records to delete.');
+    return;
+  }
+  if (!window.confirm(`Permanently delete ${selectedIds.length} selected attendance record${selectedIds.length === 1 ? '' : 's'} from ${displayDate(fromDate)} through ${displayDate(toDate)}? This cannot be undone. The audit log will be retained.`)) return;
+  try {
+    const result = await api('/api/admin/attendance', requestOptions('DELETE', {
+      fromDate,
+      toDate,
+      recordIds: selectedIds,
+    }));
+    const deletedIds = new Set(selectedIds);
+    records = records.filter((record) => !deletedIds.has(record.id));
+    selectedAttendanceRecords.clear();
+    render();
+    showToast(`${result.deletedCount} attendance record${result.deletedCount === 1 ? '' : 's'} deleted.`);
+  } catch (error) {
+    showToast(error.message);
+  }
 }
 
 function showRecordSelfies(record) {
@@ -488,10 +608,78 @@ function renderEmployeeTable() {
     const toggle = employee.active
       ? `<button class="event-action deactivate-employee" data-id="${escapeHtml(employee.id)}" data-active="false">Deactivate</button>`
       : `<button class="event-action activate-employee" data-id="${escapeHtml(employee.id)}" data-active="true">Activate</button>`;
-    return `<tr><td class="name">${escapeHtml(employee.name)}</td><td>${escapeHtml(employee.id)}</td><td>${escapeHtml(record?.checkIn?.time || '—')}</td><td>${escapeHtml(record?.checkOut?.time || '—')}</td><td>${status}</td><td class="employee-actions">${toggle}<button class="event-action delete-employee" data-id="${escapeHtml(employee.id)}">Delete</button></td></tr>`;
-  }).join('') || '<tr><td colspan="6" class="empty-state">No employee accounts yet. Add an employee to get started.</td></tr>';
+    return `<tr><td class="checkbox-cell"><input class="employee-select-checkbox" type="checkbox" data-id="${escapeHtml(employee.id)}" aria-label="Select employee ${escapeHtml(employee.id)}" ${selectedEmployees.has(employee.id) ? 'checked' : ''}></td><td class="name">${escapeHtml(employee.name)}</td><td>${escapeHtml(employee.id)}</td><td>${escapeHtml(record?.checkIn?.time || '—')}</td><td>${escapeHtml(record?.checkOut?.time || '—')}</td><td>${status}</td><td class="employee-actions">${toggle}<button class="event-action delete-employee" data-id="${escapeHtml(employee.id)}">Delete</button></td></tr>`;
+  }).join('') || '<tr><td colspan="7" class="empty-state">No employee accounts yet. Add an employee to get started.</td></tr>';
   $$('.deactivate-employee, .activate-employee').forEach((button) => button.addEventListener('click', () => updateEmployeeStatus(button.dataset.id, button.dataset.active === 'true')));
   $$('.delete-employee').forEach((button) => button.addEventListener('click', () => deleteEmployee(button.dataset.id)));
+  $$('.employee-select-checkbox').forEach((checkbox) => checkbox.addEventListener('change', () => {
+    if (checkbox.checked) selectedEmployees.add(checkbox.dataset.id);
+    else selectedEmployees.delete(checkbox.dataset.id);
+    updateEmployeeSelectionControls();
+  }));
+  updateEmployeeSelectionControls();
+}
+
+function updateEmployeeSelectionControls() {
+  const count = selectedEmployees.size;
+  $('#employeeSelectionSummary').textContent = `${count} employee${count === 1 ? '' : 's'} selected`;
+  $('#applyEmployeeBulkAction').disabled = count === 0;
+  $('#selectAllEmployees').disabled = employees.length === 0;
+  $('#selectAllEmployeesCheckbox').checked = employees.length > 0 && count === employees.length;
+  $('#selectAllEmployeesCheckbox').indeterminate = count > 0 && count < employees.length;
+}
+
+function selectAllEmployeeRows() {
+  employees.forEach((employee) => selectedEmployees.add(employee.id));
+  renderEmployeeTable();
+}
+
+function clearEmployeeSelection() {
+  selectedEmployees.clear();
+  renderEmployeeTable();
+}
+
+async function applyBulkEmployeeAction() {
+  const employeeIds = [...selectedEmployees].filter((id) => employees.some((employee) => employee.id === id));
+  if (!employeeIds.length) return;
+  const action = $('#employeeBulkAction').value;
+  if (!['activate', 'deactivate', 'delete'].includes(action)) {
+    showToast('Choose a valid action for the selected employees.');
+    return;
+  }
+  const confirmation = action === 'delete'
+    ? `Delete ${employeeIds.length} selected employee account${employeeIds.length === 1 ? '' : 's'}? Their attendance history will remain in reports.`
+    : `${action === 'activate' ? 'Activate' : 'Deactivate'} ${employeeIds.length} selected employee account${employeeIds.length === 1 ? '' : 's'}?`;
+  if (!window.confirm(confirmation)) return;
+  const results = await Promise.allSettled(employeeIds.map(async (id) => {
+    if (action === 'delete') {
+      await api(`/api/employees/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      return { id };
+    }
+    const result = await api(`/api/employees/${encodeURIComponent(id)}`, requestOptions('PATCH', { active: action === 'activate' }));
+    return { id, employee: result.employee };
+  }));
+  const succeeded = new Set();
+  const failed = [];
+  results.forEach((result, index) => {
+    if (result.status === 'fulfilled') succeeded.add(employeeIds[index]);
+    else failed.push({ id: employeeIds[index], error: result.reason });
+  });
+  if (action === 'delete') {
+    employees = employees.filter((employee) => !succeeded.has(employee.id));
+    succeeded.forEach((id) => selectedEmployees.delete(id));
+  } else {
+    const updates = new Map(results.filter((result) => result.status === 'fulfilled')
+      .map((result) => [result.value.id, result.value.employee]));
+    employees = employees.map((employee) => updates.get(employee.id) || employee);
+  }
+  render();
+  if (failed.length) {
+    const details = failed.map(({ id }) => id).join(', ');
+    showToast(`${succeeded.size} updated; ${failed.length} failed (${details}). ${failed[0].error.message}`);
+  } else {
+    showToast(`${succeeded.size} employee account${succeeded.size === 1 ? '' : 's'} ${action === 'delete' ? 'deleted' : `${action}d`}.`);
+  }
 }
 
 function updateAttendanceControls() {
@@ -586,7 +774,7 @@ function setPage(pageId) {
     employees: 'Employees',
     holidays: 'Holidays & Sundays',
     locations: 'Locations',
-    fieldReview: 'Field attendance review',
+    fieldReview: 'Attendance review',
   })[pageId] || 'Workspace';
   setSidebarOpen(false);
   if (returnFocusToMenu) $('#menuButton').focus();
@@ -931,6 +1119,11 @@ function destroyReviewMaps() {
 
 function reviewCardHtml(item, index) {
   const punch = item.punchData || {};
+  const mode = punchState(punch).mode;
+  const attendanceType = mode === 'field' ? 'Field attendance' : 'Office attendance';
+  const reviewReason = mode === 'field'
+    ? punch.fieldReason || 'No reason was provided'
+    : punch.reviewReason || 'Special-day check-in';
   const nearest = punch.nearestLocationName
     ? `${punch.nearestLocationName} · ${Number.isFinite(punch.distanceMeters) ? `${punch.distanceMeters} m` : 'distance unavailable'}`
     : 'No active office location is available nearby';
@@ -939,11 +1132,11 @@ function reviewCardHtml(item, index) {
     ? `<img class="review-selfie-thumbnail" src="${escapeHtml(punch.photo)}" alt="Attendance photo" data-review-index="${index}">`
     : '<div class="review-selfie-thumbnail">Photo unavailable</div>';
   return `<article class="review-card">
-    <div class="review-card-heading"><div><strong>${escapeHtml(item.employeeName)}</strong><small>${escapeHtml(item.employeeId)} · ${escapeHtml(displayDate(item.date))} · ${escapeHtml(punch.time || 'Time unavailable')}</small></div><span class="review-punch-kind">${item.punch === 'check-in' ? 'Check-in' : 'Check-out'}</span></div>
+    <div class="review-card-heading"><label class="review-select-control"><input class="review-select-checkbox" type="checkbox" data-review-index="${index}" aria-label="Select ${escapeHtml(item.employeeName)} ${escapeHtml(item.punch)}" ${selectedReviewItems.has(reviewSelectionKey(item)) ? 'checked' : ''}> Select</label><div><strong>${escapeHtml(item.employeeName)}</strong><small>${escapeHtml(item.employeeId)} · ${escapeHtml(displayDate(item.date))} · ${escapeHtml(punch.time || 'Time unavailable')}</small></div><span class="review-punch-kind">${item.punch === 'check-in' ? 'Check-in' : 'Check-out'}</span></div>
     <div class="review-card-content">
-      <div class="review-selfie">${photo}<small>${statusChipHtml('pending', 'Field attendance · Pending')}</small></div>
+      <div class="review-selfie">${photo}<small>${statusChipHtml('pending', `${attendanceType} · Pending`)}</small></div>
       <div class="review-details">
-        <div><strong>Reason</strong><br>${escapeHtml(punch.fieldReason || 'No reason was provided')}</div>
+        <div><strong>${mode === 'field' ? 'Field reason' : 'Review reason'}</strong><br>${escapeHtml(reviewReason)}</div>
         <div><strong>Nearest office</strong><br>${escapeHtml(nearest)}</div>
         <div><strong>GPS accuracy</strong><br>${escapeHtml(accuracy)}${punch.lowAccuracy ? ' <span class="low-accuracy-chip">Low GPS accuracy</span>' : ''}</div>
       </div>
@@ -951,6 +1144,20 @@ function reviewCardHtml(item, index) {
     <div class="review-map-shell"><div class="review-map" id="reviewMap${index}" aria-label="Attendance location map"></div></div>
     <div class="review-card-actions"><button class="event-action reject-review" type="button" data-review-index="${index}">Reject</button><button class="button primary approve-review" type="button" data-review-index="${index}">Approve</button></div>
   </article>`;
+}
+
+function reviewSelectionKey(item) {
+  return `${item.recordId}\u0000${item.punch}`;
+}
+
+function updateReviewSelectionControls() {
+  const count = selectedReviewItems.size;
+  const total = pendingFieldAttendance.length;
+  $('#reviewSelectionSummary').textContent = `${count} selected`;
+  $('#bulkApproveReviews').textContent = count ? `Approve selected (${count})` : 'Approve selected';
+  $('#bulkApproveReviews').disabled = count === 0;
+  $('#selectAllReviews').checked = total > 0 && count === total;
+  $('#selectAllReviews').indeterminate = count > 0 && count < total;
 }
 
 function createReviewMap(item, index) {
@@ -995,10 +1202,21 @@ function renderRecentActivity() {
 
 function renderFieldReview() {
   destroyReviewMaps();
+  const pendingKeys = new Set(pendingFieldAttendance.map(reviewSelectionKey));
+  selectedReviewItems = new Set([...selectedReviewItems].filter((key) => pendingKeys.has(key)));
   const queue = $('#fieldReviewQueue');
   queue.innerHTML = pendingFieldAttendance.map((item, index) => reviewCardHtml(item, index)).join('')
-    || '<p class="empty-state">No field attendance is waiting for review.</p>';
+    || '<p class="empty-state">No attendance is waiting for review.</p>';
   pendingFieldAttendance.forEach((item, index) => createReviewMap(item, index));
+  $$('.review-select-checkbox').forEach((checkbox) => checkbox.addEventListener('change', () => {
+    const item = pendingFieldAttendance[Number(checkbox.dataset.reviewIndex)];
+    if (!item) return;
+    const key = reviewSelectionKey(item);
+    if (checkbox.checked) selectedReviewItems.add(key);
+    else selectedReviewItems.delete(key);
+    updateReviewSelectionControls();
+  }));
+  updateReviewSelectionControls();
   $$('.review-selfie-thumbnail[data-review-index]').forEach((image) => image.addEventListener('click', () => {
     const item = pendingFieldAttendance[Number(image.dataset.reviewIndex)];
     if (!item) return;
@@ -1016,6 +1234,42 @@ function renderFieldReview() {
     openReviewDialog(pendingFieldAttendance[Number(button.dataset.reviewIndex)], 'reject');
   }));
   renderRecentActivity();
+}
+
+function selectAllPendingReviews() {
+  pendingFieldAttendance.forEach((item) => selectedReviewItems.add(reviewSelectionKey(item)));
+  $$('.review-select-checkbox').forEach((checkbox) => { checkbox.checked = true; });
+  updateReviewSelectionControls();
+}
+
+function clearReviewSelection() {
+  selectedReviewItems.clear();
+  $$('.review-select-checkbox').forEach((checkbox) => { checkbox.checked = false; });
+  updateReviewSelectionControls();
+}
+
+async function bulkApprovePendingReviews() {
+  const items = pendingFieldAttendance
+    .filter((item) => selectedReviewItems.has(reviewSelectionKey(item)))
+    .map(({ recordId, punch }) => ({ recordId, punch }));
+  if (!items.length) return;
+  if (!window.confirm(`Approve ${items.length} selected attendance entr${items.length === 1 ? 'y' : 'ies'}?`)) return;
+  const button = $('#bulkApproveReviews');
+  button.disabled = true;
+  try {
+    const result = await api('/api/admin/attendance/review/bulk-approve', requestOptions('POST', { items }));
+    const updates = new Map((result.records || []).map((record) => [record.id, record]));
+    records = records.map((record) => updates.get(record.id) || record);
+    selectedReviewItems.clear();
+    render();
+    await refreshFieldReview();
+    showToast(`${result.approvedCount} attendance entr${result.approvedCount === 1 ? 'y' : 'ies'} approved.`);
+  } catch (error) {
+    showToast(error.message);
+  } finally {
+    button.disabled = false;
+    updateReviewSelectionControls();
+  }
 }
 
 async function refreshFieldReview() {
@@ -1049,7 +1303,7 @@ function openReviewDialog(item, decision) {
   reviewTarget = item;
   reviewDecision = decision;
   const isReject = decision === 'reject';
-  $('#reviewDialogTitle').textContent = isReject ? 'Reject field attendance?' : 'Approve field attendance?';
+  $('#reviewDialogTitle').textContent = isReject ? 'Reject attendance?' : 'Approve attendance?';
   $('#reviewDialogDescription').textContent = `${item.employeeName} (${item.employeeId}) · ${item.punch} · ${displayDate(item.date)}`;
   $('#reviewComment').value = '';
   $('#reviewComment').required = isReject;
@@ -1092,7 +1346,7 @@ async function submitReviewDecision(event) {
     records = records.map((record) => record.id === result.record.id ? result.record : record);
     $('#reviewDialog').close();
     await Promise.all([refreshFieldReview(), refreshPendingCount()]);
-    showToast(decision === 'approve' ? 'Field attendance approved.' : 'Field attendance rejected.');
+    showToast(decision === 'approve' ? 'Attendance approved.' : 'Attendance rejected.');
   } catch (error) {
     if (error.payload?.code === 'NOT_PENDING') {
       $('#reviewDialogError').textContent = 'This attendance entry has already been reviewed.';
@@ -1417,6 +1671,7 @@ async function deleteEmployee(employeeId) {
   try {
     await api(`/api/employees/${encodeURIComponent(employeeId)}`, { method: 'DELETE' });
     employees = employees.filter((employee) => employee.id !== employeeId);
+    selectedEmployees.delete(employeeId);
     render();
     showToast(`${employeeId} account deleted.`);
   } catch (error) {
@@ -1535,20 +1790,29 @@ async function signOut() {
   destroyReviewMaps();
   currentUser = null;
   records = [];
+  selectedAttendanceRecords.clear();
+  selectedEmployees.clear();
+  selectedReviewItems.clear();
   employees = [];
   holidays = [];
   passwordResetRequests = [];
   locations = [];
+  workspaceRevision = null;
   pendingFieldAttendance = [];
   recentAuditEntries = [];
   pendingFieldSubmission = null;
   pendingPhoto = '';
   updatePendingBadge(0);
+  $('#loginForm').reset();
+  setLoginPasswordVisibility(false);
   setAuthMode(false);
   $('#loginError').textContent = '';
 }
 
 function attachEvents() {
+  $('#toggleLoginPassword').addEventListener('click', () => {
+    setLoginPasswordVisibility($('#loginPassword').type === 'password');
+  });
   $('#loginForm').addEventListener('submit', async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
@@ -1559,6 +1823,8 @@ function attachEvents() {
       try {
         await api('/api/login', requestOptions('POST', { ...values, role: loginRole }));
         await openWorkspace();
+        form.reset();
+        setLoginPasswordVisibility(false);
       } catch (error) {
         $('#loginError').textContent = error.message;
       }
@@ -1657,6 +1923,13 @@ function attachEvents() {
   $('#signOutButton').addEventListener('click', signOut);
   $('#themeToggleButton').addEventListener('click', toggleTheme);
   $('#addEmployeeButton').addEventListener('click', addEmployee);
+  $('#selectAllEmployees').addEventListener('click', selectAllEmployeeRows);
+  $('#selectAllEmployeesCheckbox').addEventListener('change', () => {
+    if ($('#selectAllEmployeesCheckbox').checked) selectAllEmployeeRows();
+    else clearEmployeeSelection();
+  });
+  $('#clearEmployeeSelection').addEventListener('click', clearEmployeeSelection);
+  $('#applyEmployeeBulkAction').addEventListener('click', applyBulkEmployeeAction);
   $('#addHolidayButton').addEventListener('click', addHoliday);
   $('#addLocationButton').addEventListener('click', () => openLocationEditor());
   $('#locationForm').addEventListener('submit', saveLocation);
@@ -1666,6 +1939,12 @@ function attachEvents() {
     $(`#${id}`).addEventListener('input', updateLocationPreview);
   });
   $('#refreshFieldReviewButton').addEventListener('click', refreshFieldReview);
+  $('#selectAllReviews').addEventListener('change', () => {
+    if ($('#selectAllReviews').checked) selectAllPendingReviews();
+    else clearReviewSelection();
+  });
+  $('#clearReviewSelection').addEventListener('click', clearReviewSelection);
+  $('#bulkApproveReviews').addEventListener('click', bulkApprovePendingReviews);
   $('#fieldAttendanceForm').addEventListener('submit', submitFieldAttendance);
   $('#fieldReason').addEventListener('input', () => updateReasonCounter($('#fieldReason'), $('#fieldReasonCounter')));
   $('#cancelFieldAttendanceButton').addEventListener('click', () => $('#fieldAttendanceDialog').close());
@@ -1696,14 +1975,24 @@ function attachEvents() {
   $('#refreshResetRequestsButton').addEventListener('click', refreshPasswordResetRequests);
   $('#searchInput').addEventListener('input', renderTodayTable);
   $('#statusFilter').addEventListener('change', renderTodayTable);
-  $('#allSearchInput').addEventListener('input', renderAllRecords);
-  $('#recordFromDate').addEventListener('change', renderAllRecords);
-  $('#recordToDate').addEventListener('change', renderAllRecords);
+  $('#allSearchInput').addEventListener('input', () => {
+    clearAttendanceSelection();
+  });
+  $('#recordFromDate').addEventListener('change', clearAttendanceSelection);
+  $('#recordToDate').addEventListener('change', clearAttendanceSelection);
+  $('#selectAllAttendanceRecords').addEventListener('change', () => {
+    const visibleIds = filteredRecords().map((record) => record.id);
+    if ($('#selectAllAttendanceRecords').checked) visibleIds.forEach((id) => selectedAttendanceRecords.add(id));
+    else visibleIds.forEach((id) => selectedAttendanceRecords.delete(id));
+    renderAllRecords();
+  });
+  $('#clearAttendanceSelection').addEventListener('click', clearAttendanceSelection);
+  $('#deleteSelectedRecordsButton').addEventListener('click', deleteSelectedAttendanceRecords);
   $('#clearRecordFilters').addEventListener('click', () => {
     $('#allSearchInput').value = '';
     $('#recordFromDate').value = '';
     $('#recordToDate').value = '';
-    renderAllRecords();
+    clearAttendanceSelection();
   });
   $('#previousMonth').addEventListener('click', () => { calendarMonth.setMonth(calendarMonth.getMonth() - 1); renderCalendar(); });
   $('#nextMonth').addEventListener('click', () => { calendarMonth.setMonth(calendarMonth.getMonth() + 1); renderCalendar(); });
@@ -1711,6 +2000,10 @@ function attachEvents() {
   $('#exportAllButton').addEventListener('click', exportCsv);
   $('#menuButton').addEventListener('click', toggleNavigation);
   window.addEventListener('resize', syncNavigationButton);
+  window.addEventListener('focus', checkWorkspaceForUpdates);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) checkWorkspaceForUpdates();
+  });
   $('#sidebarBackdrop').addEventListener('click', () => {
     setSidebarOpen(false);
     $('#menuButton').focus();
@@ -1727,10 +2020,5 @@ syncThemeControl();
 bootstrap();
 window.setInterval(() => {
   updateDateLabels();
-  if (currentUser?.role === 'admin') {
-    refreshPasswordResetRequests();
-    refreshPendingCount();
-    if ($('#fieldReview').classList.contains('active')) refreshFieldReview();
-  }
-  if (currentUser?.role === 'employee') api('/api/me').catch(() => {});
-}, 30_000);
+  if (!document.hidden) checkWorkspaceForUpdates();
+}, 15_000);

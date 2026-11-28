@@ -163,6 +163,10 @@ h1 { margin-bottom: 0; font: 700 32px var(--font-heading); letter-spacing: -1.3p
 .field-label { display: block; margin-bottom: 7px; font-size: 13px; font-weight: 700; }
 .input { width: 100%; min-height: 46px; padding: 11px 13px; border: 1px solid #d9e3dc; border-radius: 10px; outline: none; background: #fff; color: #17241e; font-size: 14px; }
 .input:focus, .input:focus-visible { border-color: #69a887; box-shadow: 0 0 0 3px #1973541a; }
+.password-input-wrap { position: relative; }
+.password-input-wrap .input { padding-right: 48px; }
+.password-visibility-toggle { position: absolute; top: 50%; right: 7px; display: grid; width: 36px; height: 36px; place-items: center; transform: translateY(-50%); border: 0; border-radius: 8px; background: transparent; color: var(--muted); }
+.password-visibility-toggle:hover { background: var(--surface2); color: var(--blue); }
 .shift-status { min-height: 20px; margin-top: 10px; color: var(--muted); font-size: 13px; line-height: 1.5; }
 .signed-in-employee { margin: 0 0 8px; color: var(--green-dark); font: 600 18px var(--font-heading); }
 .location-status { margin: 0 0 16px; padding: 12px 14px; border: 1px solid #e3eee6; border-radius: 10px; background: #f4f8f5; color: #4f6759; font-size: 12px; line-height: 1.55; }
@@ -180,6 +184,17 @@ h1 { margin-bottom: 0; font: 700 32px var(--font-heading); letter-spacing: -1.3p
 .records-toolbar { flex-wrap: wrap; }
 .records-toolbar > div:first-child { display: flex; align-items: baseline; gap: 12px; }
 .records-filters { flex-wrap: wrap; justify-content: flex-end; }
+.bulk-toolbar { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 8px; color: var(--muted); font-size: 12px; }
+.bulk-toolbar > div { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.bulk-toolbar .input { width: auto; min-height: 38px; padding: 7px 10px; font-size: 12px; }
+.employee-toolbar { flex-wrap: wrap; gap: 14px; }
+.employee-toolbar .bulk-toolbar { flex: 1 1 560px; }
+.review-selection-toolbar { justify-content: flex-start; margin-bottom: 14px; padding: 12px 15px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.danger-button { border-color: var(--bad); background: var(--bad); color: #fff; }
+.danger-button:hover:not(:disabled) { filter: brightness(.92); }
+.checkbox-cell { width: 40px; }
+.checkbox-cell input, .bulk-toolbar input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--blue); }
+.review-select-control { display: flex; align-items: center; gap: 8px; }
 .date-filter { display: grid; grid-template-columns: auto minmax(145px, 1fr); align-items: center; gap: 7px; color: var(--muted); font-size: 12px; font-weight: 600; }
 .date-filter .input { min-height: 40px; }
 .table-scroll { overflow-x: auto; }
@@ -321,6 +336,8 @@ td.name { font-weight: 600; }
   .records-filters { justify-content: flex-start; }
   .date-filter { grid-template-columns: 1fr; flex: 1 1 130px; }
   .date-filter .input { min-width: 0; }
+  .bulk-toolbar { justify-content: flex-start; }
+  .employee-toolbar .bulk-toolbar { flex-basis: 100%; }
   .camera-card { padding: 18px; }
   .camera-frame { min-height: 210px; }
   .camera-actions { flex-wrap: wrap; }

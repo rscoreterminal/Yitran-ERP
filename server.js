@@ -53,6 +53,7 @@ const sessions = new Map();
 let database;
 let postgresPool;
 let mutationQueue = Promise.resolve();
+let databaseRevision = 0;
 
 function emptyDatabase() {
   return { users: [], records: [], customHolidays: [], passwordResetRequests: [], auditLog: [] };
@@ -137,12 +138,14 @@ async function saveDatabase() {
        ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data`,
       [JSON.stringify(database)],
     );
+    databaseRevision += 1;
     return;
   }
   fs.mkdirSync(DATA_DIRECTORY, { recursive: true });
   const temporaryFile = `${DATABASE_FILE}.tmp`;
   fs.writeFileSync(temporaryFile, JSON.stringify(database), { mode: 0o600 });
   fs.renameSync(temporaryFile, DATABASE_FILE);
+  databaseRevision += 1;
 }
 
 function migrateDatabase() {
@@ -229,7 +232,7 @@ function pendingAttendanceItems() {
     for (const punch of ['check-in', 'check-out']) {
       const punchData = record[punch === 'check-in' ? 'checkIn' : 'checkOut'];
       const view = punchView(punchData);
-      if (punchData && view.mode === 'field' && view.reviewStatus === 'pending') {
+      if (punchData && view.reviewStatus === 'pending') {
         items.push({
           recordId: record.id,
           punch,
@@ -432,6 +435,7 @@ function isStateMutationRequest(request, pathname) {
     '/api/attendance',
     '/api/admin/locations',
     '/api/admin/attendance/review',
+    '/api/admin/attendance/review/bulk-approve',
   ].includes(pathname)) return true;
   if (request.method === 'GET' && pathname === '/api/admin/password-resets') return true;
   if (request.method === 'PATCH' && (
@@ -442,6 +446,7 @@ function isStateMutationRequest(request, pathname) {
     /^\/api\/employees\/[^/]+$/.test(pathname)
     || /^\/api\/holidays\/\d{4}-\d{2}-\d{2}$/.test(pathname)
     || /^\/api\/admin\/locations\/[^/]+$/.test(pathname)
+    || pathname === '/api/admin/attendance'
   )) return true;
   return false;
 }
@@ -561,6 +566,12 @@ async function handleApiInternal(request, response, url) {
     return sendJson(response, 200, { user: publicUser(auth.user) });
   }
 
+  if (request.method === 'GET' && pathname === '/api/updates') {
+    const auth = requireRole(request, response);
+    if (!auth) return;
+    return sendJson(response, 200, { revision: databaseRevision });
+  }
+
   if (request.method === 'GET' && pathname === '/api/bootstrap') {
     const auth = requireRole(request, response);
     if (!auth) return;
@@ -577,6 +588,7 @@ async function handleApiInternal(request, response, url) {
       locations: isAdmin
         ? database.locations
         : database.locations.filter((location) => location.active).map(({ id, name, radiusMeters }) => ({ id, name, radiusMeters })),
+      revision: databaseRevision,
     };
     if (isAdmin) {
       data.pendingCount = pendingAttendanceItems().length;
@@ -747,6 +759,61 @@ async function handleApiInternal(request, response, url) {
     return sendJson(response, 200, { count: items.length, items });
   }
 
+  if (request.method === 'POST' && pathname === '/api/admin/attendance/review/bulk-approve') {
+    const auth = requireRole(request, response, 'admin');
+    if (!auth) return;
+    const body = await readRequestBody(request);
+    if (!isObject(body) || Object.keys(body).some((key) => key !== 'items')
+      || !Array.isArray(body.items) || body.items.length === 0) {
+      return sendCodedError(response, 400, 'Select one or more pending attendance punches to approve.', 'INVALID_REQUEST');
+    }
+    const seen = new Set();
+    const selected = [];
+    for (const item of body.items) {
+      if (!isObject(item) || Object.keys(item).some((key) => !['recordId', 'punch'].includes(key))
+        || typeof item.recordId !== 'string' || !item.recordId
+        || !['check-in', 'check-out'].includes(item.punch)) {
+        return sendCodedError(response, 400, 'Each selection must include a record and punch.', 'INVALID_REQUEST');
+      }
+      const key = `${item.recordId}\u0000${item.punch}`;
+      if (seen.has(key)) return sendCodedError(response, 400, 'A punch can only be selected once.', 'INVALID_REQUEST');
+      seen.add(key);
+      const record = database.records.find((entry) => entry.id === item.recordId);
+      const punchKey = item.punch === 'check-in' ? 'checkIn' : 'checkOut';
+      const punch = record?.[punchKey];
+      if (!record || !punch || typeof punch !== 'object') {
+        return sendCodedError(response, 404, 'An attendance record or punch was not found.', 'RECORD_NOT_FOUND');
+      }
+      if (punchView(punch).reviewStatus !== 'pending') {
+        return sendCodedError(response, 409, 'One or more selected punches are no longer pending review.', 'NOT_PENDING');
+      }
+      selected.push({ record, punch, punchType: item.punch });
+    }
+
+    const reviewedAt = new Date().toISOString();
+    for (const item of selected) {
+      item.punch.reviewStatus = 'approved';
+      item.punch.review = {
+        by: auth.user.id,
+        byName: auth.user.name,
+        at: reviewedAt,
+        comment: '',
+      };
+      appendAuditEntry({
+        actorId: auth.user.id,
+        actorName: auth.user.name,
+        action: 'attendance.approve',
+        targetType: 'attendance',
+        targetId: item.record.id,
+        summary: `${item.record.employeeId} · ${item.record.date} · ${item.punchType} · Approved in bulk review.`,
+        at: reviewedAt,
+      });
+    }
+    await saveDatabase();
+    const changedRecords = [...new Map(selected.map((item) => [item.record.id, item.record])).values()];
+    return sendJson(response, 200, { approvedCount: selected.length, records: changedRecords });
+  }
+
   if (request.method === 'POST' && pathname === '/api/admin/attendance/review') {
     const auth = requireRole(request, response, 'admin');
     if (!auth) return;
@@ -764,7 +831,7 @@ async function handleApiInternal(request, response, url) {
       return sendCodedError(response, 404, 'Attendance record or punch not found.', 'RECORD_NOT_FOUND');
     }
     const view = punchView(punch);
-    if (view.mode !== 'field' || view.reviewStatus !== 'pending') {
+    if (view.reviewStatus !== 'pending') {
       return sendCodedError(response, 409, 'This attendance punch is no longer pending review.', 'NOT_PENDING');
     }
     if (body.comment !== undefined && typeof body.comment !== 'string') {
@@ -773,7 +840,7 @@ async function handleApiInternal(request, response, url) {
     const comment = cleanText(body.comment || '');
     if (comment.length > 300) return sendCodedError(response, 400, 'Review comment must be at most 300 characters.', 'INVALID_REQUEST');
     if (body.decision === 'reject' && !comment) {
-      return sendCodedError(response, 400, 'A comment is required when rejecting field attendance.', 'COMMENT_REQUIRED');
+      return sendCodedError(response, 400, 'A comment is required when rejecting attendance.', 'COMMENT_REQUIRED');
     }
     const reviewedAt = new Date().toISOString();
     punch.reviewStatus = body.decision === 'approve' ? 'approved' : 'rejected';
@@ -794,6 +861,40 @@ async function handleApiInternal(request, response, url) {
     });
     await saveDatabase();
     return sendJson(response, 200, { record });
+  }
+
+  if (request.method === 'DELETE' && pathname === '/api/admin/attendance') {
+    const auth = requireRole(request, response, 'admin');
+    if (!auth) return;
+    const body = await readRequestBody(request);
+    if (!isObject(body) || Object.keys(body).some((key) => !['fromDate', 'toDate', 'recordIds'].includes(key))
+      || !validDate(body.fromDate) || !validDate(body.toDate) || body.fromDate > body.toDate
+      || !Array.isArray(body.recordIds) || body.recordIds.length === 0
+      || body.recordIds.some((id) => typeof id !== 'string' || !id)
+      || new Set(body.recordIds).size !== body.recordIds.length) {
+      return sendCodedError(response, 400, 'Choose a valid date range and select attendance records to delete.', 'INVALID_DELETE_REQUEST');
+    }
+    const selectedIds = new Set(body.recordIds);
+    const selectedRecords = database.records.filter((record) => selectedIds.has(record.id)
+      && record.date >= body.fromDate && record.date <= body.toDate);
+    if (selectedRecords.length !== selectedIds.size) {
+      return sendCodedError(response, 409, 'One or more selected records are missing or outside the chosen date range.', 'RECORDS_OUTSIDE_RANGE');
+    }
+    database.records = database.records.filter((record) => !selectedIds.has(record.id));
+    const deletedAt = new Date().toISOString();
+    for (const record of selectedRecords) {
+      appendAuditEntry({
+        actorId: auth.user.id,
+        actorName: auth.user.name,
+        action: 'attendance.delete',
+        targetType: 'attendance',
+        targetId: record.id,
+        summary: `${record.employeeId} · ${record.date} · Attendance record permanently deleted.`,
+        at: deletedAt,
+      });
+    }
+    await saveDatabase();
+    return sendJson(response, 200, { deletedCount: selectedRecords.length });
   }
 
   if (request.method === 'GET' && pathname === '/api/admin/audit') {
@@ -917,6 +1018,11 @@ async function handleApiInternal(request, response, url) {
     }
 
     const timestamp = kolkataTimestamp();
+    const dayOfWeek = new Date(`${timestamp.date}T00:00:00Z`).getUTCDay();
+    const holiday = allHolidays().find((item) => item.date === timestamp.date);
+    const specialDayReviewReason = body.action === 'check-in'
+      ? [dayOfWeek === 0 ? 'Sunday' : '', holiday?.name || ''].filter(Boolean).join(' and ')
+      : '';
     let record = database.records.find((item) => item.employeeId === auth.user.id && item.date === timestamp.date);
     if (body.action === 'check-in') {
       if (record?.checkIn) return sendJson(response, 409, { error: 'You have already checked in today.' });
@@ -932,7 +1038,7 @@ async function handleApiInternal(request, response, url) {
     const fieldRequest = body.clientFieldRequest === true || body.fieldRequest === true;
     if (boundary.inside) {
       mode = 'office';
-      reviewStatus = 'verified';
+      reviewStatus = specialDayReviewReason ? 'pending' : 'verified';
     } else {
       if (!fieldRequest) {
         const nearestLocation = boundary.nearest ? {
@@ -967,6 +1073,7 @@ async function handleApiInternal(request, response, url) {
       locationId: mode === 'office' ? boundary.match.id : null,
       locationName: mode === 'office' ? boundary.match.name : null,
       ...(mode === 'field' ? { fieldReason } : {}),
+      ...(specialDayReviewReason ? { reviewReason: specialDayReviewReason } : {}),
       review: null,
     };
     if (body.action === 'check-in') {

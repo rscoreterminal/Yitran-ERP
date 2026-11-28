@@ -126,6 +126,9 @@ An administrator can:
 - Create, edit, deactivate, and reactivate office boundaries
 - Permanently delete office boundaries that are not referenced by attendance history
 - Review pending field check-in and check-out punches
+- Bulk approve pending attendance and apply account actions to selected employees
+- Delete selected attendance records within a chosen date range
+- Receive automatic workspace updates when saved data changes
 
 ### Employee
 
@@ -208,6 +211,7 @@ The application does not send SMS or email.
 | POST | `/api/login` | Start an employee or administrator session |
 | POST | `/api/logout` | End the current session |
 | GET | `/api/me` | Get the current user |
+| GET | `/api/updates` | Check whether saved workspace data changed |
 | GET | `/api/bootstrap` | Get role-filtered workspace data |
 | POST | `/api/password-reset/request` | Request an employee password reset |
 | POST | `/api/password-reset/complete` | Complete a password reset |
@@ -218,12 +222,14 @@ The application does not send SMS or email.
 | POST | `/api/holidays` | Add a custom holiday |
 | DELETE | `/api/holidays/:date` | Remove a custom holiday |
 | POST | `/api/attendance` | Record check-in or check-out |
+| DELETE | `/api/admin/attendance` | Delete selected records inside a date range |
 | GET | `/api/admin/locations` | List office locations |
 | POST | `/api/admin/locations` | Create an office location |
 | PATCH | `/api/admin/locations/:id` | Update or toggle an office location |
 | DELETE | `/api/admin/locations/:id` | Permanently delete an unused office location |
-| GET | `/api/admin/attendance/pending` | List pending field punches |
-| POST | `/api/admin/attendance/review` | Approve or reject a field punch |
+| GET | `/api/admin/attendance/pending` | List pending attendance punches |
+| POST | `/api/admin/attendance/review` | Approve or reject a pending punch |
+| POST | `/api/admin/attendance/review/bulk-approve` | Approve selected pending punches |
 | GET | `/api/admin/audit` | List recent audit entries |
 
 ## Data model

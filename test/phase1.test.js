@@ -135,6 +135,17 @@ function attendanceBody(action, position = SITE_ONE, extra = {}) {
   };
 }
 
+function currentKolkataDate() {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date());
+  const get = (type) => parts.find((part) => part.type === type).value;
+  return `${get('year')}-${get('month')}-${get('day')}`;
+}
+
 test('startup migration seeds once, assigns legacy record ids, preserves punches, and keeps deactivated seeds', async (t) => {
   const dataDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'daymark-phase1-migration-'));
   let app;
@@ -222,12 +233,16 @@ test('location routes validate, serialize changes, audit changes, and enforce ad
       ['/api/admin/locations/missing', 'DELETE'],
       ['/api/admin/attendance/pending', 'GET'],
       ['/api/admin/attendance/review', 'POST', { recordId: 'missing', punch: 'check-in', decision: 'approve' }],
+      ['/api/admin/attendance/review/bulk-approve', 'POST', { items: [] }],
+      ['/api/admin/attendance', 'DELETE', { fromDate: '2026-01-01', toDate: '2026-01-01', recordIds: ['missing'] }],
       ['/api/admin/audit', 'GET'],
     ];
     for (const [route, method, body] of routeRequests) {
       assert.equal((await app.request(route, { method, body })).status, 401, `${method} ${route} unauthenticated`);
       assert.equal((await app.request(route, { method, body, cookie: employeeCookie })).status, 403, `${method} ${route} employee`);
     }
+    assert.equal((await app.request('/api/updates')).status, 401);
+    assert.equal((await app.request('/api/updates', { cookie: employeeCookie })).status, 200);
 
     for (const body of [
       { name: '', latitude: 0, longitude: 0, radiusMeters: 100 },
@@ -557,6 +572,128 @@ test('field review is one-way, audited, and exposed with role-filtered bootstrap
   });
 });
 
+test('Sunday and holiday check-ins require review and pending punches support atomic bulk approval', async (t) => {
+  await withServer(t, async (app) => {
+    const adminCookie = await createAdmin(app);
+    const date = currentKolkataDate();
+    const adminBootstrap = await app.request('/api/bootstrap', { cookie: adminCookie });
+    if (!adminBootstrap.payload.holidays.some((holiday) => holiday.date === date)) {
+      const holiday = await app.request('/api/holidays', {
+        method: 'POST',
+        cookie: adminCookie,
+        body: { date, name: 'Approval test holiday' },
+      });
+      assert.equal(holiday.status, 201);
+    }
+
+    const officeEmployee = await createEmployee(app, adminCookie, 'EMP-HOLIDAY');
+    const beforeCheckIn = (await app.request('/api/updates', { cookie: officeEmployee })).payload.revision;
+    const checkIn = await app.request('/api/attendance', {
+      method: 'POST',
+      cookie: officeEmployee,
+      body: attendanceBody('check-in'),
+    });
+    assert.equal(checkIn.status, 201);
+    assert.equal(checkIn.payload.record.checkIn.mode, 'office');
+    assert.equal(checkIn.payload.record.checkIn.reviewStatus, 'pending');
+    assert.ok(checkIn.payload.record.checkIn.reviewReason);
+    assert.ok((await app.request('/api/updates', { cookie: officeEmployee })).payload.revision > beforeCheckIn);
+    const checkOut = await app.request('/api/attendance', {
+      method: 'POST',
+      cookie: officeEmployee,
+      body: attendanceBody('check-out'),
+    });
+    assert.equal(checkOut.status, 201);
+    assert.equal(checkOut.payload.record.checkOut.reviewStatus, 'verified');
+
+    const fieldEmployee = await createEmployee(app, adminCookie, 'EMP-BULK-FIELD');
+    const fieldCheckIn = await app.request('/api/attendance', {
+      method: 'POST',
+      cookie: fieldEmployee,
+      body: attendanceBody('check-in', OUTSIDE, { fieldRequest: true, fieldReason: 'Client site visit' }),
+    });
+    assert.equal(fieldCheckIn.status, 201);
+    const items = [
+      { recordId: checkIn.payload.record.id, punch: 'check-in' },
+      { recordId: fieldCheckIn.payload.record.id, punch: 'check-in' },
+    ];
+    assert.equal((await app.request('/api/admin/attendance/pending', { cookie: adminCookie })).payload.count, 2);
+    assert.equal((await app.request('/api/admin/attendance/review/bulk-approve', {
+      method: 'POST',
+      cookie: officeEmployee,
+      body: { items },
+    })).status, 403);
+    const rejectedBatch = await app.request('/api/admin/attendance/review/bulk-approve', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: { items: [...items, items[0]] },
+    });
+    assert.equal(rejectedBatch.status, 400);
+    assert.equal((await app.request('/api/admin/attendance/pending', { cookie: adminCookie })).payload.count, 2);
+
+    const approved = await app.request('/api/admin/attendance/review/bulk-approve', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: { items },
+    });
+    assert.equal(approved.status, 200);
+    assert.equal(approved.payload.approvedCount, 2);
+    assert.equal(approved.payload.records.length, 2);
+    assert.equal((await app.request('/api/admin/attendance/pending', { cookie: adminCookie })).payload.count, 0);
+    const employeeBootstrap = await app.request('/api/bootstrap', { cookie: officeEmployee });
+    assert.equal(employeeBootstrap.payload.records[0].checkIn.reviewStatus, 'approved');
+    assert.equal(employeeBootstrap.payload.records[0].checkOut.reviewStatus, 'verified');
+  });
+});
+
+test('date-range attendance deletion removes only checked records and retains audit history', async (t) => {
+  await withServer(t, async (app) => {
+    const adminCookie = await createAdmin(app);
+    const firstEmployee = await createEmployee(app, adminCookie, 'EMP-DELETE-A');
+    const secondEmployee = await createEmployee(app, adminCookie, 'EMP-DELETE-B');
+    const first = await app.request('/api/attendance', {
+      method: 'POST',
+      cookie: firstEmployee,
+      body: attendanceBody('check-in'),
+    });
+    const second = await app.request('/api/attendance', {
+      method: 'POST',
+      cookie: secondEmployee,
+      body: attendanceBody('check-in'),
+    });
+    assert.equal(first.status, 201);
+    assert.equal(second.status, 201);
+    const employeeRecord = {
+      fromDate: currentKolkataDate(),
+      toDate: currentKolkataDate(),
+      recordIds: [first.payload.record.id],
+    };
+    assert.equal((await app.request('/api/admin/attendance', {
+      method: 'DELETE',
+      cookie: firstEmployee,
+      body: employeeRecord,
+    })).status, 403);
+    const outsideRange = await app.request('/api/admin/attendance', {
+      method: 'DELETE',
+      cookie: adminCookie,
+      body: { ...employeeRecord, fromDate: '2000-01-01', toDate: '2000-01-01' },
+    });
+    assert.equal(outsideRange.status, 409);
+    const deleted = await app.request('/api/admin/attendance', {
+      method: 'DELETE',
+      cookie: adminCookie,
+      body: employeeRecord,
+    });
+    assert.equal(deleted.status, 200);
+    assert.deepEqual(deleted.payload, { deletedCount: 1 });
+    const bootstrap = await app.request('/api/bootstrap', { cookie: adminCookie });
+    assert.deepEqual(bootstrap.payload.records.map((record) => record.id), [second.payload.record.id]);
+    const audit = await app.request('/api/admin/audit', { cookie: adminCookie });
+    assert.ok(audit.payload.entries.some((entry) => entry.action === 'attendance.delete'
+      && entry.targetId === first.payload.record.id));
+  });
+});
+
 test('field rejection requires a sanitized comment and is included in audit history', async (t) => {
   await withServer(t, async (app) => {
     const adminCookie = await createAdmin(app);
@@ -638,6 +775,14 @@ test('attendance rejects nonnumeric coordinates and JPEG data without valid mark
 
 test('local UI and Leaflet assets are served with the required CSP', async (t) => {
   await withServer(t, async (app) => {
+    const page = await fetch(`${app.baseUrl}/`);
+    assert.equal(page.status, 200);
+    const markup = await page.text();
+    assert.match(markup, /id="toggleLoginPassword"/);
+    assert.match(markup, /id="deleteSelectedRecordsButton"/);
+    assert.match(markup, /id="applyEmployeeBulkAction"/);
+    assert.match(markup, /id="bulkApproveReviews"/);
+
     const leaflet = await fetch(`${app.baseUrl}/assets/leaflet/leaflet.js`);
     assert.equal(leaflet.status, 200);
     assert.match(leaflet.headers.get('content-type'), /(?:text|application)\/javascript/);
