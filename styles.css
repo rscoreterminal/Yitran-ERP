@@ -1139,6 +1139,215 @@ td.name { color: var(--text); font-weight: 700; }
   #employees table { min-width: 760px; }
   #employees table th:nth-child(2), #employees table td:nth-child(2) { width: 38%; }
   #employees table th:nth-child(5), #employees table td:nth-child(5) { width: 250px; }
+
+  body { overflow-x: hidden; }
+  .main-area, .content-area, .page, .panel { width: 100%; max-width: 100%; }
+  .topbar { min-width: 0; }
+  .breadcrumb { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .today-label { min-width: 0; }
+  .page-heading { width: 100%; }
+  .page-heading > div { width: 100%; }
+  .employee-heading-actions,
+  .records-toolbar,
+  .records-toolbar > div,
+  .table-tools,
+  .bulk-toolbar,
+  .employee-toolbar,
+  .panel-heading {
+    width: 100%;
+  }
+  .employee-heading-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .employee-heading-actions .button { width: 100%; min-width: 0; }
+  .employee-heading-actions .button:last-child { grid-column: 1 / -1; }
+  .employee-toolbar { display: grid; grid-template-columns: 1fr; }
+  .employee-toolbar .bulk-toolbar { display: grid; grid-template-columns: 1fr 1fr; }
+  .employee-toolbar .bulk-toolbar > span { grid-column: 1 / -1; }
+  .employee-toolbar .bulk-toolbar .input,
+  .employee-toolbar .bulk-toolbar .button,
+  .employee-toolbar .bulk-toolbar .text-button { width: 100%; }
+  .table-scroll { overflow: visible; }
+  table thead { display: none; }
+  #todayRows, #allRows, #employeeRows { display: block; }
+  .records-panel table, .records-panel thead,
+  #allRows,
+  #employeeRows,
+  #employees table,
+  #employees table tbody,
+  #attendance table,
+  #attendance table tbody,
+  #todayRows tr,
+  #allRows tr,
+  #employeeRows tr {
+    display: block;
+    width: 100%;
+  }
+  #todayRows, #allRows, #employeeRows { padding: 10px; }
+  #todayRows tr,
+  #allRows tr,
+  #employeeRows tr {
+    margin-bottom: 10px;
+    padding: 12px;
+    border: 1px solid var(--border2);
+    border-radius: 12px;
+    background: var(--surface);
+  }
+  #todayRows td,
+  #allRows td,
+  #employeeRows td,
+  #employees table td {
+    display: grid;
+    width: 100% !important;
+    min-width: 0;
+    grid-template-columns: minmax(112px, .38fr) minmax(0, .62fr);
+    align-items: start;
+    gap: 8px;
+    margin: 0;
+    padding: 8px 0;
+    border: 0;
+    border-bottom: 1px solid var(--border2);
+    text-align: left;
+  }
+  #todayRows td:last-child,
+  #allRows td:last-child,
+  #employeeRows td:last-child,
+  #employees table td:last-child { border-bottom: 0; }
+  #todayRows td::before,
+  #allRows td::before,
+  #employeeRows td::before {
+    color: var(--muted);
+    content: attr(data-label);
+    font-size: 9px;
+    font-weight: 800;
+    letter-spacing: .05em;
+    text-transform: uppercase;
+  }
+  #todayRows td.name,
+  #allRows td.name,
+  #employeeRows td.name { grid-template-columns: 112px minmax(0, 1fr); }
+  .employee-identity {
+    min-width: 0;
+    align-items: center;
+  }
+  .employee-identity > span:last-child {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+  .employee-profile-details {
+    min-width: 0;
+  }
+  .employee-profile-details strong,
+  .employee-profile-details small {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+  .employee-actions {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+  .employee-actions .event-action {
+    min-height: 36px;
+  }
+  .attendance-cell {
+    min-width: 0;
+  }
+  .attendance-cell .attendance-chip,
+  .attendance-cell .attendance-site,
+  .attendance-cell .employee-review-note {
+    max-width: 100%;
+    white-space: normal;
+  }
+  .records-filters,
+  .date-filter,
+  .table-tools {
+    width: 100%;
+  }
+  .records-filters {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr;
+  }
+  .records-filters .search-input,
+  .records-filters .date-filter,
+  #clearRecordFilters {
+    width: 100%;
+  }
+  .records-filters .search-input,
+  .records-filters #clearRecordFilters {
+    grid-column: 1 / -1;
+  }
+  .date-filter { grid-template-columns: 52px minmax(0, 1fr); }
+  .search-input { min-width: 0; }
+  .bulk-toolbar > div { width: 100%; }
+  .bulk-toolbar .button,
+  .bulk-toolbar .text-button { flex: 1 1 auto; }
+  .profile-picture-panel .panel-heading,
+  .panel-heading {
+    flex-wrap: wrap;
+  }
+  .profile-picture-panel .panel-heading .button,
+  .panel-heading > .button {
+    width: 100%;
+  }
+  .employee-profile-grid {
+    grid-template-columns: 1fr;
+  }
+  .employee-profile-grid .profile-address {
+    grid-column: auto;
+  }
+  .location-admin-layout,
+  .location-editor-column,
+  .columns,
+  .right-column,
+  .stats-grid {
+    grid-template-columns: 1fr;
+  }
+  .location-row {
+    grid-template-columns: 1fr;
+  }
+  .location-actions {
+    justify-content: flex-start;
+  }
+  .location-coordinate-fields {
+    grid-template-columns: 1fr;
+  }
+  .review-card-content {
+    grid-template-columns: 1fr;
+  }
+  .review-card-actions {
+    flex-wrap: wrap;
+  }
+  .review-card-actions .button,
+  .review-card-actions .event-action {
+    flex: 1 1 130px;
+  }
+  .activity-row {
+    grid-template-columns: 1fr;
+  }
+  .employee-history-dialog,
+  .camera-dialog,
+  .simple-dialog,
+  .field-attendance-dialog,
+  .review-dialog {
+    width: calc(100% - 16px);
+  }
+  .employee-history-punches {
+    grid-template-columns: 1fr;
+  }
+  .employee-history-details {
+    grid-template-columns: 1fr;
+  }
+  .employee-create-fields {
+    grid-template-columns: 1fr;
+  }
+  .dialog-actions,
+  .employee-create-footer .dialog-actions {
+    flex-wrap: wrap;
+  }
+  .dialog-actions .button {
+    flex: 1 1 120px;
+  }
 }
 
 @media (max-width: 420px) {

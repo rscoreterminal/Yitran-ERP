@@ -819,10 +819,10 @@ function renderTodayTable() {
   });
   $('#todayRows').innerHTML = filtered.map((record) => `
     <tr>
-      <td class="name">${employeeIdentityMarkup(record.employeeId, record.employeeName)}</td>
-      <td>${punchCellHtml(record.checkIn)}</td>
-      <td>${punchCellHtml(record.checkOut)}</td>
-      <td>${dayStatusHtml(record)}</td>
+      <td class="name" data-label="Employee">${employeeIdentityMarkup(record.employeeId, record.employeeName)}</td>
+      <td data-label="Check-in">${punchCellHtml(record.checkIn)}</td>
+      <td data-label="Check-out">${punchCellHtml(record.checkOut)}</td>
+      <td data-label="Attendance status">${dayStatusHtml(record)}</td>
     </tr>`).join('');
   $('#emptyToday').hidden = filtered.length > 0;
   $('#recordSummary').textContent = `${todayRecords().length} record${todayRecords().length === 1 ? '' : 's'}`;
@@ -836,12 +836,12 @@ function renderAllRecords() {
   $('#allRows').innerHTML = filtered.map((record) => `
     <tr>
       ${isAdmin ? `<td class="checkbox-cell"><input class="attendance-record-checkbox" type="checkbox" data-record-id="${escapeHtml(record.id)}" aria-label="Select ${escapeHtml(record.employeeName)} attendance for ${escapeHtml(record.date)}" ${selectedAttendanceRecords.has(record.id) ? 'checked' : ''}></td>` : ''}
-      <td>${displayDate(record.date)}</td>
-      <td class="name">${employeeIdentityMarkup(record.employeeId, record.employeeName)}</td>
-      <td>${punchCellHtml(record.checkIn)}</td>
-      <td>${punchCellHtml(record.checkOut)}</td>
-      <td>${dayStatusHtml(record)}</td>
-      <td><button class="text-button selfie-view" type="button">View</button></td>
+      <td data-label="Date">${displayDate(record.date)}</td>
+      <td class="name" data-label="Employee">${employeeIdentityMarkup(record.employeeId, record.employeeName)}</td>
+      <td data-label="Check-in">${punchCellHtml(record.checkIn)}</td>
+      <td data-label="Check-out">${punchCellHtml(record.checkOut)}</td>
+      <td data-label="Attendance status">${dayStatusHtml(record)}</td>
+      <td data-label="Photos"><button class="text-button selfie-view" type="button">View</button></td>
     </tr>`).join('') || '<tr><td colspan="6" class="empty-state">No attendance records are available.</td></tr>';
   if (!filtered.length && (records.length || isAdmin)) {
     $('#allRows').innerHTML = `<tr><td colspan="${isAdmin ? 7 : 6}" class="empty-state">No attendance records ${records.length ? 'match these filters' : 'are available'}.</td></tr>`;
@@ -988,7 +988,7 @@ function renderEmployeeTable() {
     const status = `<span class="account-status ${employee.active ? 'active-account' : 'inactive-account'}">${escapeHtml(statusLabel)}</span>`;
     const contact = [employee.phone, employee.email].filter(Boolean).join(' · ');
     const emergencyContact = [employee.emergencyContactRelation, employee.emergencyContactPhone].filter(Boolean).join(' · ');
-    return `<tr><td class="checkbox-cell"><input class="employee-select-checkbox" type="checkbox" data-id="${escapeHtml(employee.id)}" aria-label="Select employee ${escapeHtml(employee.id)}" ${selectedEmployees.has(employee.id) ? 'checked' : ''}></td><td class="name"><div class="employee-profile-details"><div class="employee-name-with-avatar">${avatarMarkup(employee)}<strong>${escapeHtml(employee.name)}</strong></div>${employee.designation ? `<small>${escapeHtml(employee.designation)}</small>` : ''}<small>${escapeHtml(contact || 'Contact details not provided')}</small>${employee.address ? `<small>${escapeHtml(employee.address)}</small>` : ''}${emergencyContact ? `<small>Emergency: ${escapeHtml(emergencyContact)}</small>` : ''}</div></td><td>${escapeHtml(employee.id)}</td><td>${status}</td><td class="employee-actions"><button class="event-action employee-history-button" data-id="${escapeHtml(employee.id)}">History</button><button class="event-action edit-employee" data-id="${escapeHtml(employee.id)}">Edit</button><button class="event-action delete-employee" data-id="${escapeHtml(employee.id)}">Delete</button></td></tr>`;
+    return `<tr><td class="checkbox-cell" data-label="Select"><input class="employee-select-checkbox" type="checkbox" data-id="${escapeHtml(employee.id)}" aria-label="Select employee ${escapeHtml(employee.id)}" ${selectedEmployees.has(employee.id) ? 'checked' : ''}></td><td class="name" data-label="Employee details"><div class="employee-profile-details"><div class="employee-name-with-avatar">${avatarMarkup(employee)}<strong>${escapeHtml(employee.name)}</strong></div>${employee.designation ? `<small>${escapeHtml(employee.designation)}</small>` : ''}<small>${escapeHtml(contact || 'Contact details not provided')}</small>${employee.address ? `<small>${escapeHtml(employee.address)}</small>` : ''}${emergencyContact ? `<small>Emergency: ${escapeHtml(emergencyContact)}</small>` : ''}</div></td><td data-label="Employee ID">${escapeHtml(employee.id)}</td><td data-label="Account status">${status}</td><td class="employee-actions" data-label="Actions"><button class="event-action employee-history-button" data-id="${escapeHtml(employee.id)}">History</button><button class="event-action edit-employee" data-id="${escapeHtml(employee.id)}">Edit</button><button class="event-action delete-employee" data-id="${escapeHtml(employee.id)}">Delete</button></td></tr>`;
   }).join('') || `<tr><td colspan="5" class="empty-state">${employees.length ? 'No employees match your search.' : 'No employee accounts yet. Add an employee to get started.'}</td></tr>`;
   $$('.employee-history-button').forEach((button) => button.addEventListener('click', () => showEmployeeAttendanceHistory(button.dataset.id)));
   $$('.edit-employee').forEach((button) => button.addEventListener('click', () => editEmployee(button.dataset.id)));
