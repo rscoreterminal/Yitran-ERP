@@ -124,6 +124,7 @@ An administrator can:
 - View employee password-reset requests and codes
 - Export all attendance records to CSV
 - Create, edit, deactivate, and reactivate office boundaries
+- Permanently delete office boundaries that are not referenced by attendance history
 - Review pending field check-in and check-out punches
 
 ### Employee
@@ -220,6 +221,7 @@ The application does not send SMS or email.
 | GET | `/api/admin/locations` | List office locations |
 | POST | `/api/admin/locations` | Create an office location |
 | PATCH | `/api/admin/locations/:id` | Update or toggle an office location |
+| DELETE | `/api/admin/locations/:id` | Permanently delete an unused office location |
 | GET | `/api/admin/attendance/pending` | List pending field punches |
 | POST | `/api/admin/attendance/review` | Approve or reject a field punch |
 | GET | `/api/admin/audit` | List recent audit entries |

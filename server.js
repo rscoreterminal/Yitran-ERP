@@ -441,6 +441,7 @@ function isStateMutationRequest(request, pathname) {
   if (request.method === 'DELETE' && (
     /^\/api\/employees\/[^/]+$/.test(pathname)
     || /^\/api\/holidays\/\d{4}-\d{2}-\d{2}$/.test(pathname)
+    || /^\/api\/admin\/locations\/[^/]+$/.test(pathname)
   )) return true;
   return false;
 }
@@ -700,6 +701,42 @@ async function handleApiInternal(request, response, url) {
     }
     await saveDatabase();
     return sendJson(response, 200, { location });
+  }
+
+  if (request.method === 'DELETE' && locationMatch) {
+    const auth = requireRole(request, response, 'admin');
+    if (!auth) return;
+    let locationId;
+    try {
+      locationId = decodeURIComponent(locationMatch[1]);
+    } catch {
+      return sendCodedError(response, 404, 'Location not found.', 'LOCATION_NOT_FOUND');
+    }
+    const location = database.locations.find((item) => item.id === locationId);
+    if (!location) return sendCodedError(response, 404, 'Location not found.', 'LOCATION_NOT_FOUND');
+    const isReferenced = database.records.some((record) => [record.checkIn, record.checkOut].some((punch) => (
+      punch && (punch.locationId === locationId || punch.nearestLocationId === locationId)
+    )));
+    if (isReferenced) {
+      return sendCodedError(response, 409, 'This location is linked to attendance history and cannot be permanently deleted. Deactivate it instead.', 'LOCATION_IN_USE');
+    }
+    if (location.active && database.locations.filter((item) => item.active).length <= 1) {
+      return sendCodedError(response, 409, 'At least one active location must remain.', 'LAST_ACTIVE_LOCATION');
+    }
+    database.locations = database.locations.filter((item) => item.id !== locationId);
+    appendAuditEntry({
+      actorId: auth.user.id,
+      actorName: auth.user.name,
+      action: 'location.delete',
+      targetType: 'location',
+      targetId: location.id,
+      summary: `Permanently deleted unused location "${location.name}".`,
+    });
+    await saveDatabase();
+    return sendJson(response, 200, {
+      deleted: true,
+      location: { id: location.id, name: location.name },
+    });
   }
 
   if (request.method === 'GET' && pathname === '/api/admin/attendance/pending') {

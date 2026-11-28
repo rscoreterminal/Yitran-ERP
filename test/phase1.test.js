@@ -219,6 +219,7 @@ test('location routes validate, serialize changes, audit changes, and enforce ad
       ['/api/admin/locations', 'GET'],
       ['/api/admin/locations', 'POST', { name: 'Other', latitude: 0, longitude: 0, radiusMeters: 100 }],
       ['/api/admin/locations/missing', 'PATCH', { active: true }],
+      ['/api/admin/locations/missing', 'DELETE'],
       ['/api/admin/attendance/pending', 'GET'],
       ['/api/admin/attendance/review', 'POST', { recordId: 'missing', punch: 'check-in', decision: 'approve' }],
       ['/api/admin/audit', 'GET'],
@@ -250,10 +251,6 @@ test('location routes validate, serialize changes, audit changes, and enforce ad
     assert.equal(created.status, 201);
     assert.match(created.payload.location.id, /^loc-[a-f0-9]{10}$/);
     assert.equal(created.payload.location.createdBy, adminId);
-    assert.equal((await app.request(`/api/admin/locations/${created.payload.location.id}`, {
-      method: 'DELETE',
-      cookie: adminCookie,
-    })).status, 404);
 
     const conflict = await app.request('/api/admin/locations', {
       method: 'POST',
@@ -292,6 +289,12 @@ test('location routes validate, serialize changes, audit changes, and enforce ad
     });
     assert.equal(lastActive.status, 409);
     assert.equal(lastActive.payload.code, 'LAST_ACTIVE_LOCATION');
+    const deleteLastActive = await app.request(`/api/admin/locations/${created.payload.location.id}`, {
+      method: 'DELETE',
+      cookie: adminCookie,
+    });
+    assert.equal(deleteLastActive.status, 409);
+    assert.equal(deleteLastActive.payload.code, 'LAST_ACTIVE_LOCATION');
     const reactivated = await app.request('/api/admin/locations/attendance-site-1', {
       method: 'PATCH',
       cookie: adminCookie,
@@ -305,12 +308,31 @@ test('location routes validate, serialize changes, audit changes, and enforce ad
       body: { name, latitude: 1, longitude: 1, radiusMeters: 100 },
     })));
     assert.deepEqual(concurrentCreates.map((item) => item.status).sort(), [201, 409]);
+    const unusedLocation = await app.request('/api/admin/locations', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: { name: 'Unused Office', latitude: 2, longitude: 2, radiusMeters: 100 },
+    });
+    assert.equal(unusedLocation.status, 201);
+    const deleted = await app.request(`/api/admin/locations/${unusedLocation.payload.location.id}`, {
+      method: 'DELETE',
+      cookie: adminCookie,
+    });
+    assert.equal(deleted.status, 200);
+    assert.deepEqual(deleted.payload, {
+      deleted: true,
+      location: { id: unusedLocation.payload.location.id, name: 'Unused Office' },
+    });
+    const remainingLocations = await app.request('/api/admin/locations', { cookie: adminCookie });
+    assert.ok(remainingLocations.payload.locations.every((item) => item.id !== unusedLocation.payload.location.id));
     const audit = await app.request('/api/admin/audit', { cookie: adminCookie });
     assert.ok(audit.payload.entries.some((entry) => entry.action === 'location.create' && entry.actorId === adminId));
     assert.ok(audit.payload.entries.some((entry) => entry.action === 'location.update'
       && entry.summary.includes('radiusMeters: 120 -> 250')));
     assert.ok(audit.payload.entries.some((entry) => entry.action === 'location.deactivate'));
     assert.ok(audit.payload.entries.some((entry) => entry.action === 'location.reactivate'));
+    assert.ok(audit.payload.entries.some((entry) => entry.action === 'location.delete'
+      && entry.targetId === unusedLocation.payload.location.id && entry.actorId === adminId));
   });
 });
 
@@ -329,6 +351,12 @@ test('attendance uses active boundaries, validates field requests, and evaluates
     assert.equal(checkIn.payload.record.checkIn.accuracy, 15.3);
     assert.equal(checkIn.payload.record.checkIn.fieldReason, undefined);
     assert.ok(checkIn.payload.record.id);
+    const deleteReferencedLocation = await app.request('/api/admin/locations/attendance-site-1', {
+      method: 'DELETE',
+      cookie: adminCookie,
+    });
+    assert.equal(deleteReferencedLocation.status, 409);
+    assert.equal(deleteReferencedLocation.payload.code, 'LOCATION_IN_USE');
 
     const duplicateBeforeBoundary = await app.request('/api/attendance', {
       method: 'POST',
@@ -477,13 +505,26 @@ test('field review is one-way, audited, and exposed with role-filtered bootstrap
       body: { recordId, punch: 'check-in', decision: 'reject', comment: 'No' },
     })).payload.code, 'NOT_PENDING');
 
+    const otherEmployeeCookie = await createEmployee(app, adminCookie, 'EMP-OTHER');
+    const otherEmployeeRecord = await app.request('/api/attendance', {
+      method: 'POST',
+      cookie: otherEmployeeCookie,
+      body: attendanceBody('check-in'),
+    });
+    assert.equal(otherEmployeeRecord.status, 201);
+
     const employeeBootstrap = await app.request('/api/bootstrap', { cookie: employeeCookie });
     assert.equal(employeeBootstrap.status, 200);
     assert.equal(Object.hasOwn(employeeBootstrap.payload, 'pendingCount'), false);
+    assert.deepEqual(employeeBootstrap.payload.employees, []);
+    assert.deepEqual(employeeBootstrap.payload.passwordResetRequests, []);
+    assert.equal(employeeBootstrap.payload.records.length, 1);
+    assert.ok(employeeBootstrap.payload.records.every((record) => record.employeeId === 'EMP-REVIEW'));
     assert.ok(employeeBootstrap.payload.locations.every((location) => !Object.hasOwn(location, 'latitude')
       && !Object.hasOwn(location, 'longitude')));
     const adminBootstrap = await app.request('/api/bootstrap', { cookie: adminCookie });
     assert.equal(adminBootstrap.payload.pendingCount, 0);
+    assert.equal(adminBootstrap.payload.records.length, 2);
     assert.deepEqual((await app.request('/api/admin/attendance/pending?countOnly=true', { cookie: adminCookie })).payload, { count: 0 });
     assert.ok(adminBootstrap.payload.locations.every((location) => Object.hasOwn(location, 'latitude')));
     const config = await app.request('/api/config');

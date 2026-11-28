@@ -24,7 +24,7 @@ The sign-in page has separate employee and administrator options. Only administr
 
 ## Office locations and field attendance
 
-On first startup, the two original 500 m Agartala sites are migrated into the persisted location list while keeping their IDs so existing attendance history remains linked. Administrators can add, edit, deactivate, and reactivate circular office boundaries from **Locations**. Deactivation is reversible and does not erase historical records.
+On first startup, the two original 500 m Agartala sites are migrated into the persisted location list while keeping their IDs so existing attendance history remains linked. Administrators can add, edit, deactivate, and reactivate circular office boundaries from **Locations**. Deactivation is reversible and does not erase historical records. An unused location can be permanently deleted; any location referenced by an attendance punch must be deactivated instead.
 
 Administrators can click the map to set a centre or type coordinates directly. Leaflet is served locally from `assets/leaflet/`; map imagery is provided by OpenStreetMap at `tile.openstreetmap.org`, so map tiles require an internet connection and are subject to [OpenStreetMap's tile usage policy](https://operations.osmfoundation.org/policies/tiles/).
 

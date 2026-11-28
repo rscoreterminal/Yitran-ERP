@@ -765,6 +765,7 @@ function locationErrorMessage(error) {
   const messages = {
     DUPLICATE_NAME: 'An active office area already uses that name.',
     LAST_ACTIVE_LOCATION: 'At least one office area must remain active.',
+    LOCATION_IN_USE: 'This office area is linked to attendance history and cannot be deleted. Deactivate it instead.',
     NO_CHANGES: 'No location details changed.',
     INVALID_LOCATION: 'Check the location name, coordinates, and radius.',
     LOCATION_NOT_FOUND: 'This location no longer exists. Refresh and try again.',
@@ -791,8 +792,17 @@ function renderLocationsPage() {
     || left.name.localeCompare(right.name));
   const activeCount = locations.filter((location) => location.active).length;
   $('#locationSummary').textContent = `${activeCount} active · ${locations.length} total`;
-  $('#locationRows').innerHTML = ordered.map((location) => `
-    <article class="location-row ${location.active ? '' : 'location-inactive'}">
+  $('#locationRows').innerHTML = ordered.map((location) => {
+    const hasHistory = records.some((record) => [record.checkIn, record.checkOut].some((punch) => (
+      punch && (punch.locationId === location.id || punch.nearestLocationId === location.id)
+    )));
+    const isLastActive = location.active && activeCount <= 1;
+    const deleteReason = hasHistory
+      ? 'Attendance history references this location. Deactivate it instead.'
+      : isLastActive
+        ? 'At least one active location must remain.'
+        : `Permanently delete ${location.name}.`;
+    return `<article class="location-row ${location.active ? '' : 'location-inactive'}">
       <button class="location-focus" type="button" data-location-id="${escapeHtml(location.id)}">
         <strong>${escapeHtml(location.name)}${location.active ? '' : '<span class="inactive-chip">Inactive</span>'}</strong>
         <small>${escapeHtml(location.radiusMeters)} m radius · ${escapeHtml(location.latitude)}, ${escapeHtml(location.longitude)}</small>
@@ -800,8 +810,10 @@ function renderLocationsPage() {
       <div class="location-actions">
         <button class="event-action edit-location" type="button" data-location-id="${escapeHtml(location.id)}">Edit</button>
         <button class="event-action toggle-location" type="button" data-location-id="${escapeHtml(location.id)}" data-active="${location.active ? 'false' : 'true'}">${location.active ? 'Deactivate' : 'Reactivate'}</button>
+        <button class="event-action delete-location" type="button" data-location-id="${escapeHtml(location.id)}" aria-label="${escapeHtml(`Delete ${location.name}. ${deleteReason}`)}" title="${escapeHtml(deleteReason)}" ${hasHistory || isLastActive ? 'disabled' : ''}>Delete</button>
       </div>
-    </article>`).join('') || '<p class="empty-state">No office locations are configured.</p>';
+    </article>`;
+  }).join('') || '<p class="empty-state">No office locations are configured.</p>';
   $$('.location-focus').forEach((button) => button.addEventListener('click', () => focusLocation(button.dataset.locationId)));
   $$('.edit-location').forEach((button) => button.addEventListener('click', () => {
     const location = locations.find((item) => item.id === button.dataset.locationId);
@@ -809,6 +821,9 @@ function renderLocationsPage() {
   }));
   $$('.toggle-location').forEach((button) => button.addEventListener('click', () => {
     updateLocationActive(button.dataset.locationId, button.dataset.active === 'true');
+  }));
+  $$('.delete-location').forEach((button) => button.addEventListener('click', () => {
+    deleteLocation(button.dataset.locationId);
   }));
   if ($('#locations').classList.contains('active')) {
     if (!locationsMap) initLocationsMap();
@@ -841,6 +856,18 @@ async function updateLocationActive(locationId, active) {
     await api(`/api/admin/locations/${encodeURIComponent(locationId)}`, requestOptions('PATCH', { active }));
     await reloadLocations();
     showToast(active ? 'Office area reactivated.' : 'Office area deactivated.');
+  } catch (error) {
+    showToast(locationErrorMessage(error));
+  }
+}
+
+async function deleteLocation(locationId) {
+  const location = locations.find((item) => item.id === locationId);
+  if (!location || !window.confirm(`Permanently delete "${location.name}"? This action cannot be undone.`)) return;
+  try {
+    await api(`/api/admin/locations/${encodeURIComponent(locationId)}`, requestOptions('DELETE'));
+    await reloadLocations();
+    showToast(`${location.name} deleted.`);
   } catch (error) {
     showToast(locationErrorMessage(error));
   }
