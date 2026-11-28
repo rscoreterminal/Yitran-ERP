@@ -331,12 +331,12 @@ test('employee creation assigns sequential IDs and forces a current-password cha
 test('administrator roster import previews CSV and Excel, preserves existing access and attendance, and rejects invalid batches', async (t) => {
   await withServer(t, async (app, dataDirectory) => {
     const adminCookie = await createAdmin(app);
-    const headers = 'Employee Status,Employee Name,Employee ID,Designation,Phone Number,Email,Emergency Contact Relation,Phone Number,Address';
+    const headers = 'Sl. No.,Emp Status,Employee_Name,Emp. ID,Designation,Phone Number,Email,Emergency Contact (Relation),Phone,Address';
     const csv = [
       'Yitran employee roster',
       headers,
-      'Active,arjun das,YIT-ARA-003,Engineer,+919876543210,arjun@example.test,Mother,+919876543211,"House 1, Agartala"',
-      'Terminated,meera sen,YIT-ARA-004,Coordinator,+919876543212,meera@example.test,Father,+919876543213,"House 2, Agartala"',
+      '1,Active,arjun das,YIT-ARA-003,Engineer,+919876543210,arjun@example.test,Mother,+919876543211,"House 1, Agartala"',
+      '2,Terminated,meera sen,YIT-ARA-004,Coordinator,+919876543212,meera@example.test,Father,+919876543213,"House 2, Agartala"',
     ].join('\r\n');
 
     const unauthorized = await app.request('/api/employees/import/preview', {
@@ -428,6 +428,35 @@ test('administrator roster import previews CSV and Excel, preserves existing acc
     assert.equal(afterUpdate.users.find((user) => user.id === 'YIT-ARA-003').passwordHash, existingPasswordHash);
     assert.deepEqual(afterUpdate.records.find((record) => record.id === existingRecord.id), existingRecord);
     assert.equal(afterUpdate.employeeIdSequence, 4);
+    const updatedEmployee = await app.request('/api/employees/YIT-ARA-003', {
+      method: 'PATCH',
+      cookie: adminCookie,
+      body: {
+        name: 'Arjun Updated',
+        phone: '',
+        email: 'arjun.updated@example.test',
+        address: 'Updated address',
+        designation: 'Project Lead',
+        emergencyContactRelation: 'Parent',
+        emergencyContactPhone: '9876543210',
+        employmentStatus: 'Probation',
+      },
+    });
+    assert.equal(updatedEmployee.status, 200);
+    assert.equal(updatedEmployee.payload.employee.name, 'Arjun Updated');
+    assert.equal(updatedEmployee.payload.employee.active, true);
+    assert.equal((await app.request('/api/employees/YIT-ARA-003', {
+      method: 'PATCH',
+      cookie: employeeLogin.cookie,
+      body: { active: false },
+    })).status, 403);
+    const ownProfile = await app.request('/api/bootstrap', { cookie: employeeLogin.cookie });
+    assert.equal(ownProfile.payload.user.designation, 'Project Lead');
+    assert.equal(ownProfile.payload.user.emergencyContactPhone, '9876543210');
+    assert.equal(ownProfile.payload.user.address, 'Updated address');
+    const afterProfileEdit = JSON.parse(fs.readFileSync(path.join(dataDirectory, 'attendance.json'), 'utf8'));
+    assert.equal(afterProfileEdit.users.find((user) => user.id === 'YIT-ARA-003').passwordHash, existingPasswordHash);
+    assert.deepEqual(afterProfileEdit.records.find((record) => record.id === existingRecord.id), existingRecord);
     assert.equal((await app.request('/api/login', {
       method: 'POST',
       body: { username: 'YIT-ARA-003', password: 'employee-password-123', role: 'employee' },

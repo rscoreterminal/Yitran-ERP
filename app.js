@@ -73,6 +73,7 @@ async function api(path, options = {}) {
       if ($('#fieldAttendanceDialog').open) $('#fieldAttendanceDialog').close();
       if ($('#reviewDialog').open) $('#reviewDialog').close();
       currentUser = null;
+      renderEmployeeProfile();
       records = [];
       employees = [];
       holidays = [];
@@ -483,11 +484,29 @@ function render() {
   renderTodayTable();
   renderAllRecords();
   renderEmployeeTable();
+  renderEmployeeProfile();
   renderCalendar();
   renderEvents();
   renderHolidayList();
   renderPasswordResetRequests();
   updateAttendanceControls();
+}
+
+function renderEmployeeProfile() {
+  const profile = currentUser?.role === 'employee' ? currentUser : {};
+  const display = (value) => value || 'Not provided';
+  $('#profileEmployeeId').textContent = profile.id || '—';
+  $('#profileEmployeeName').textContent = profile.name || '—';
+  $('#profileEmployeeDesignation').textContent = display(profile.designation);
+  $('#profileEmployeeStatus').textContent = profile.employmentStatus
+    || (profile.active === undefined ? '—' : profile.active ? 'Active' : 'Inactive');
+  $('#profileEmployeePhone').textContent = display(profile.phone);
+  $('#profileEmployeeEmail').textContent = display(profile.email);
+  $('#profileEmployeeEmergency').textContent = display([
+    profile.emergencyContactRelation,
+    profile.emergencyContactPhone,
+  ].filter(Boolean).join(' · '));
+  $('#profileEmployeeAddress').textContent = display(profile.address);
 }
 
 function renderPasswordResetRequests() {
@@ -647,9 +666,10 @@ function renderEmployeeTable() {
       : `<button class="event-action activate-employee" data-id="${escapeHtml(employee.id)}" data-active="true">Activate</button>`;
     const contact = [employee.phone, employee.email].filter(Boolean).join(' · ');
     const emergencyContact = [employee.emergencyContactRelation, employee.emergencyContactPhone].filter(Boolean).join(' · ');
-    return `<tr><td class="checkbox-cell"><input class="employee-select-checkbox" type="checkbox" data-id="${escapeHtml(employee.id)}" aria-label="Select employee ${escapeHtml(employee.id)}" ${selectedEmployees.has(employee.id) ? 'checked' : ''}></td><td class="name"><div class="employee-profile-details"><strong>${escapeHtml(employee.name)}</strong>${employee.designation ? `<small>${escapeHtml(employee.designation)}</small>` : ''}<small>${escapeHtml(contact || 'Contact details not provided')}</small>${employee.address ? `<small>${escapeHtml(employee.address)}</small>` : ''}${emergencyContact ? `<small>Emergency: ${escapeHtml(emergencyContact)}</small>` : ''}</div></td><td>${escapeHtml(employee.id)}</td><td>${escapeHtml(record?.checkIn?.time || '—')}</td><td>${escapeHtml(record?.checkOut?.time || '—')}</td><td>${status}</td><td class="employee-actions">${toggle}<button class="event-action delete-employee" data-id="${escapeHtml(employee.id)}">Delete</button></td></tr>`;
+    return `<tr><td class="checkbox-cell"><input class="employee-select-checkbox" type="checkbox" data-id="${escapeHtml(employee.id)}" aria-label="Select employee ${escapeHtml(employee.id)}" ${selectedEmployees.has(employee.id) ? 'checked' : ''}></td><td class="name"><div class="employee-profile-details"><strong>${escapeHtml(employee.name)}</strong>${employee.designation ? `<small>${escapeHtml(employee.designation)}</small>` : ''}<small>${escapeHtml(contact || 'Contact details not provided')}</small>${employee.address ? `<small>${escapeHtml(employee.address)}</small>` : ''}${emergencyContact ? `<small>Emergency: ${escapeHtml(emergencyContact)}</small>` : ''}</div></td><td>${escapeHtml(employee.id)}</td><td>${escapeHtml(record?.checkIn?.time || '—')}</td><td>${escapeHtml(record?.checkOut?.time || '—')}</td><td>${status}</td><td class="employee-actions"><button class="event-action edit-employee" data-id="${escapeHtml(employee.id)}">Edit</button>${toggle}<button class="event-action delete-employee" data-id="${escapeHtml(employee.id)}">Delete</button></td></tr>`;
   }).join('') || '<tr><td colspan="7" class="empty-state">No employee accounts yet. Add an employee to get started.</td></tr>';
   $$('.deactivate-employee, .activate-employee').forEach((button) => button.addEventListener('click', () => updateEmployeeStatus(button.dataset.id, button.dataset.active === 'true')));
+  $$('.edit-employee').forEach((button) => button.addEventListener('click', () => editEmployee(button.dataset.id)));
   $$('.delete-employee').forEach((button) => button.addEventListener('click', () => deleteEmployee(button.dataset.id)));
   $$('.employee-select-checkbox').forEach((checkbox) => checkbox.addEventListener('change', () => {
     if (checkbox.checked) selectedEmployees.add(checkbox.dataset.id);
@@ -657,6 +677,40 @@ function renderEmployeeTable() {
     updateEmployeeSelectionControls();
   }));
   updateEmployeeSelectionControls();
+}
+
+function editEmployee(employeeId) {
+  const employee = employees.find((item) => item.id === employeeId);
+  if (!employee) return;
+  const statusOptions = ['Active', 'Probation', 'On leave', 'Resigned', 'Terminated', 'Inactive', 'Retired']
+    .map((value) => ({ value, label: value }));
+  openFormDialog({
+    title: `Edit ${employee.name}`,
+    description: 'Update the employee profile and employment status. Existing passwords and attendance history will remain unchanged.',
+    fields: [
+      { id: 'name', label: 'Employee name', value: employee.name, maxlength: 80 },
+      { id: 'phone', label: 'Phone number', type: 'tel', value: employee.phone, maxlength: 25, required: false },
+      { id: 'email', label: 'Email address', type: 'email', value: employee.email, maxlength: 254, required: false },
+      { id: 'designation', label: 'Designation', value: employee.designation, maxlength: 100, required: false },
+      { id: 'emergencyContactRelation', label: 'Emergency contact relation', value: employee.emergencyContactRelation, maxlength: 80, required: false },
+      { id: 'emergencyContactPhone', label: 'Emergency contact phone', type: 'tel', value: employee.emergencyContactPhone, maxlength: 25, required: false },
+      { id: 'address', label: 'Address', multiline: true, value: employee.address, maxlength: 250, required: false },
+      {
+        id: 'employmentStatus',
+        label: 'Employment status',
+        value: employee.employmentStatus || (employee.active ? 'Active' : 'Inactive'),
+        options: statusOptions,
+      },
+    ],
+    submitText: 'Save changes',
+    onSubmit: async (values) => {
+      const result = await api(`/api/employees/${encodeURIComponent(employeeId)}`, requestOptions('PATCH', values));
+      employees = employees.map((item) => item.id === employeeId ? result.employee : item);
+      render();
+      showToast(`${result.employee.name}’s profile was updated.`);
+      return true;
+    },
+  });
 }
 
 function showEmployeeImportPreview(preview) {
@@ -916,6 +970,7 @@ function renderHolidayList() {
 
 function setPage(pageId) {
   if (['employees', 'holidays', 'locations', 'fieldReview'].includes(pageId) && currentUser?.role !== 'admin') return;
+  if (pageId === 'profile' && currentUser?.role !== 'employee') return;
   const returnFocusToMenu = window.matchMedia('(max-width: 760px)').matches
     && $('#sidebar').classList.contains('open');
   const previousPage = $('.page.active')?.id;
@@ -936,6 +991,7 @@ function setPage(pageId) {
   $('#breadcrumbPage').textContent = ({
     overview: 'Overview',
     attendance: 'Attendance',
+    profile: 'My profile',
     employees: 'Employees',
     holidays: 'Holidays & Sundays',
     locations: 'Locations',
@@ -1790,9 +1846,13 @@ function openFormDialog({ title, description, fields, submitText, onSubmit }) {
     const maxlength = field.maxlength ? `maxlength="${field.maxlength}"` : '';
     const readonly = field.readOnly ? 'readonly' : '';
     const autocomplete = field.autocomplete ? `autocomplete="${escapeHtml(field.autocomplete)}"` : '';
-    const input = field.multiline
-      ? `<textarea class="input reason-textarea" id="${id}" name="${name}" placeholder="${placeholder}" ${maxlength} ${required}>${value}</textarea>`
-      : `<input class="input" id="${id}" name="${name}" type="${escapeHtml(field.type || 'text')}" value="${value}" placeholder="${placeholder}" ${field.minlength ? `minlength="${field.minlength}"` : ''} ${maxlength} ${autocomplete} ${readonly} ${required}>`;
+    const input = field.options
+      ? `<select class="input" id="${id}" name="${name}" ${required}>${field.options.map((option) => (
+        `<option value="${escapeHtml(option.value)}" ${String(option.value) === String(field.value) ? 'selected' : ''}>${escapeHtml(option.label)}</option>`
+      )).join('')}</select>`
+      : field.multiline
+        ? `<textarea class="input reason-textarea" id="${id}" name="${name}" placeholder="${placeholder}" ${maxlength} ${required}>${value}</textarea>`
+        : `<input class="input" id="${id}" name="${name}" type="${escapeHtml(field.type || 'text')}" value="${value}" placeholder="${placeholder}" ${field.minlength ? `minlength="${field.minlength}"` : ''} ${maxlength} ${autocomplete} ${readonly} ${required}>`;
     return `<label class="field-label" for="${id}">${escapeHtml(field.label)}</label>${input}`;
   }).join('')}
     <p class="form-error" id="dialogError" role="alert"></p><div class="dialog-actions"><button class="button" type="submit" value="cancel" formnovalidate>Cancel</button><button class="button primary" type="submit">${escapeHtml(submitText)}</button></div>`;
@@ -1964,6 +2024,19 @@ function csvCell(value, isText = true) {
   return `"${text.replaceAll('"', '""')}"`;
 }
 
+function downloadCsv(filename, rows) {
+  const csv = rows.map((row) => row.map((cell) => csvCell(cell.value, cell.isText !== false)).join(',')).join('\r\n');
+  const downloadUrl = URL.createObjectURL(new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = downloadUrl;
+  link.download = filename;
+  link.hidden = true;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+}
+
 const PUNCH_CSV_COLUMNS = [
   'Time', 'Mode', 'Review status', 'Site', 'Field reason', 'Latitude',
   'Longitude', 'Accuracy (m)', 'Reviewed by', 'Reviewed at', 'Review comment',
@@ -2019,13 +2092,38 @@ function exportCsv() {
       ...punchCsvCells(record.checkOut),
     ]);
   });
-  const csv = rows.map((row) => row.map((cell) => csvCell(cell.value, cell.isText !== false)).join(',')).join('\r\n');
-  const link = document.createElement('a');
-  link.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
-  link.download = 'daymark-attendance.csv';
-  link.click();
-  const downloadUrl = link.href;
-  window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 0);
+  downloadCsv('daymark-attendance.csv', rows);
+}
+
+function exportEmployeeRegister() {
+  if (currentUser?.role !== 'admin') return;
+  if (!employees.length) {
+    showToast('There are no employee records to export.');
+    return;
+  }
+  const headers = [
+    'Sl. No.', 'Emp Status', 'Employee_Name', 'Emp. ID', 'Designation',
+    'Phone Number', 'Email', 'Emergency Contact (Relation)', 'Phone', 'Address',
+  ];
+  const rows = [
+    [{ value: 'Yitran Technologies India Pvt Ltd (Office, Survey & installation Department)' }],
+    headers.map((value) => ({ value })),
+  ];
+  employees.slice().sort((left, right) => left.id.localeCompare(right.id, 'en', { numeric: true })).forEach((employee, index) => {
+    rows.push([
+      { value: index + 1, isText: false },
+      { value: employee.employmentStatus || (employee.active ? 'Active' : 'Inactive') },
+      { value: employee.name },
+      { value: employee.id },
+      { value: employee.designation || '' },
+      { value: employee.phone || '' },
+      { value: employee.email || '' },
+      { value: employee.emergencyContactRelation || '' },
+      { value: employee.emergencyContactPhone || '' },
+      { value: employee.address || '' },
+    ]);
+  });
+  downloadCsv('Yitran-Employee-Register.csv', rows);
 }
 
 async function signOut() {
@@ -2034,6 +2132,7 @@ async function signOut() {
   destroyLocationsMap();
   destroyReviewMaps();
   currentUser = null;
+  renderEmployeeProfile();
   records = [];
   selectedAttendanceRecords.clear();
   selectedEmployees.clear();
@@ -2208,6 +2307,7 @@ function attachEvents() {
   $('#signOutButton').addEventListener('click', signOut);
   $('#themeToggleButton').addEventListener('click', toggleTheme);
   $('#addEmployeeButton').addEventListener('click', addEmployee);
+  $('#exportEmployeeRegisterButton').addEventListener('click', exportEmployeeRegister);
   $('#employeeImportFile').addEventListener('change', (event) => {
     selectedRosterFile = event.currentTarget.files[0] || null;
     employeeImportPreviewValid = false;

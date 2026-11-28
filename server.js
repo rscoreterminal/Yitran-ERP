@@ -361,8 +361,8 @@ function importHeaderColumns(header) {
   const columns = {};
   const aliases = {
     name: ['name', 'employeename'],
-    employeeId: ['employeeid', 'employeeidnumber', 'employeeidno', 'employeecode', 'staffid'],
-    status: ['status', 'employeestatus', 'employmentstatus'],
+    employeeId: ['employeeid', 'employeeidnumber', 'employeeidno', 'empid', 'employeecode', 'staffid'],
+    status: ['status', 'employeestatus', 'employmentstatus', 'empstatus'],
     designation: ['designation', 'jobtitle', 'position'],
     email: ['email', 'emailaddress'],
     emergencyContactRelation: ['emergencycontactrelation', 'emergencyrelation'],
@@ -653,6 +653,7 @@ function sessionCookie(token, request, maxAge = SESSION_TTL_MS / 1000) {
 
 function publicUser(user) {
   return {
+    ...(user.role === 'employee' ? cleanEmployee(user) : {}),
     id: user.id,
     name: user.name,
     username: user.username || null,
@@ -1478,9 +1479,54 @@ async function handleApiInternal(request, response, url) {
     const employee = database.users.find((user) => user.role === 'employee' && user.id === employeeId);
     if (!employee) return sendJson(response, 404, { error: 'Employee not found.' });
     const body = await readRequestBody(request);
-    if (typeof body.active !== 'boolean') return sendJson(response, 400, { error: 'Choose whether this employee account is active.' });
-    employee.active = body.active;
-    employee.employmentStatus = body.active ? 'Active' : 'Inactive';
+    if (isObject(body) && Object.keys(body).length === 1 && typeof body.active === 'boolean') {
+      employee.active = body.active;
+      employee.employmentStatus = body.active ? 'Active' : 'Inactive';
+    } else {
+      const fields = [
+        'name', 'phone', 'email', 'address', 'designation',
+        'emergencyContactRelation', 'emergencyContactPhone', 'employmentStatus',
+      ];
+      if (!isObject(body) || Object.keys(body).length !== fields.length
+        || Object.keys(body).some((key) => !fields.includes(key))
+        || fields.some((key) => typeof body[key] !== 'string')) {
+        return sendCodedError(response, 400, 'Provide all employee profile fields with valid text values.', 'INVALID_EMPLOYEE');
+      }
+      const name = normalizedEmployeeName(body.name);
+      const phone = cleanText(body.phone);
+      const email = cleanText(body.email).toLowerCase();
+      const address = cleanText(body.address);
+      const designation = cleanText(body.designation);
+      const emergencyContactRelation = cleanText(body.emergencyContactRelation);
+      const emergencyContactPhone = cleanText(body.emergencyContactPhone);
+      const status = normalizeEmploymentStatus(body.employmentStatus);
+      const phoneDigits = phone.replace(/\D/g, '');
+      const emergencyDigits = emergencyContactPhone.replace(/\D/g, '');
+      const validPhone = (value, digits) => !value || (value.length <= 25
+        && /^[+0-9\s().-]+$/.test(value) && digits.length >= 7 && digits.length <= 15);
+      if (name.length < 2 || name.length > 80 || !validPhone(phone, phoneDigits)
+        || (email && (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)))
+        || address.length > 250 || designation.length > 100 || emergencyContactRelation.length > 80
+        || !validPhone(emergencyContactPhone, emergencyDigits) || !status) {
+        return sendCodedError(response, 400, 'Check the name, contact details, address, designation, and employment status.', 'INVALID_EMPLOYEE');
+      }
+      if (database.users.some((user) => user.role === 'employee' && user.id !== employee.id
+        && email && user.email?.toLowerCase() === email)) {
+        return sendCodedError(response, 409, 'An employee already uses that email address.', 'DUPLICATE_EMAIL');
+      }
+      Object.assign(employee, {
+        name,
+        phone,
+        email,
+        address,
+        designation,
+        emergencyContactRelation,
+        emergencyContactPhone,
+        employmentStatus: status.label,
+        active: status.active,
+        updatedAt: new Date().toISOString(),
+      });
+    }
     if (!employee.active) {
       for (const session of sessions.values()) if (session.userId === employee.id) session.revoked = true;
     }
