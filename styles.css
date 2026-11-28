@@ -316,6 +316,11 @@ td.name { font-weight: 600; }
 .employee-form-field .field-label { margin: 0 0 6px; }
 .employee-form-field .input { min-height: 42px; }
 .employee-form-field-wide { grid-column: 1 / -1; }
+.employee-profile-picture-control { display: flex; align-items: center; gap: 14px; min-height: 64px; }
+.employee-profile-picture-control > div { display: grid; min-width: 0; flex: 1; gap: 5px; }
+.employee-profile-picture-control .input { width: 100%; }
+.employee-profile-picture-control small { line-height: 1.4; }
+.employee-dialog-avatar { width: 64px; height: 64px; font-size: 18px; }
 .employee-create-footer { z-index: 1; flex: 0 0 auto; border-top: 1px solid var(--border2); background: var(--surface); box-shadow: 0 -8px 18px color-mix(in srgb, var(--text) 5%, transparent); }
 .employee-create-footer .form-error { min-height: 0; margin: 0; padding: 8px 26px 0; }
 .employee-create-footer .dialog-actions { margin: 0; padding: 12px 26px 18px; }
@@ -397,6 +402,8 @@ td.name { font-weight: 600; }
   .employee-create-header { padding: 18px 18px 12px; }
   .employee-create-fields { grid-template-columns: minmax(0, 1fr); gap: 0; padding: 6px 18px 16px; }
   .employee-form-section { margin-top: 8px; }
+  .employee-profile-picture-control { align-items: flex-start; }
+  .employee-dialog-avatar { width: 56px; height: 56px; }
   .employee-create-footer .form-error { padding: 8px 18px 0; }
   .employee-create-footer .dialog-actions { padding: 10px 18px 14px; }
   .dialog-actions .button { flex: 1; }

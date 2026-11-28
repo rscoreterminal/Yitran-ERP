@@ -877,11 +877,10 @@ function renderEmployeeTable() {
       : `<button class="event-action activate-employee" data-id="${escapeHtml(employee.id)}" data-active="true">Activate</button>`;
     const contact = [employee.phone, employee.email].filter(Boolean).join(' · ');
     const emergencyContact = [employee.emergencyContactRelation, employee.emergencyContactPhone].filter(Boolean).join(' · ');
-    return `<tr><td class="checkbox-cell"><input class="employee-select-checkbox" type="checkbox" data-id="${escapeHtml(employee.id)}" aria-label="Select employee ${escapeHtml(employee.id)}" ${selectedEmployees.has(employee.id) ? 'checked' : ''}></td><td class="name"><div class="employee-profile-details"><div class="employee-name-with-avatar">${avatarMarkup(employee)}<strong>${escapeHtml(employee.name)}</strong></div>${employee.designation ? `<small>${escapeHtml(employee.designation)}</small>` : ''}<small>${escapeHtml(contact || 'Contact details not provided')}</small>${employee.address ? `<small>${escapeHtml(employee.address)}</small>` : ''}${emergencyContact ? `<small>Emergency: ${escapeHtml(emergencyContact)}</small>` : ''}</div></td><td>${escapeHtml(employee.id)}</td><td>${escapeHtml(record?.checkIn?.time || '—')}</td><td>${escapeHtml(record?.checkOut?.time || '—')}</td><td>${status}</td><td class="employee-actions"><button class="event-action change-employee-picture" data-id="${escapeHtml(employee.id)}" aria-label="Change profile picture for ${escapeHtml(employee.name)}">Change photo</button><button class="event-action edit-employee" data-id="${escapeHtml(employee.id)}">Edit</button>${toggle}<button class="event-action delete-employee" data-id="${escapeHtml(employee.id)}">Delete</button></td></tr>`;
+    return `<tr><td class="checkbox-cell"><input class="employee-select-checkbox" type="checkbox" data-id="${escapeHtml(employee.id)}" aria-label="Select employee ${escapeHtml(employee.id)}" ${selectedEmployees.has(employee.id) ? 'checked' : ''}></td><td class="name"><div class="employee-profile-details"><div class="employee-name-with-avatar">${avatarMarkup(employee)}<strong>${escapeHtml(employee.name)}</strong></div>${employee.designation ? `<small>${escapeHtml(employee.designation)}</small>` : ''}<small>${escapeHtml(contact || 'Contact details not provided')}</small>${employee.address ? `<small>${escapeHtml(employee.address)}</small>` : ''}${emergencyContact ? `<small>Emergency: ${escapeHtml(emergencyContact)}</small>` : ''}</div></td><td>${escapeHtml(employee.id)}</td><td>${escapeHtml(record?.checkIn?.time || '—')}</td><td>${escapeHtml(record?.checkOut?.time || '—')}</td><td>${status}</td><td class="employee-actions"><button class="event-action edit-employee" data-id="${escapeHtml(employee.id)}">Edit</button>${toggle}<button class="event-action delete-employee" data-id="${escapeHtml(employee.id)}">Delete</button></td></tr>`;
   }).join('') || `<tr><td colspan="7" class="empty-state">${employees.length ? 'No employees match your search.' : 'No employee accounts yet. Add an employee to get started.'}</td></tr>`;
   $$('.deactivate-employee, .activate-employee').forEach((button) => button.addEventListener('click', () => updateEmployeeStatus(button.dataset.id, button.dataset.active === 'true')));
   $$('.edit-employee').forEach((button) => button.addEventListener('click', () => editEmployee(button.dataset.id)));
-  $$('.change-employee-picture').forEach((button) => button.addEventListener('click', () => openProfilePictureDialog(button.dataset.id)));
   $$('.delete-employee').forEach((button) => button.addEventListener('click', () => deleteEmployee(button.dataset.id)));
   $$('.employee-select-checkbox').forEach((checkbox) => checkbox.addEventListener('change', () => {
     if (checkbox.checked) selectedEmployees.add(checkbox.dataset.id);
@@ -909,29 +908,52 @@ function editEmployee(employeeId) {
   const statusOptions = ['Active', 'Probation', 'On leave', 'Resigned', 'Terminated', 'Inactive', 'Retired']
     .map((value) => ({ value, label: value }));
   openFormDialog({
+    variant: 'employee-create',
     title: `Edit ${employee.name}`,
     description: 'Update the employee profile and employment status. Existing passwords and attendance history will remain unchanged.',
     fields: [
-      { id: 'name', label: 'Employee name', value: employee.name, maxlength: 80 },
-      { id: 'phone', label: 'Phone number', type: 'tel', value: employee.phone, maxlength: 25, required: false },
-      { id: 'email', label: 'Email address', type: 'email', value: employee.email, maxlength: 254, required: false },
-      { id: 'designation', label: 'Designation', value: employee.designation, maxlength: 100, required: false },
-      { id: 'emergencyContactRelation', label: 'Emergency contact relation', value: employee.emergencyContactRelation, maxlength: 80, required: false },
-      { id: 'emergencyContactPhone', label: 'Emergency contact phone', type: 'tel', value: employee.emergencyContactPhone, maxlength: 25, required: false },
-      { id: 'address', label: 'Address', multiline: true, value: employee.address, maxlength: 250, required: false },
+      { section: 'Employment details', id: 'employmentStatus', label: 'Employment status', value: employee.employmentStatus || (employee.active ? 'Active' : 'Inactive'), options: statusOptions },
+      { section: 'Employment details', id: 'name', label: 'Employee name', value: employee.name, maxlength: 80 },
+      { section: 'Employment details', id: 'employeeId', label: 'Employee ID', value: employee.id, readOnly: true },
+      { section: 'Employment details', id: 'designation', label: 'Designation', value: employee.designation, maxlength: 100, required: false },
+      { section: 'Contact details', id: 'phone', label: 'Phone number', type: 'tel', value: employee.phone, maxlength: 25, required: false },
+      { section: 'Contact details', id: 'email', label: 'Email address', type: 'email', value: employee.email, maxlength: 254, required: false },
+      { section: 'Contact details', id: 'emergencyContactRelation', label: 'Emergency contact relation', value: employee.emergencyContactRelation, maxlength: 80, required: false },
+      { section: 'Contact details', id: 'emergencyContactPhone', label: 'Emergency contact phone', type: 'tel', value: employee.emergencyContactPhone, maxlength: 25, required: false },
+      { section: 'Address', id: 'address', label: 'Address', multiline: true, value: employee.address, maxlength: 250, required: false, wide: true },
       {
-        id: 'employmentStatus',
-        label: 'Employment status',
-        value: employee.employmentStatus || (employee.active ? 'Active' : 'Inactive'),
-        options: statusOptions,
+        section: 'Profile picture',
+        id: 'profilePictureFile',
+        label: 'Change profile picture',
+        type: 'file',
+        accept: 'image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp',
+        required: false,
+        wide: true,
+        person: employee,
       },
     ],
     submitText: 'Save changes',
     onSubmit: async (values) => {
-      const result = await api(`/api/employees/${encodeURIComponent(employeeId)}`, requestOptions('PATCH', values));
-      employees = employees.map((item) => item.id === employeeId ? result.employee : item);
+      const pictureFile = $('#dialog-profilePictureFile')?.files[0] || null;
+      const profilePicture = pictureFile ? await normalizeProfilePicture(pictureFile) : null;
+      const result = await api(`/api/employees/${encodeURIComponent(employeeId)}`, requestOptions('PATCH', {
+        name: values.name,
+        phone: values.phone,
+        email: values.email,
+        address: values.address,
+        designation: values.designation,
+        emergencyContactRelation: values.emergencyContactRelation,
+        emergencyContactPhone: values.emergencyContactPhone,
+        employmentStatus: values.employmentStatus,
+      }));
+      let updatedEmployee = result.employee;
+      if (profilePicture) {
+        const pictureResult = await api(`/api/employees/${encodeURIComponent(employeeId)}/profile-picture`, requestOptions('PATCH', { profilePicture }));
+        updatedEmployee = pictureResult.employee;
+      }
+      employees = employees.map((item) => item.id === employeeId ? updatedEmployee : item);
       render();
-      showToast(`${result.employee.name}’s profile was updated.`);
+      showToast(`${updatedEmployee.name}’s profile was updated.`);
       return true;
     },
   });
@@ -2124,7 +2146,9 @@ function openFormDialog({ title, description, fields, submitText, onSubmit, vari
     const maxlength = field.maxlength ? `maxlength="${field.maxlength}"` : '';
     const readonly = field.readOnly ? 'readonly' : '';
     const autocomplete = field.autocomplete ? `autocomplete="${escapeHtml(field.autocomplete)}"` : '';
-    const input = field.options
+    const input = field.type === 'file'
+      ? `<div class="employee-profile-picture-control"><span class="person-avatar employee-dialog-avatar" data-profile-preview aria-hidden="true"></span><div><input class="input" id="${id}" name="${name}" type="file" accept="${escapeHtml(field.accept || 'image/jpeg,image/png,image/webp')}" ${required === 'required' ? 'required' : ''}><small class="muted">JPG, PNG or WebP · optional</small></div></div>`
+      : field.options
       ? `<select class="input" id="${id}" name="${name}" ${required}>${field.options.map((option) => (
         `<option value="${escapeHtml(option.value)}" ${String(option.value) === String(field.value) ? 'selected' : ''}>${escapeHtml(option.label)}</option>`
       )).join('')}</select>`
@@ -2147,6 +2171,31 @@ function openFormDialog({ title, description, fields, submitText, onSubmit, vari
     ? `<div class="employee-create-footer"><p class="form-error" id="dialogError" role="alert"></p>${actions}</div>`
     : `<p class="form-error" id="dialogError" role="alert"></p>${actions}`;
   form.innerHTML = `${intro}${body}${footer}`;
+  form.querySelectorAll('[data-profile-preview]').forEach((preview) => {
+    const control = preview.closest('.employee-profile-picture-control');
+    const input = control?.querySelector('input[type="file"]');
+    const personField = fields.find((field) => field.id === input?.name);
+    setAvatarContent(preview, personField?.person || {});
+  });
+  form.querySelectorAll('input[type="file"]').forEach((input) => {
+    input.addEventListener('change', () => {
+      const preview = input.closest('.employee-profile-picture-control')?.querySelector('[data-profile-preview]');
+      const personField = fields.find((field) => field.id === input.name);
+      const file = input.files[0];
+      if (!preview) return;
+      if (!file) {
+        setAvatarContent(preview, personField?.person || {});
+        return;
+      }
+      readProfilePictureSource(file).then((source) => {
+        if (input.files[0] !== file) return;
+        const image = document.createElement('img');
+        image.src = source;
+        image.alt = '';
+        preview.replaceChildren(image);
+      }).catch(() => setAvatarContent(preview, personField?.person || {}));
+    });
+  });
   form.onsubmit = async (event) => {
     if (event.submitter?.value === 'cancel') return;
     event.preventDefault();
@@ -2191,11 +2240,14 @@ async function addEmployee() {
       { section: 'Contact details', id: 'emergencyContactRelation', label: 'Emergency contact relation', maxlength: 80, required: false },
       { section: 'Contact details', id: 'emergencyContactPhone', label: 'Emergency contact phone', type: 'tel', maxlength: 25, required: false },
       { section: 'Address', id: 'address', label: 'Home address', multiline: true, maxlength: 250, wide: true },
+      { section: 'Profile picture', id: 'profilePictureFile', label: 'Profile picture', type: 'file', accept: 'image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp', required: false, wide: true, person: null },
       { section: 'Initial access', id: 'initialPassword', label: 'Initial password · share privately', value: 'FirstName@123', readOnly: true, required: false, wide: true },
     ],
     submitText: 'Create employee',
     onSubmit: async (values) => {
       let result;
+      const pictureFile = $('#dialog-profilePictureFile')?.files[0] || null;
+      const profilePicture = pictureFile ? await normalizeProfilePicture(pictureFile) : null;
       try {
         result = await api('/api/employees', requestOptions('POST', {
           employeeId: values.employeeId,
@@ -2214,9 +2266,14 @@ async function addEmployee() {
         $('#dialogError').textContent = `Another account was created. The next employee ID is now ${error.payload.employeeId}; submit again to confirm.`;
         return false;
       }
-      employees.push(result.employee);
+      let createdEmployee = result.employee;
+      if (profilePicture) {
+        const pictureResult = await api(`/api/employees/${encodeURIComponent(createdEmployee.id)}/profile-picture`, requestOptions('PATCH', { profilePicture }));
+        createdEmployee = pictureResult.employee;
+      }
+      employees.push(createdEmployee);
       render();
-      showEmployeeCreated(result);
+      showEmployeeCreated({ ...result, employee: createdEmployee });
       return false;
     },
   });
