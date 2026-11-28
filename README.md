@@ -18,6 +18,8 @@ Do not use VS Code’s generic **Run Code** button on `index.html` or `app.js`; 
 
 Run the integration tests with `npm test`.
 
+Use **Tab** and **Shift+Tab** to move between controls. Press **Enter** to activate the focused button or submit a form; multi-line text fields keep Enter for new lines.
+
 Employees sign in with their employee ID and password. Admins sign in with their admin username or email address and password. A new employee must change the initial password using that current password before the server allows access to attendance or other workspace data. Employee accounts cannot access employee management, holiday editing, location controls, field review, or audit history. The server also checks roles for those actions, even if someone changes the page in their browser.
 
 The sign-in page has separate employee and administrator options. Only administrators receive the employee register and all attendance records. Employees receive their own attendance history only. The administrator can activate or deactivate employee accounts, or delete an account while keeping its attendance history in reports.

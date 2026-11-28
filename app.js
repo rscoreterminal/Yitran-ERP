@@ -1353,7 +1353,7 @@ function reviewCardHtml(item, index) {
     : 'No active office location is available nearby';
   const accuracy = Number.isFinite(punch.accuracy) ? `${punch.accuracy} m` : 'Unavailable';
   const photo = punch.photo
-    ? `<img class="review-selfie-thumbnail" src="${escapeHtml(punch.photo)}" alt="Attendance photo" data-review-index="${index}">`
+    ? `<button class="review-selfie-thumbnail" type="button" aria-label="View attendance photo for ${escapeHtml(item.employeeName)}" data-review-index="${index}"><img src="${escapeHtml(punch.photo)}" alt=""></button>`
     : '<div class="review-selfie-thumbnail">Photo unavailable</div>';
   return `<article class="review-card">
     <div class="review-card-heading"><label class="review-select-control"><input class="review-select-checkbox" type="checkbox" data-review-index="${index}" aria-label="Select ${escapeHtml(item.employeeName)} ${escapeHtml(item.punch)}" ${selectedReviewItems.has(reviewSelectionKey(item)) ? 'checked' : ''}> Select</label><div><strong>${escapeHtml(item.employeeName)}</strong><small>${escapeHtml(item.employeeId)} · ${escapeHtml(displayDate(item.date))} · ${escapeHtml(punch.time || 'Time unavailable')}</small></div><span class="review-punch-kind">${item.punch === 'check-in' ? 'Check-in' : 'Check-out'}</span></div>
@@ -1865,7 +1865,7 @@ function openPasswordChangeDialog() {
 
 function openFormDialog({ title, description, fields, submitText, onSubmit }) {
   const form = $('#formDialogContent');
-  form.innerHTML = `<div class="dialog-title-row"><h2>${escapeHtml(title)}</h2><button class="icon-button dialog-close" type="submit" value="cancel" formnovalidate aria-label="Close dialog"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button></div><p class="dialog-description">${escapeHtml(description)}</p>
+  form.innerHTML = `<div class="dialog-title-row"><h2>${escapeHtml(title)}</h2><button class="icon-button dialog-close" type="button" value="cancel" aria-label="Close dialog"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button></div><p class="dialog-description">${escapeHtml(description)}</p>
     ${fields.map((field) => {
     const id = `dialog-${escapeHtml(field.id)}`;
     const name = escapeHtml(field.id);
@@ -1884,7 +1884,7 @@ function openFormDialog({ title, description, fields, submitText, onSubmit }) {
         : `<input class="input" id="${id}" name="${name}" type="${escapeHtml(field.type || 'text')}" value="${value}" placeholder="${placeholder}" ${field.minlength ? `minlength="${field.minlength}"` : ''} ${maxlength} ${autocomplete} ${readonly} ${required}>`;
     return `<label class="field-label" for="${id}">${escapeHtml(field.label)}</label>${input}`;
   }).join('')}
-    <p class="form-error" id="dialogError" role="alert"></p><div class="dialog-actions"><button class="button" type="submit" value="cancel" formnovalidate>Cancel</button><button class="button primary" type="submit">${escapeHtml(submitText)}</button></div>`;
+    <p class="form-error" id="dialogError" role="alert"></p><div class="dialog-actions"><button class="button" type="button" value="cancel">Cancel</button><button class="button primary" type="submit">${escapeHtml(submitText)}</button></div>`;
   form.onsubmit = async (event) => {
     if (event.submitter?.value === 'cancel') return;
     event.preventDefault();
@@ -1969,13 +1969,13 @@ function showEmployeeCreated(result) {
   const signInMessage = result.employee.active
     ? `${escapeHtml(result.employee.name)} can sign in with employee ID`
     : `${escapeHtml(result.employee.name)} has an inactive account and cannot sign in until it is activated. Employee ID:`;
-  form.innerHTML = `<div class="dialog-title-row"><h2>Employee created</h2><button class="icon-button dialog-close" type="submit" value="cancel" formnovalidate aria-label="Close dialog"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button></div>
+  form.innerHTML = `<div class="dialog-title-row"><h2>Employee created</h2><button class="icon-button dialog-close" type="button" value="cancel" aria-label="Close dialog"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button></div>
     <p class="dialog-description">${signInMessage} <strong>${escapeHtml(result.employee.id)}</strong>. Share this initial password privately; they will be required to change it at first sign-in.</p>
     <label class="field-label" for="createdEmployeePassword">Initial password</label>
     <input class="input" id="createdEmployeePassword" value="${escapeHtml(result.initialPassword)}" readonly>
     <button class="text-button" id="copyEmployeePassword" type="button">Copy initial password</button>
     <p class="form-success" id="copyEmployeePasswordStatus" role="status"></p>
-    <div class="dialog-actions"><button class="button primary" type="submit" value="cancel" formnovalidate>Done</button></div>`;
+    <div class="dialog-actions"><button class="button primary" type="button" value="cancel">Done</button></div>`;
   form.onsubmit = (event) => {
     if (event.submitter?.value === 'cancel') return;
     event.preventDefault();
@@ -2263,6 +2263,11 @@ function attachEvents() {
     $('#loginForm').hidden = false;
     setLoginRole('employee');
   });
+  $('#resetEmployeeId').addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    $('#sendResetCodeButton').click();
+  });
   $('#sendResetCodeButton').addEventListener('click', async () => {
     const employeeId = $('#resetEmployeeId').value.trim();
     $('#resetError').textContent = '';
@@ -2346,6 +2351,12 @@ function attachEvents() {
   $('#retakeButton').addEventListener('click', reopenCamera);
   $('#cameraDialog').addEventListener('close', resetCameraDialog);
   cameraVideo.addEventListener('loadedmetadata', updateTakePhotoAvailability);
+  $('#formDialogContent').addEventListener('click', (event) => {
+    const cancelButton = event.target.closest('button[value="cancel"]');
+    if (!cancelButton) return;
+    event.preventDefault();
+    $('#formDialog').close();
+  });
   $('#formDialog').addEventListener('close', () => { $('#formDialogContent').onsubmit = null; });
   $('#signOutButton').addEventListener('click', signOut);
   $('#changePasswordButton').addEventListener('click', openPasswordChangeDialog);
