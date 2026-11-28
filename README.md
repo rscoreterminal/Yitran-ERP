@@ -40,6 +40,12 @@ An employee selects **Forgot employee password?**, enters their employee ID, and
 
 Employee accounts receive only their own identity and attendance records from the server. The employee directory (including contact details) and reset codes are returned only to an administrator session. Passwords are never displayed in the employee list; an initial password is shown once when the account is created.
 
+## Importing employee rosters
+
+Administrators can import `.xlsx` workbooks or `.csv` files from the **Employees** page. The importer detects a header row even when the file has a title row above it. Include **Employee Name** (or **Name**), **Employee ID**, and **Employee Status** (or **Status**) columns. It also recognizes designation, phone number, email, emergency contact relation and phone, and address columns; those contact fields may be blank. Employee IDs must be unique, names and statuses must be valid, and duplicate email addresses or invalid contact details must be corrected before an import can be applied. Files are limited to 1 MB and 1,000 employee rows.
+
+The app shows a row-by-row preview and does not change any accounts until an administrator confirms a valid import. Active, working, employed, probation, and on-leave statuses keep an account active; resigned, terminated, inactive, deactivated, and retired statuses deactivate it. An imported ID that already belongs to an employee updates that employee's profile and status while preserving the password and attendance history. New roster IDs are kept as provided, advance the automatic `YIT-ARA-NNN` sequence when applicable, and receive the existing `Firstname@123` temporary password that must be changed at first sign-in. Newly created initial passwords are displayed once after a successful import so the administrator can share them privately.
+
 Administrators also have a read-only audit activity list for location changes and field attendance decisions. New administrative routes are role-protected on the server, independently of navigation visibility.
 
 ## Using employee phones at the office
@@ -67,7 +73,8 @@ daymark-vscode/
 ├── .vscode/launch.json VS Code Run and Debug configuration
 ├── holiday-lists.js  Tripura and Central Government holidays for 2026
 ├── index.html        Website page structure
-├── package.json      Start command and project details
+├── package.json      Start command and project dependencies
+├── package-lock.json Locked npm dependency versions
 ├── yarn.lock         Locked server dependency versions
 ├── README.md         Setup and deployment instructions
 ├── server.js         Accounts, attendance, geofence checks, and web server

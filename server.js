@@ -5,6 +5,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { promisify } = require('node:util');
+const ExcelJS = require('exceljs');
 const { Pool } = require('pg');
 const HOLIDAY_LISTS = require('./holiday-lists.js');
 
@@ -23,6 +24,9 @@ const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 const RESET_CODE_TTL_MS = 15 * 60 * 1000;
 const CHECKOUT_MINIMUM_DELAY_MS = 10 * 60 * 1000;
 const MAX_BODY_BYTES = 1_500_000;
+const MAX_IMPORT_FILE_BYTES = 1_000_000;
+const MAX_IMPORT_UNCOMPRESSED_BYTES = 20_000_000;
+const MAX_IMPORT_ROWS = 1000;
 const PASSWORD_BYTES = 64;
 const SEED_LOCATIONS = [
   {
@@ -303,6 +307,307 @@ function employeeFirstName(name) {
   return capitalizeFirstLetter(name.trim().split(/\s+/)[0] || '');
 }
 
+function csvRows(text) {
+  const rows = [];
+  let row = [];
+  let field = '';
+  let quoted = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index];
+    if (quoted) {
+      if (character === '"' && text[index + 1] === '"') {
+        field += '"';
+        index += 1;
+      } else if (character === '"') {
+        quoted = false;
+      } else {
+        field += character;
+      }
+    } else if (character === '"' && field.length === 0) {
+      quoted = true;
+    } else if (character === ',') {
+      row.push(field);
+      field = '';
+    } else if (character === '\r' || character === '\n') {
+      row.push(field);
+      if (row.some((value) => value.trim())) rows.push(row);
+      row = [];
+      field = '';
+      if (character === '\r' && text[index + 1] === '\n') index += 1;
+    } else {
+      field += character;
+    }
+  }
+  if (quoted) throw new Error('The CSV file contains an unclosed quoted field.');
+  row.push(field);
+  if (row.some((value) => value.trim())) rows.push(row);
+  return rows;
+}
+
+function importCellText(value) {
+  if (value === null || value === undefined) return '';
+  if (typeof value !== 'object') return String(value);
+  if (Array.isArray(value.richText)) return value.richText.map((item) => item.text || '').join('');
+  if (typeof value.text === 'string') return value.text;
+  if (Object.hasOwn(value, 'formula') || Object.hasOwn(value, 'sharedFormula')) return '';
+  return '';
+}
+
+function importHeaderKey(value) {
+  return String(value || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function importHeaderColumns(header) {
+  const columns = {};
+  const aliases = {
+    name: ['name', 'employeename'],
+    employeeId: ['employeeid', 'employeeidnumber', 'employeeidno', 'employeecode', 'staffid'],
+    status: ['status', 'employeestatus', 'employmentstatus'],
+    designation: ['designation', 'jobtitle', 'position'],
+    email: ['email', 'emailaddress'],
+    emergencyContactRelation: ['emergencycontactrelation', 'emergencyrelation'],
+    emergencyContactPhone: ['emergencycontactphone', 'emergencycontactnumber', 'emergencyphone'],
+    address: ['address', 'residentialaddress', 'homeaddress'],
+  };
+  header.forEach((value, index) => {
+    const key = importHeaderKey(value);
+    for (const [field, names] of Object.entries(aliases)) {
+      if (names.includes(key)) columns[field] = index;
+    }
+    if (['phone', 'phonenumber', 'employeephonenumber', 'mobilenumber', 'mobile', 'contactnumber', 'employeephone'].includes(key)) {
+      if (columns.phone === undefined) columns.phone = index;
+      else if (columns.emergencyContactPhone === undefined) columns.emergencyContactPhone = index;
+    }
+  });
+  return columns;
+}
+
+function normalizeEmploymentStatus(value) {
+  const key = cleanText(value).toLowerCase().replace(/[\s_-]+/g, ' ');
+  const statuses = {
+    active: { label: 'Active', active: true },
+    working: { label: 'Active', active: true },
+    employed: { label: 'Active', active: true },
+    probation: { label: 'Probation', active: true },
+    'on leave': { label: 'On leave', active: true },
+    resigned: { label: 'Resigned', active: false },
+    left: { label: 'Resigned', active: false },
+    terminated: { label: 'Terminated', active: false },
+    inactive: { label: 'Inactive', active: false },
+    deactivated: { label: 'Inactive', active: false },
+    retired: { label: 'Retired', active: false },
+  };
+  return statuses[key] || null;
+}
+
+function validateXlsxArchive(buffer) {
+  const endSignature = Buffer.from([0x50, 0x4b, 0x05, 0x06]);
+  const endOffset = buffer.lastIndexOf(endSignature);
+  if (endOffset < 0 || endOffset + 22 > buffer.length) {
+    throw Object.assign(new Error('The Excel file is not a valid .xlsx workbook.'), { code: 'INVALID_IMPORT_FILE' });
+  }
+  const diskNumber = buffer.readUInt16LE(endOffset + 4);
+  const centralDirectoryDisk = buffer.readUInt16LE(endOffset + 6);
+  const entriesOnDisk = buffer.readUInt16LE(endOffset + 8);
+  const entryCount = buffer.readUInt16LE(endOffset + 10);
+  const directorySize = buffer.readUInt32LE(endOffset + 12);
+  const directoryOffset = buffer.readUInt32LE(endOffset + 16);
+  if (diskNumber !== 0 || centralDirectoryDisk !== 0 || entriesOnDisk !== entryCount
+    || entryCount === 0 || entryCount > 2000
+    || directorySize === 0xffffffff || directoryOffset === 0xffffffff
+    || directoryOffset + directorySize > endOffset) {
+    throw Object.assign(new Error('The Excel workbook has an unsupported or invalid archive structure.'), { code: 'INVALID_IMPORT_FILE' });
+  }
+
+  let offset = directoryOffset;
+  let expandedBytes = 0;
+  for (let index = 0; index < entryCount; index += 1) {
+    if (offset + 46 > directoryOffset + directorySize || buffer.readUInt32LE(offset) !== 0x02014b50) {
+      throw Object.assign(new Error('The Excel workbook has an invalid archive directory.'), { code: 'INVALID_IMPORT_FILE' });
+    }
+    const compressedBytes = buffer.readUInt32LE(offset + 20);
+    const uncompressedBytes = buffer.readUInt32LE(offset + 24);
+    const nameLength = buffer.readUInt16LE(offset + 28);
+    const extraLength = buffer.readUInt16LE(offset + 30);
+    const commentLength = buffer.readUInt16LE(offset + 32);
+    if (compressedBytes === 0xffffffff || uncompressedBytes === 0xffffffff) {
+      throw Object.assign(new Error('ZIP64 Excel workbooks are not supported.'), { code: 'INVALID_IMPORT_FILE' });
+    }
+    expandedBytes += uncompressedBytes;
+    if (expandedBytes > MAX_IMPORT_UNCOMPRESSED_BYTES) {
+      throw Object.assign(new Error('The Excel workbook expands beyond the 20 MB processing limit.'), { code: 'IMPORT_FILE_TOO_LARGE' });
+    }
+    offset += 46 + nameLength + extraLength + commentLength;
+  }
+  if (offset > directoryOffset + directorySize) {
+    throw Object.assign(new Error('The Excel workbook has an invalid archive directory.'), { code: 'INVALID_IMPORT_FILE' });
+  }
+}
+
+async function spreadsheetRows(filename, content) {
+  if (typeof filename !== 'string' || filename.length > 255
+    || !/\.(csv|xlsx)$/i.test(filename)
+    || typeof content !== 'string'
+    || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(content)) {
+    throw Object.assign(new Error('Choose a valid .xlsx or .csv roster file.'), { code: 'INVALID_IMPORT_FILE' });
+  }
+  const buffer = Buffer.from(content, 'base64');
+  if (!buffer.length || buffer.length > MAX_IMPORT_FILE_BYTES || buffer.toString('base64') !== content) {
+    throw Object.assign(new Error('The roster file must not exceed 1 MB.'), { code: 'IMPORT_FILE_TOO_LARGE' });
+  }
+
+  let rows;
+  if (/\.csv$/i.test(filename)) {
+    rows = csvRows(buffer.toString('utf8').replace(/^\uFEFF/, ''));
+  } else {
+    try {
+      validateXlsxArchive(buffer);
+      const workbook = new ExcelJS.Workbook();
+      await workbook.xlsx.load(buffer);
+      const worksheet = workbook.worksheets[0];
+      if (!worksheet) throw new Error('The workbook does not contain a worksheet.');
+      rows = [];
+      worksheet.eachRow({ includeEmpty: false }, (row) => {
+        rows.push(row.values.slice(1).map(importCellText));
+      });
+    } catch (error) {
+      if (error.code === 'IMPORT_FILE_TOO_LARGE') throw error;
+      throw Object.assign(new Error(`The Excel file could not be read: ${error.message}`), { code: 'INVALID_IMPORT_FILE' });
+    }
+  }
+  return rows;
+}
+
+function validateEmployeeImport(rows) {
+  let headerIndex = -1;
+  let columns = null;
+  for (let index = 0; index < rows.length; index += 1) {
+    const candidate = importHeaderColumns(rows[index]);
+    if (candidate.name !== undefined && candidate.employeeId !== undefined) {
+      headerIndex = index;
+      columns = candidate;
+      break;
+    }
+  }
+  if (headerIndex < 0) {
+    return { valid: false, rows: [], summary: { created: 0, updated: 0, deactivated: 0 }, error: 'Could not find a header row containing Name and Employee ID.' };
+  }
+  if (rows.length - headerIndex - 1 > MAX_IMPORT_ROWS) {
+    return { valid: false, rows: [], summary: { created: 0, updated: 0, deactivated: 0 }, error: `Import no more than ${MAX_IMPORT_ROWS} employees at a time.` };
+  }
+
+  const importedRows = [];
+  for (let index = headerIndex + 1; index < rows.length; index += 1) {
+    const values = rows[index];
+    const read = (field) => columns[field] === undefined ? '' : cleanText(importCellText(values[columns[field]]));
+    if (!values.some((value) => importCellText(value).trim())) continue;
+
+    const name = normalizedEmployeeName(read('name'));
+    const id = read('employeeId');
+    const status = normalizeEmploymentStatus(read('status'));
+    const phone = read('phone');
+    const email = read('email').toLowerCase();
+    const address = read('address');
+    const designation = read('designation');
+    const emergencyContactRelation = read('emergencyContactRelation');
+    const emergencyContactPhone = read('emergencyContactPhone');
+    const errors = [];
+    const addError = (code, message) => {
+      if (!errors.some((error) => error.code === code)) errors.push({ code, message });
+    };
+
+    if (name.length < 2 || name.length > 80) addError('INVALID_NAME', 'Enter a name between 2 and 80 characters.');
+    if (id.length < 2 || id.length > 40 || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(id)) {
+      addError('INVALID_EMPLOYEE_ID', 'Use an employee ID containing only letters, numbers, hyphens, or underscores.');
+    }
+    if (!status) addError('INVALID_STATUS', 'Use Active, Probation, On leave, Resigned, Terminated, Inactive, or Retired status.');
+    const phoneDigits = phone.replace(/\D/g, '');
+    if (phone && (phone.length > 25 || !/^[+0-9\s().-]+$/.test(phone) || phoneDigits.length < 7 || phoneDigits.length > 15)) {
+      addError('INVALID_PHONE', 'Enter a valid phone number or leave it blank.');
+    }
+    if (email && (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
+      addError('INVALID_EMAIL', 'Enter a valid email address or leave it blank.');
+    }
+    if (address.length > 250) addError('INVALID_ADDRESS', 'Address must be no more than 250 characters.');
+    if (designation.length > 100) addError('INVALID_DESIGNATION', 'Designation must be no more than 100 characters.');
+    if (emergencyContactRelation.length > 80) addError('INVALID_EMERGENCY_RELATION', 'Emergency contact relation must be no more than 80 characters.');
+    const emergencyDigits = emergencyContactPhone.replace(/\D/g, '');
+    if (emergencyContactPhone && (emergencyContactPhone.length > 25
+      || !/^[+0-9\s().-]+$/.test(emergencyContactPhone)
+      || emergencyDigits.length < 7 || emergencyDigits.length > 15)) {
+      addError('INVALID_EMERGENCY_PHONE', 'Enter a valid emergency contact phone or leave it blank.');
+    }
+    importedRows.push({
+      rowNumber: index + 1,
+      id,
+      name,
+      status: status?.label || read('status'),
+      active: status?.active ?? false,
+      phone,
+      email,
+      address,
+      designation,
+      emergencyContactRelation,
+      emergencyContactPhone,
+      errors,
+    });
+  }
+
+  if (!importedRows.length) {
+    return { valid: false, rows: [], summary: { created: 0, updated: 0, deactivated: 0 }, error: 'The roster contains no employee rows.' };
+  }
+
+  const existingUsersById = new Map(database.users.map((user) => [String(user.id).toLowerCase(), user]));
+  const importedIds = new Map();
+  for (const row of importedRows) {
+    const idKey = row.id.toLowerCase();
+    if (idKey) {
+      if (importedIds.has(idKey)) {
+        const first = importedIds.get(idKey);
+        const message = `Employee ID is duplicated on rows ${first.rowNumber} and ${row.rowNumber}.`;
+        first.errors.push({ code: 'DUPLICATE_EMPLOYEE_ID', message });
+        row.errors.push({ code: 'DUPLICATE_EMPLOYEE_ID', message });
+      } else {
+        importedIds.set(idKey, row);
+      }
+    }
+    const existing = existingUsersById.get(idKey);
+    if (existing?.role === 'admin') row.errors.push({ code: 'EMPLOYEE_ID_IN_USE', message: 'This ID is already assigned to an administrator.' });
+    row.action = existing?.role === 'employee' ? 'Update' : 'Create';
+    row.id = existing?.role === 'employee' ? existing.id : row.id;
+  }
+
+  const emailOwners = new Map();
+  for (const user of database.users) {
+    if (!importedIds.has(String(user.id).toLowerCase()) && user.email) {
+      const key = String(user.email).toLowerCase();
+      if (!emailOwners.has(key)) emailOwners.set(key, user.id);
+    }
+  }
+  for (const row of importedRows) {
+    if (!row.email) continue;
+    const key = row.email.toLowerCase();
+    const owner = emailOwners.get(key);
+    if (owner && String(owner).toLowerCase() !== row.id.toLowerCase()) {
+      row.errors.push({ code: 'DUPLICATE_EMAIL', message: `Email address is already assigned to ${owner}.` });
+    } else {
+      emailOwners.set(key, row.id);
+    }
+  }
+
+  const validRows = importedRows.filter((row) => row.errors.length === 0);
+  const summary = {
+    created: validRows.filter((row) => row.action === 'Create').length,
+    updated: validRows.filter((row) => row.action === 'Update').length,
+    deactivated: validRows.filter((row) => !row.active).length,
+  };
+  return {
+    valid: importedRows.every((row) => row.errors.length === 0),
+    rows: importedRows,
+    summary,
+  };
+}
+
 function readRequestBody(request) {
   return new Promise((resolve, reject) => {
     let size = 0;
@@ -387,6 +692,10 @@ function cleanEmployee(user) {
     phone: user.phone || '',
     email: user.email || '',
     address: user.address || '',
+    designation: user.designation || '',
+    emergencyContactRelation: user.emergencyContactRelation || '',
+    emergencyContactPhone: user.emergencyContactPhone || '',
+    employmentStatus: user.employmentStatus || (user.active ? 'Active' : 'Inactive'),
     active: user.active,
   };
 }
@@ -498,6 +807,7 @@ function isStateMutationRequest(request, pathname) {
     '/api/password-reset/complete',
     '/api/password/change',
     '/api/employees',
+    '/api/employees/import',
     '/api/holidays',
     '/api/attendance',
     '/api/admin/locations',
@@ -1013,6 +1323,101 @@ async function handleApiInternal(request, response, url) {
     });
   }
 
+  if (request.method === 'POST' && (pathname === '/api/employees/import/preview' || pathname === '/api/employees/import')) {
+    const auth = requireRole(request, response, 'admin');
+    if (!auth) return;
+    const body = await readRequestBody(request);
+    if (!isObject(body) || Object.keys(body).some((key) => !['filename', 'content'].includes(key))
+      || typeof body.filename !== 'string' || typeof body.content !== 'string') {
+      return sendCodedError(response, 400, 'Choose an Excel or CSV roster file to import.', 'INVALID_IMPORT_FILE');
+    }
+
+    let rows;
+    try {
+      rows = await spreadsheetRows(body.filename, body.content);
+    } catch (error) {
+      return sendCodedError(response, 400, error.message, error.code || 'INVALID_IMPORT_FILE');
+    }
+    const preview = validateEmployeeImport(rows);
+    if (pathname.endsWith('/preview')) return sendJson(response, 200, { preview });
+    if (!preview.valid) {
+      return sendCodedError(response, 422, 'Resolve the roster issues before importing. No employee accounts were changed.', 'IMPORT_VALIDATION_FAILED', { preview });
+    }
+
+    const createdUsers = [];
+    for (const row of preview.rows.filter((item) => item.action === 'Create')) {
+      const initialPassword = `${employeeFirstName(row.name)}@123`;
+      createdUsers.push({
+        id: row.id,
+        initialPassword,
+        passwordRecord: await createPasswordRecord(initialPassword),
+      });
+    }
+    const newUsersById = new Map(createdUsers.map((user) => [user.id.toLowerCase(), user]));
+    const nextDatabase = {
+      ...database,
+      users: database.users.map((user) => ({ ...user })),
+    };
+    const importedEmployees = [];
+    for (const row of preview.rows) {
+      const userIndex = nextDatabase.users.findIndex((user) => (
+        user.role === 'employee' && user.id.toLowerCase() === row.id.toLowerCase()
+      ));
+      const profile = {
+        name: row.name,
+        phone: row.phone,
+        email: row.email,
+        address: row.address,
+        designation: row.designation,
+        emergencyContactRelation: row.emergencyContactRelation,
+        emergencyContactPhone: row.emergencyContactPhone,
+        employmentStatus: row.status,
+        active: row.active,
+      };
+      if (userIndex >= 0) {
+        nextDatabase.users[userIndex] = { ...nextDatabase.users[userIndex], ...profile };
+      } else {
+        const created = newUsersById.get(row.id.toLowerCase());
+        nextDatabase.users.push({
+          id: row.id,
+          ...profile,
+          role: 'employee',
+          mustChangePassword: true,
+          ...created.passwordRecord,
+          createdAt: new Date().toISOString(),
+        });
+      }
+      const employee = nextDatabase.users.find((user) => user.role === 'employee' && user.id.toLowerCase() === row.id.toLowerCase());
+      importedEmployees.push(cleanEmployee(employee));
+      const sequenceMatch = /^YIT-ARA-(\d+)$/i.exec(row.id);
+      if (sequenceMatch) nextDatabase.employeeIdSequence = Math.max(nextDatabase.employeeIdSequence || 0, Number(sequenceMatch[1]));
+    }
+
+    const previousDatabase = database;
+    database = nextDatabase;
+    try {
+      await saveDatabase();
+    } catch (error) {
+      database = previousDatabase;
+      throw error;
+    }
+    for (const row of preview.rows) {
+      if (!row.active) {
+        for (const session of sessions.values()) {
+          if (session.userId.toLowerCase() === row.id.toLowerCase()) session.revoked = true;
+        }
+      }
+    }
+    return sendJson(response, 200, {
+      ...preview.summary,
+      employees: importedEmployees,
+      createdCredentials: createdUsers.map(({ id, initialPassword }) => ({
+        employeeId: id,
+        initialPassword,
+      })),
+    });
+  }
+
   if (request.method === 'POST' && pathname === '/api/employees') {
     const auth = requireRole(request, response, 'admin');
     if (!auth) return;
@@ -1075,6 +1480,7 @@ async function handleApiInternal(request, response, url) {
     const body = await readRequestBody(request);
     if (typeof body.active !== 'boolean') return sendJson(response, 400, { error: 'Choose whether this employee account is active.' });
     employee.active = body.active;
+    employee.employmentStatus = body.active ? 'Active' : 'Inactive';
     if (!employee.active) {
       for (const session of sessions.values()) if (session.userId === employee.id) session.revoked = true;
     }

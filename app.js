@@ -11,6 +11,8 @@ const CHECKOUT_MINIMUM_DELAY_MS = 10 * 60 * 1000;
 let currentUser = null;
 let loginRole = 'employee';
 let employees = [];
+let selectedRosterFile = null;
+let employeeImportPreviewValid = false;
 let records = [];
 let selectedAttendanceRecords = new Set();
 let selectedEmployees = new Set();
@@ -84,6 +86,7 @@ async function api(path, options = {}) {
       recentAuditEntries = [];
       pendingFieldSubmission = null;
       pendingPhoto = '';
+      clearEmployeeImport();
       $('#loginForm').reset();
       updatePendingBadge(0);
       setAuthMode(false);
@@ -637,14 +640,14 @@ function renderEmployeeTable() {
   $('#employeeSummary').textContent = `${activeEmployees.length} active · ${employees.length} total`;
   $('#employeeRows').innerHTML = employees.map((employee) => {
     const record = records.find((item) => item.employeeId === employee.id && item.date === dateKey());
-    const status = employee.active
-      ? '<span class="account-status active-account">Active</span>'
-      : '<span class="account-status inactive-account">Deactivated</span>';
+    const statusLabel = employee.employmentStatus || (employee.active ? 'Active' : 'Inactive');
+    const status = `<span class="account-status ${employee.active ? 'active-account' : 'inactive-account'}">${escapeHtml(statusLabel)}</span>`;
     const toggle = employee.active
       ? `<button class="event-action deactivate-employee" data-id="${escapeHtml(employee.id)}" data-active="false">Deactivate</button>`
       : `<button class="event-action activate-employee" data-id="${escapeHtml(employee.id)}" data-active="true">Activate</button>`;
     const contact = [employee.phone, employee.email].filter(Boolean).join(' · ');
-    return `<tr><td class="checkbox-cell"><input class="employee-select-checkbox" type="checkbox" data-id="${escapeHtml(employee.id)}" aria-label="Select employee ${escapeHtml(employee.id)}" ${selectedEmployees.has(employee.id) ? 'checked' : ''}></td><td class="name"><div class="employee-profile-details"><strong>${escapeHtml(employee.name)}</strong><small>${escapeHtml(contact || 'Contact details not provided')}</small>${employee.address ? `<small>${escapeHtml(employee.address)}</small>` : ''}</div></td><td>${escapeHtml(employee.id)}</td><td>${escapeHtml(record?.checkIn?.time || '—')}</td><td>${escapeHtml(record?.checkOut?.time || '—')}</td><td>${status}</td><td class="employee-actions">${toggle}<button class="event-action delete-employee" data-id="${escapeHtml(employee.id)}">Delete</button></td></tr>`;
+    const emergencyContact = [employee.emergencyContactRelation, employee.emergencyContactPhone].filter(Boolean).join(' · ');
+    return `<tr><td class="checkbox-cell"><input class="employee-select-checkbox" type="checkbox" data-id="${escapeHtml(employee.id)}" aria-label="Select employee ${escapeHtml(employee.id)}" ${selectedEmployees.has(employee.id) ? 'checked' : ''}></td><td class="name"><div class="employee-profile-details"><strong>${escapeHtml(employee.name)}</strong>${employee.designation ? `<small>${escapeHtml(employee.designation)}</small>` : ''}<small>${escapeHtml(contact || 'Contact details not provided')}</small>${employee.address ? `<small>${escapeHtml(employee.address)}</small>` : ''}${emergencyContact ? `<small>Emergency: ${escapeHtml(emergencyContact)}</small>` : ''}</div></td><td>${escapeHtml(employee.id)}</td><td>${escapeHtml(record?.checkIn?.time || '—')}</td><td>${escapeHtml(record?.checkOut?.time || '—')}</td><td>${status}</td><td class="employee-actions">${toggle}<button class="event-action delete-employee" data-id="${escapeHtml(employee.id)}">Delete</button></td></tr>`;
   }).join('') || '<tr><td colspan="7" class="empty-state">No employee accounts yet. Add an employee to get started.</td></tr>';
   $$('.deactivate-employee, .activate-employee').forEach((button) => button.addEventListener('click', () => updateEmployeeStatus(button.dataset.id, button.dataset.active === 'true')));
   $$('.delete-employee').forEach((button) => button.addEventListener('click', () => deleteEmployee(button.dataset.id)));
@@ -654,6 +657,107 @@ function renderEmployeeTable() {
     updateEmployeeSelectionControls();
   }));
   updateEmployeeSelectionControls();
+}
+
+function showEmployeeImportPreview(preview) {
+  const container = $('#employeeImportPreview');
+  container.hidden = false;
+  employeeImportPreviewValid = preview.valid;
+  $('#confirmEmployeeImportButton').disabled = !preview.valid;
+  const summary = preview.summary || { created: 0, updated: 0, deactivated: 0 };
+  $('#employeeImportSummary').textContent = preview.error
+    ? preview.error
+    : `${preview.rows.length} employee row${preview.rows.length === 1 ? '' : 's'} · ${summary.created} new · ${summary.updated} profile update${summary.updated === 1 ? '' : 's'} · ${summary.deactivated} account${summary.deactivated === 1 ? '' : 's'} set to inactive`;
+  $('#employeeImportRows').innerHTML = preview.rows.map((row) => {
+    const issues = row.errors.length
+      ? row.errors.map((error) => escapeHtml(error.message)).join('<br>')
+      : '<span class="import-valid">Ready</span>';
+    return `<tr class="${row.errors.length ? 'import-row-invalid' : ''}"><td>${escapeHtml(row.rowNumber)}</td><td>${escapeHtml(row.name || '—')}</td><td>${escapeHtml(row.id || '—')}</td><td>${escapeHtml(row.status || '—')}</td><td>${escapeHtml(row.action || '—')}</td><td>${issues}</td></tr>`;
+  }).join('') || '<tr><td colspan="6" class="empty-state">No employee rows were found.</td></tr>';
+}
+
+async function encodeRosterFile(file) {
+  if (!file || file.size === 0) throw new Error('Choose a non-empty roster file.');
+  if (file.size > 1_000_000) throw new Error('The roster file must not exceed 1 MB.');
+  if (!/\.(csv|xlsx)$/i.test(file.name)) throw new Error('Choose an .xlsx or .csv roster file.');
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = '';
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+  }
+  return { filename: file.name, content: btoa(binary) };
+}
+
+async function previewEmployeeImport() {
+  if (!selectedRosterFile) return;
+  const button = $('#previewEmployeeImportButton');
+  button.disabled = true;
+  button.textContent = 'Validating…';
+  $('#employeeImportStatus').textContent = '';
+  $('#employeeImportCredentials').textContent = '';
+  try {
+    const file = await encodeRosterFile(selectedRosterFile);
+    const result = await api('/api/employees/import/preview', requestOptions('POST', file));
+    showEmployeeImportPreview(result.preview);
+    $('#employeeImportStatus').textContent = result.preview.valid
+      ? 'Validation passed. Confirm the import to apply these account changes.'
+      : 'Some rows need attention. Correct the file and preview it again; nothing has been changed.';
+  } catch (error) {
+    $('#employeeImportStatus').textContent = error.message;
+    $('#employeeImportPreview').hidden = true;
+  } finally {
+    button.disabled = !selectedRosterFile;
+    button.textContent = 'Preview roster';
+  }
+}
+
+async function confirmEmployeeImport() {
+  if (!employeeImportPreviewValid || !selectedRosterFile) return;
+  const button = $('#confirmEmployeeImportButton');
+  button.disabled = true;
+  button.textContent = 'Importing…';
+  try {
+    const file = await encodeRosterFile(selectedRosterFile);
+    const result = await api('/api/employees/import', requestOptions('POST', file));
+    const updatedById = new Map(result.employees.map((employee) => [employee.id, employee]));
+    employees = employees.map((employee) => updatedById.get(employee.id) || employee);
+    for (const employee of result.employees) {
+      if (!employees.some((item) => item.id === employee.id)) employees.push(employee);
+    }
+    render();
+    const credentials = result.createdCredentials.map((item) => (
+      `<li><strong>${escapeHtml(item.employeeId)}</strong> · ${escapeHtml(item.initialPassword)}</li>`
+    )).join('');
+    $('#employeeImportCredentials').innerHTML = result.createdCredentials.length
+      ? `<strong>Share these initial passwords privately. Each employee must change theirs at first sign-in.</strong><ul>${credentials}</ul>`
+      : 'No new passwords were generated; existing employee credentials were preserved.';
+    $('#employeeImportStatus').textContent = `Import complete: ${result.created} created, ${result.updated} updated, ${result.deactivated} deactivated.`;
+    $('#employeeImportSummary').textContent = `Import complete · ${result.created} new · ${result.updated} profile updates · ${result.deactivated} inactive accounts`;
+    $('#employeeImportFile').value = '';
+    selectedRosterFile = null;
+    employeeImportPreviewValid = false;
+    $('#previewEmployeeImportButton').disabled = true;
+    showToast('Employee roster imported successfully.');
+  } catch (error) {
+    if (error.payload?.preview) showEmployeeImportPreview(error.payload.preview);
+    $('#employeeImportStatus').textContent = error.message;
+  } finally {
+    button.textContent = 'Confirm import';
+    button.disabled = !employeeImportPreviewValid;
+  }
+}
+
+function clearEmployeeImport() {
+  selectedRosterFile = null;
+  employeeImportPreviewValid = false;
+  $('#employeeImportFile').value = '';
+  $('#previewEmployeeImportButton').disabled = true;
+  $('#confirmEmployeeImportButton').disabled = true;
+  $('#employeeImportPreview').hidden = true;
+  $('#employeeImportSummary').textContent = '';
+  $('#employeeImportRows').textContent = '';
+  $('#employeeImportStatus').textContent = '';
+  $('#employeeImportCredentials').textContent = '';
 }
 
 function updateEmployeeSelectionControls() {
@@ -1943,6 +2047,7 @@ async function signOut() {
   recentAuditEntries = [];
   pendingFieldSubmission = null;
   pendingPhoto = '';
+  clearEmployeeImport();
   updatePendingBadge(0);
   $('#loginForm').reset();
   setLoginPasswordVisibility(false);
@@ -2103,6 +2208,16 @@ function attachEvents() {
   $('#signOutButton').addEventListener('click', signOut);
   $('#themeToggleButton').addEventListener('click', toggleTheme);
   $('#addEmployeeButton').addEventListener('click', addEmployee);
+  $('#employeeImportFile').addEventListener('change', (event) => {
+    selectedRosterFile = event.currentTarget.files[0] || null;
+    employeeImportPreviewValid = false;
+    $('#previewEmployeeImportButton').disabled = !selectedRosterFile;
+    $('#employeeImportPreview').hidden = true;
+    $('#employeeImportStatus').textContent = '';
+    $('#employeeImportCredentials').textContent = '';
+  });
+  $('#previewEmployeeImportButton').addEventListener('click', previewEmployeeImport);
+  $('#confirmEmployeeImportButton').addEventListener('click', confirmEmployeeImport);
   $('#selectAllEmployees').addEventListener('click', selectAllEmployeeRows);
   $('#selectAllEmployeesCheckbox').addEventListener('change', () => {
     if ($('#selectAllEmployeesCheckbox').checked) selectAllEmployeeRows();

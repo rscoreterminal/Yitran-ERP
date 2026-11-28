@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
+const ExcelJS = require('exceljs');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const net = require('node:net');
@@ -147,6 +148,10 @@ function attendanceBody(action, position = SITE_ONE, extra = {}) {
     accuracy: 10,
     ...extra,
   };
+}
+
+function rosterUpload(filename, contents) {
+  return { filename, content: Buffer.from(contents).toString('base64') };
 }
 
 function currentKolkataDate() {
@@ -320,6 +325,135 @@ test('employee creation assigns sequential IDs and forces a current-password cha
       body: { username: 'YIT-ARA-001', password: 'Subradeep@123', role: 'employee' },
     })).status, 401);
     assert.equal(JSON.parse(fs.readFileSync(path.join(dataDirectory, 'attendance.json'), 'utf8')).employeeIdSequence, 3);
+  });
+});
+
+test('administrator roster import previews CSV and Excel, preserves existing access and attendance, and rejects invalid batches', async (t) => {
+  await withServer(t, async (app, dataDirectory) => {
+    const adminCookie = await createAdmin(app);
+    const headers = 'Employee Status,Employee Name,Employee ID,Designation,Phone Number,Email,Emergency Contact Relation,Phone Number,Address';
+    const csv = [
+      'Yitran employee roster',
+      headers,
+      'Active,arjun das,YIT-ARA-003,Engineer,+919876543210,arjun@example.test,Mother,+919876543211,"House 1, Agartala"',
+      'Terminated,meera sen,YIT-ARA-004,Coordinator,+919876543212,meera@example.test,Father,+919876543213,"House 2, Agartala"',
+    ].join('\r\n');
+
+    const unauthorized = await app.request('/api/employees/import/preview', {
+      method: 'POST',
+      body: rosterUpload('employees.csv', csv),
+    });
+    assert.equal(unauthorized.status, 401);
+
+    const stateBeforePreview = fs.readFileSync(path.join(dataDirectory, 'attendance.json'), 'utf8');
+    const preview = await app.request('/api/employees/import/preview', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: rosterUpload('employees.csv', csv),
+    });
+    assert.equal(preview.status, 200);
+    assert.equal(preview.payload.preview.valid, true);
+    assert.deepEqual(preview.payload.preview.summary, { created: 2, updated: 0, deactivated: 1 });
+    assert.equal(preview.payload.preview.rows[0].rowNumber, 3);
+    assert.equal(preview.payload.preview.rows[0].address, 'House 1, Agartala');
+    assert.equal(fs.readFileSync(path.join(dataDirectory, 'attendance.json'), 'utf8'), stateBeforePreview);
+
+    const imported = await app.request('/api/employees/import', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: rosterUpload('employees.csv', csv),
+    });
+    assert.equal(imported.status, 200);
+    assert.deepEqual(
+      { created: imported.payload.created, updated: imported.payload.updated, deactivated: imported.payload.deactivated },
+      { created: 2, updated: 0, deactivated: 1 },
+    );
+    assert.equal(imported.payload.createdCredentials.find((item) => item.employeeId === 'YIT-ARA-003').initialPassword, 'Arjun@123');
+    assert.equal(imported.payload.employees.find((employee) => employee.id === 'YIT-ARA-004').active, false);
+    assert.equal(imported.payload.employees.find((employee) => employee.id === 'YIT-ARA-003').emergencyContactPhone, '+919876543211');
+    assert.equal(imported.payload.employees.find((employee) => employee.id === 'YIT-ARA-003').phone, '+919876543210');
+    assert.equal(imported.payload.employees.find((employee) => employee.id === 'YIT-ARA-003').employmentStatus, 'Active');
+    const deactivatedLogin = await app.request('/api/login', {
+      method: 'POST',
+      body: { username: 'YIT-ARA-004', password: 'Meera@123', role: 'employee' },
+    });
+    assert.equal(deactivatedLogin.status, 401);
+    assert.equal((await app.request('/api/employees/next-id', { cookie: adminCookie })).payload.id, 'YIT-ARA-005');
+
+    const employeeLogin = await app.request('/api/login', {
+      method: 'POST',
+      body: { username: 'YIT-ARA-003', password: 'Arjun@123', role: 'employee' },
+    });
+    assert.equal(employeeLogin.status, 200);
+    assert.equal(employeeLogin.payload.user.mustChangePassword, true);
+    const employeeImportDenied = await app.request('/api/employees/import/preview', {
+      method: 'POST',
+      cookie: employeeLogin.cookie,
+      body: rosterUpload('employees.csv', csv),
+    });
+    assert.equal(employeeImportDenied.status, 403);
+    const changedPassword = await app.request('/api/password/change', {
+      method: 'POST',
+      cookie: employeeLogin.cookie,
+      body: { currentPassword: 'Arjun@123', newPassword: 'employee-password-123' },
+    });
+    assert.equal(changedPassword.status, 200);
+    const checkIn = await app.request('/api/attendance', {
+      method: 'POST',
+      cookie: employeeLogin.cookie,
+      body: attendanceBody('check-in'),
+    });
+    assert.equal(checkIn.status, 201);
+    const beforeUpdate = JSON.parse(fs.readFileSync(path.join(dataDirectory, 'attendance.json'), 'utf8'));
+    const existingPasswordHash = beforeUpdate.users.find((user) => user.id === 'YIT-ARA-003').passwordHash;
+    const existingRecord = beforeUpdate.records.find((record) => record.employeeId === 'YIT-ARA-003');
+
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('Roster');
+    sheet.addRow(['Current roster']);
+    sheet.addRow('Employee Status,Employee Name,Employee ID,Designation,Phone Number,Email,Emergency Contact Relation,Emergency Contact Phone,Address'.split(','));
+    sheet.addRow(['Probation', 'Arjun Das', 'YIT-ARA-003', 'Senior Engineer', '+919876543210', 'arjun@example.test', 'Mother', '+919876543211', 'House 1, Agartala']);
+    const xlsx = Buffer.from(await workbook.xlsx.writeBuffer()).toString('base64');
+    const excelImport = await app.request('/api/employees/import', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: { filename: 'employees.xlsx', content: xlsx },
+    });
+    assert.equal(excelImport.status, 200);
+    assert.equal(excelImport.payload.created, 0);
+    assert.equal(excelImport.payload.updated, 1);
+    assert.equal(excelImport.payload.employees[0].designation, 'Senior Engineer');
+
+    const afterUpdate = JSON.parse(fs.readFileSync(path.join(dataDirectory, 'attendance.json'), 'utf8'));
+    assert.equal(afterUpdate.users.find((user) => user.id === 'YIT-ARA-003').passwordHash, existingPasswordHash);
+    assert.deepEqual(afterUpdate.records.find((record) => record.id === existingRecord.id), existingRecord);
+    assert.equal(afterUpdate.employeeIdSequence, 4);
+    assert.equal((await app.request('/api/login', {
+      method: 'POST',
+      body: { username: 'YIT-ARA-003', password: 'employee-password-123', role: 'employee' },
+    })).status, 200);
+
+    const invalidCsv = [
+      headers,
+      'Active,New Person,YIT-ARA-005,Analyst,9876543210,new@example.test,Parent,9876543211,Agartala',
+      'Unknown,Duplicate ID,YIT-ARA-005,Analyst,9876543212,other@example.test,Parent,9876543213,Agartala',
+    ].join('\n');
+    const invalidPreview = await app.request('/api/employees/import/preview', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: rosterUpload('invalid.csv', invalidCsv),
+    });
+    assert.equal(invalidPreview.payload.preview.valid, false);
+    assert.ok(invalidPreview.payload.preview.rows.every((row) => row.errors.some((error) => error.code === 'DUPLICATE_EMPLOYEE_ID')));
+    const stateBeforeInvalidCommit = fs.readFileSync(path.join(dataDirectory, 'attendance.json'), 'utf8');
+    const invalidCommit = await app.request('/api/employees/import', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: rosterUpload('invalid.csv', invalidCsv),
+    });
+    assert.equal(invalidCommit.status, 422);
+    assert.equal(invalidCommit.payload.code, 'IMPORT_VALIDATION_FAILED');
+    assert.equal(fs.readFileSync(path.join(dataDirectory, 'attendance.json'), 'utf8'), stateBeforeInvalidCommit);
   });
 });
 

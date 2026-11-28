@@ -193,6 +193,22 @@ h1 { margin-bottom: 0; font: 700 32px var(--font-heading); letter-spacing: -1.3p
 .bulk-toolbar .input { width: auto; min-height: 38px; padding: 7px 10px; font-size: 12px; }
 .employee-toolbar { flex-wrap: wrap; gap: 14px; }
 .employee-toolbar .bulk-toolbar { flex: 1 1 560px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; clip-path: inset(50%); }
+.employee-import { margin: 0 18px 22px; padding: 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface2); }
+.employee-import-heading h3 { margin: 0; color: var(--text); font: 600 15px var(--font-heading); }
+.employee-import-heading p { margin: 5px 0 0; color: var(--muted); font-size: 12px; }
+.employee-import-controls { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
+.employee-import-controls .input { min-width: 0; }
+.employee-import-status { min-height: 18px; margin: 10px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.employee-import-preview { margin-top: 10px; }
+.employee-import-preview > .muted { font-size: 12px; }
+.employee-import-preview table { min-width: 720px; }
+.employee-import-preview td:last-child { min-width: 190px; color: var(--bad); font-size: 12px; line-height: 1.5; }
+.employee-import-preview .import-valid { color: var(--green-dark); }
+.employee-import-preview .import-row-invalid { background: #fff7f4; }
+.employee-import-footer { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-top: 14px; }
+.employee-import-footer > span { color: var(--muted); font-size: 12px; line-height: 1.5; }
+.employee-import-footer ul { margin: 6px 0 0; padding-left: 18px; }
 .review-selection-toolbar { justify-content: flex-start; margin-bottom: 14px; padding: 12px 15px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
 .danger-button { border-color: var(--bad); background: var(--bad); color: #fff; }
 .danger-button:hover:not(:disabled) { filter: brightness(.92); }
@@ -712,6 +728,8 @@ td.name { color: var(--text); font-weight: 700; }
   .panel-heading { padding: 14px; }
   .panel-body { padding: 15px; }
   .activity-row { grid-template-columns: minmax(0, 1fr); gap: 3px; }
+  .employee-import { margin-right: 12px; margin-left: 12px; padding: 14px; }
+  .employee-import-controls, .employee-import-footer { align-items: stretch; flex-direction: column; }
 }
 
 @media (max-width: 420px) {
