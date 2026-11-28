@@ -46,6 +46,7 @@ let reviewMaps = [];
 let calendarMonth = new Date();
 let toastTimeout = null;
 let passwordReminderShownKey = '';
+let showPastHolidays = false;
 
 class ApiError extends Error {
   constructor(message, status, payload) {
@@ -1321,7 +1322,16 @@ function eventRow(event, allowRemove = false) {
 }
 
 function renderHolidayList() {
-  $('#holidayRows').innerHTML = holidays.map((holiday) => eventRow(holiday, true)).join('') || '<p class="empty-state">No holidays have been added yet.</p>';
+  const today = dateKey();
+  const visibleHolidays = holidays
+    .filter((holiday) => showPastHolidays ? holiday.date < today : holiday.date >= today)
+    .sort((left, right) => showPastHolidays
+      ? right.date.localeCompare(left.date)
+      : left.date.localeCompare(right.date));
+  $('#holidayListTitle').textContent = showPastHolidays ? 'Past holidays' : 'Upcoming holidays';
+  $('#togglePastHolidays').textContent = showPastHolidays ? 'View upcoming holidays' : 'View past holidays';
+  $('#holidayRows').innerHTML = visibleHolidays.map((holiday) => eventRow(holiday, true)).join('')
+    || `<p class="empty-state">${showPastHolidays ? 'No past holidays are available.' : 'No upcoming holidays are scheduled.'}</p>`;
   $$('.remove-holiday').forEach((button) => button.addEventListener('click', () => removeHoliday(button.dataset.date)));
 }
 
@@ -2793,6 +2803,10 @@ function attachEvents() {
   });
   $('#applyEmployeeBulkAction').addEventListener('click', applyBulkEmployeeAction);
   $('#addHolidayButton').addEventListener('click', addHoliday);
+  $('#togglePastHolidays').addEventListener('click', () => {
+    showPastHolidays = !showPastHolidays;
+    renderHolidayList();
+  });
   $('#addLocationButton').addEventListener('click', () => openLocationEditor());
   $('#locationForm').addEventListener('submit', saveLocation);
   $('#cancelLocationEditButton').addEventListener('click', hideLocationEditor);
