@@ -321,6 +321,21 @@ test('employee creation assigns sequential IDs and permits postponing the initia
     assert.equal(login.status, 200);
     assert.equal(login.payload.user.mustChangePassword, true);
     assert.equal(login.payload.user.passwordReminderDue, true);
+
+    const wrongLoginPassword = await app.request('/api/login', {
+      method: 'POST',
+      body: { username: 'YIT-ARA-001', password: 'incorrect-password', role: 'employee' },
+    });
+    assert.equal(wrongLoginPassword.status, 401);
+    assert.equal(wrongLoginPassword.payload.code, 'LOGIN_PASSWORD_INVALID');
+
+    const employeeOnAdminLogin = await app.request('/api/login', {
+      method: 'POST',
+      body: { username: 'YIT-ARA-001', password: 'Subradeep@123', role: 'admin' },
+    });
+    assert.equal(employeeOnAdminLogin.status, 403);
+    assert.equal(employeeOnAdminLogin.payload.code, 'ROLE_MISMATCH');
+
     const workspace = await app.request('/api/bootstrap', { cookie: login.cookie });
     assert.equal(workspace.status, 200);
     assert.equal(workspace.payload.user.mustChangePassword, true);
@@ -356,10 +371,19 @@ test('employee creation assigns sequential IDs and permits postponing the initia
     assert.equal(changed.status, 200);
     assert.equal(changed.payload.user.mustChangePassword, false);
     assert.equal((await app.request('/api/bootstrap', { cookie: login.cookie })).status, 200);
-    assert.equal((await app.request('/api/login', {
+    const inactiveUpdate = await app.request('/api/employees/YIT-ARA-001', {
+      method: 'PATCH',
+      cookie: adminCookie,
+      body: { active: false },
+    });
+    assert.equal(inactiveUpdate.status, 200);
+    assert.equal(inactiveUpdate.payload.employee.employmentStatus, 'Inactive');
+    const inactiveLogin = await app.request('/api/login', {
       method: 'POST',
-      body: { username: 'YIT-ARA-001', password: 'Subradeep@123', role: 'employee' },
-    })).status, 401);
+      body: { username: 'YIT-ARA-001', password: 'new-secure-password', role: 'employee' },
+    });
+    assert.equal(inactiveLogin.status, 403);
+    assert.equal(inactiveLogin.payload.code, 'ACCOUNT_INACTIVE');
     assert.equal(JSON.parse(fs.readFileSync(path.join(dataDirectory, 'attendance.json'), 'utf8')).employeeIdSequence, 3);
   });
 });
@@ -563,7 +587,8 @@ test('administrator roster import previews CSV and Excel, preserves existing acc
       method: 'POST',
       body: { username: 'YIT-ARA-004', password: 'Meera@123', role: 'employee' },
     });
-    assert.equal(deactivatedLogin.status, 401);
+    assert.equal(deactivatedLogin.status, 403);
+    assert.equal(deactivatedLogin.payload.code, 'ACCOUNT_INACTIVE');
     assert.equal((await app.request('/api/employees/next-id', { cookie: adminCookie })).payload.id, 'YIT-ARA-005');
 
     const employeeLogin = await app.request('/api/login', {

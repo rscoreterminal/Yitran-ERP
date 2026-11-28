@@ -82,6 +82,10 @@
               <input class="input" id="loginPassword" name="password" type="password" autocomplete="current-password" required>
               <button class="password-visibility-toggle" id="toggleLoginPassword" type="button" aria-label="Show password" aria-pressed="false" title="Show password"><svg class="icon" aria-hidden="true"><use href="#i-eye"></use></svg></button>
             </div>
+            <label class="remember-login-control" for="rememberLogin">
+              <input id="rememberLogin" name="rememberLogin" type="checkbox">
+              <span>Remember my login ID and password on this browser</span>
+            </label>
             <button class="button primary auth-submit" type="submit">Sign in</button>
             <p class="form-error" id="loginError" role="alert"></p>
             <button class="text-button auth-link" id="forgotPasswordButton" type="button">Forgot your password?</button>

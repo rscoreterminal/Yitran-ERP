@@ -337,6 +337,47 @@ function setLoginRole(role) {
     : 'Sign in with your employee ID and password to record attendance.';
   $('#forgotPasswordButton').hidden = admin;
   setLoginPasswordVisibility(false);
+  loadRememberedLogin(role);
+}
+
+function rememberedLoginKey(role) {
+  return `yitran-remembered-login-${role}`;
+}
+
+function loadRememberedLogin(role) {
+  const checkbox = $('#rememberLogin');
+  if (!checkbox) return;
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(rememberedLoginKey(role)) || 'null');
+    checkbox.checked = Boolean(saved?.username && saved?.password);
+    $('#loginId').value = saved?.username || '';
+    $('#loginPassword').value = saved?.password || '';
+  } catch (error) {
+    checkbox.checked = false;
+  }
+}
+
+function saveRememberedLogin(role, username, password, remember) {
+  try {
+    const key = rememberedLoginKey(role);
+    if (remember) {
+      window.localStorage.setItem(key, JSON.stringify({ username, password }));
+    } else {
+      window.localStorage.removeItem(key);
+    }
+  } catch (error) {
+    showToast('Your browser could not save the remembered sign-in details.');
+  }
+}
+
+function updateRememberedPassword(role, password) {
+  try {
+    const key = rememberedLoginKey(role);
+    const remembered = JSON.parse(window.localStorage.getItem(key) || 'null');
+    if (remembered?.username) saveRememberedLogin(role, remembered.username, password, true);
+  } catch (error) {
+    window.localStorage.removeItem(rememberedLoginKey(role));
+  }
 }
 
 function setLoginPasswordVisibility(visible) {
@@ -348,6 +389,23 @@ function setLoginPasswordVisibility(visible) {
   button.setAttribute('title', visible ? 'Hide password' : 'Show password');
   button.setAttribute('aria-pressed', String(visible));
   button.querySelector('use').setAttribute('href', visible ? '#i-eye-off' : '#i-eye');
+}
+
+function loginErrorMessage(error) {
+  const code = error?.payload?.code;
+  if (code === 'LOGIN_FIELDS_REQUIRED') {
+    return loginRole === 'admin'
+      ? 'Enter both your administrator username or email and password.'
+      : 'Enter both your employee ID and password.';
+  }
+  if (code === 'LOGIN_ID_NOT_FOUND') return error.message;
+  if (code === 'LOGIN_PASSWORD_INVALID') return error.message;
+  if (code === 'ROLE_MISMATCH') return error.message;
+  if (code === 'ACCOUNT_INACTIVE') return error.message;
+  if (code === 'SESSION_EXPIRED') return 'Your sign-in session has ended. Please sign in again to continue.';
+  if (error?.status === 401) return 'We could not verify your sign-in details. Please check them and try again.';
+  if (error?.status === 403) return 'You do not have permission for this sign-in. Please use the correct account type or contact the administrator.';
+  return error?.message || 'Sign-in could not be completed. Please try again or contact the administrator.';
 }
 
 async function bootstrap() {
@@ -2151,6 +2209,7 @@ function openPasswordChangeDialog() {
         newPassword: values.newPassword,
       }));
       currentUser = result.user;
+      updateRememberedPassword(currentUser.role, values.newPassword);
       render();
       showToast('Your password has been updated.');
       return true;
@@ -2583,11 +2642,17 @@ function attachEvents() {
     await withFormBusy(form, submitButton, 'Signing in…', async () => {
       try {
         await api('/api/login', requestOptions('POST', { ...values, role: loginRole }));
+        saveRememberedLogin(
+          loginRole,
+          values.username.trim(),
+          values.password,
+          $('#rememberLogin').checked,
+        );
         await openWorkspace();
         form.reset();
         setLoginPasswordVisibility(false);
       } catch (error) {
-        $('#loginError').textContent = error.message;
+        $('#loginError').textContent = loginErrorMessage(error);
       }
     });
   });
@@ -2633,6 +2698,7 @@ function attachEvents() {
           code: $('#resetCode').value.trim(),
           password: $('#resetNewPassword').value,
         }));
+        updateRememberedPassword('employee', $('#resetNewPassword').value);
         form.reset();
         $('#resetCodeFields').hidden = true;
         form.hidden = true;

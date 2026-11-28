@@ -86,6 +86,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .auth-form { display: grid; gap: 11px; }
 .auth-form .field-label { margin: 5px 0 0; }
 .auth-submit { width: 100%; min-height: 48px; margin-top: 10px; }
+.remember-login-control { display: flex; align-items: flex-start; gap: 9px; margin-top: 2px; color: var(--text2); font-size: 12px; line-height: 1.45; cursor: pointer; }
+.remember-login-control input { width: 16px; height: 16px; flex: 0 0 16px; margin: 1px 0 0; accent-color: var(--blue); }
 .auth-role-switch { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 5px; border: 1px solid #e8ede9; border-radius: 11px; background: #f5f8f6; }
 .auth-role-button { min-height: 42px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 700; }
 .auth-role-button.active { background: #fff; color: var(--green); box-shadow: 0 1px 4px #18362718; }
@@ -1066,6 +1068,17 @@ td.name { color: var(--text); font-weight: 700; }
 :root:not([data-theme="dark"]) .stat-card,
 :root:not([data-theme="dark"]) .topbar {
   background-color: #fff;
+}
+:root:not([data-theme="dark"]) .stat-card-primary,
+:root:not([data-theme="dark"]) .stat-card-primary .stat-label,
+:root:not([data-theme="dark"]) .stat-card-primary .stat-value,
+:root:not([data-theme="dark"]) .stat-card-primary small {
+  color: #fff;
+}
+:root:not([data-theme="dark"]) .stat-card-primary .stat-icon {
+  border-color: rgb(255 255 255 / 25%);
+  background: rgb(255 255 255 / 16%);
+  color: #fff;
 }
 
 @media (min-width: 761px) {

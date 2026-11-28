@@ -669,18 +669,23 @@ function publicUser(user) {
 function requireRole(request, response, role) {
   const auth = requestSession(request);
   if (!auth?.user) {
-    sendJson(response, 401, { error: 'Please sign in again.' });
+    sendCodedError(response, 401, 'Your session has ended. Please sign in again to continue.', 'SESSION_EXPIRED');
     return null;
   }
   if (!auth.user.active || auth.session.revoked) {
     sessions.delete(auth.token);
-    sendJson(response, 401, { error: 'This employee account is deactivated or its session has ended. Please sign in again.' }, {
-      'Set-Cookie': sessionCookie('', request, 0),
-    });
+    const status = auth.user.employmentStatus || 'Inactive';
+    sendJson(response, 401, {
+      error: `This account is ${status.toLowerCase()} and cannot access the workspace. Please contact the administrator.`,
+      code: 'ACCOUNT_INACTIVE',
+    }, { 'Set-Cookie': sessionCookie('', request, 0) });
     return null;
   }
   if (role && auth.user.role !== role) {
-    sendJson(response, 403, { error: 'Administrator access is required for this action.' });
+    const message = role === 'admin'
+      ? 'This action is available only to administrators. Please use an administrator account.'
+      : 'This action is available only to employees. Please use the Employee sign-in option.';
+    sendCodedError(response, 403, message, 'ROLE_MISMATCH');
     return null;
   }
   return auth;
@@ -918,10 +923,42 @@ async function handleApiInternal(request, response, url) {
     const username = String(body.username || '').trim().toLowerCase();
     const password = String(body.password || '');
     const role = body.role === 'admin' || body.role === 'employee' ? body.role : null;
-    const user = database.users.find((candidate) => candidate.active && (!role || candidate.role === role) && (
-      candidate.role === 'admin' ? candidate.username === username : candidate.id.toLowerCase() === username
+    if (!username || !password) {
+      return sendCodedError(response, 400,
+        role === 'admin'
+          ? 'Enter your administrator username or email and password.'
+          : 'Enter your employee ID and password.',
+        'LOGIN_FIELDS_REQUIRED');
+    }
+    const matchingIdentity = database.users.find((candidate) => (
+      candidate.role === 'admin' ? candidate.username?.toLowerCase() === username : candidate.id.toLowerCase() === username
     ));
-    if (!user || !(await verifyPassword(password, user))) return sendJson(response, 401, { error: 'The ID or password is incorrect.' });
+    if (!matchingIdentity) {
+      return sendCodedError(response, 401,
+        role === 'admin'
+          ? 'The administrator username or email was not found. Please check the details and try again.'
+          : 'The employee ID was not found. Please check the ID or contact the administrator.',
+        'LOGIN_ID_NOT_FOUND');
+    }
+    if (matchingIdentity.role !== role) {
+      return sendCodedError(response, 403,
+        role === 'admin'
+          ? 'This belongs to an employee account. Use the Employee sign-in option to continue.'
+          : 'This belongs to an administrator account. Use the Administrator sign-in option to continue.',
+        'ROLE_MISMATCH');
+    }
+    if (!matchingIdentity.active || matchingIdentity.session?.revoked) {
+      const status = matchingIdentity.employmentStatus || 'Inactive';
+      return sendCodedError(response, 403,
+        `Your account is marked "${status}" and sign-in is not available. Please contact the administrator.`,
+        'ACCOUNT_INACTIVE');
+    }
+    if (!(await verifyPassword(password, matchingIdentity))) {
+      return sendCodedError(response, 401,
+        'The password you entered is incorrect. Please try again or use “Forgot your password?”.',
+        'LOGIN_PASSWORD_INVALID');
+    }
+    const user = matchingIdentity;
     const token = crypto.randomBytes(32).toString('hex');
     sessions.set(token, { userId: user.id, expiresAt: Date.now() + SESSION_TTL_MS });
     return sendJson(response, 200, { user: publicUser(user) }, { 'Set-Cookie': sessionCookie(token, request) });
