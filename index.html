@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#eef4f9">
-    <link rel="icon" type="image/png" href="assets/company-mark.png">
+    <link rel="icon" type="image/png" href="assets/yitran-logo-light.png">
     <title>Yitran — Employee Attendance</title>
     <script src="theme-init.js"></script>
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800;900&family=Space+Grotesk:wght@500;600;700&display=swap">
@@ -50,27 +50,26 @@
     <section class="auth-screen" id="authScreen">
       <div class="auth-card">
         <aside class="auth-brand-panel">
-          <div class="brand-logos" aria-label="Yitran and company logos">
-            <img class="company-mark" src="assets/company-mark.png" alt="Company mark">
-            <img class="yitran-logo" src="assets/yitran-logo.png" alt="Yitran">
+          <div class="auth-brand" aria-label="Yitran">
+            <img class="yitran-logo" src="assets/yitran-logo-light.png" data-light-src="assets/yitran-logo-light.png" data-dark-src="assets/yitran-logo-dark.png" alt="Yitran">
           </div>
           <p class="eyebrow">YITRAN WORKSPACE</p>
-          <h2>Workdays, made clear.</h2>
-          <p>One simple place to record attendance, manage your team, and plan company holidays.</p>
+          <h2>Attendance, managed with clarity.</h2>
+          <p>A secure workspace for accurate attendance, team administration, and holiday planning.</p>
           <div class="auth-feature-list">
-            <span><svg class="icon" aria-hidden="true"><use href="#i-camera"></use></svg> Live selfie attendance</span>
-            <span><svg class="icon" aria-hidden="true"><use href="#i-map-pin"></use></svg> Geofenced offices</span>
-            <span><svg class="icon" aria-hidden="true"><use href="#i-shield-check"></use></svg> Field review</span>
+            <span><svg class="icon" aria-hidden="true"><use href="#i-camera"></use></svg> Photo-verified attendance</span>
+            <span><svg class="icon" aria-hidden="true"><use href="#i-map-pin"></use></svg> Office boundary checks</span>
+            <span><svg class="icon" aria-hidden="true"><use href="#i-shield-check"></use></svg> Field attendance review</span>
           </div>
         </aside>
         <div class="auth-content">
-          <p class="eyebrow">EMPLOYEE ATTENDANCE</p>
+          <p class="eyebrow">ATTENDANCE MANAGEMENT</p>
           <h1 id="authTitle">Sign in</h1>
-          <p class="subheading" id="authDescription" aria-live="polite">Sign in with your account to continue.</p>
+          <p class="subheading" id="authDescription" aria-live="polite">Enter your credentials to continue.</p>
           <form id="loginForm" class="auth-form" hidden>
-            <div class="auth-role-switch" id="loginRoleSwitch" aria-label="Choose sign-in type">
-              <button class="auth-role-button active" data-login-role="employee" aria-pressed="true" type="button">Employee sign in</button>
-              <button class="auth-role-button" data-login-role="admin" aria-pressed="false" type="button">Admin sign in</button>
+            <div class="auth-role-switch" id="loginRoleSwitch" aria-label="Select your account type">
+              <button class="auth-role-button active" data-login-role="employee" aria-pressed="true" type="button">Employee</button>
+              <button class="auth-role-button" data-login-role="admin" aria-pressed="false" type="button">Administrator</button>
             </div>
             <label class="field-label" id="loginIdLabel" for="loginId">Employee ID</label>
             <input class="input" id="loginId" name="username" autocomplete="username" placeholder="Enter your employee ID" required>
@@ -78,7 +77,7 @@
             <input class="input" id="loginPassword" name="password" type="password" autocomplete="current-password" required>
             <button class="button primary auth-submit" type="submit">Sign in</button>
             <p class="form-error" id="loginError" role="alert"></p>
-            <button class="text-button auth-link" id="forgotPasswordButton" type="button">Forgot employee password?</button>
+            <button class="text-button auth-link" id="forgotPasswordButton" type="button">Forgot your password?</button>
           </form>
           <form id="forgotPasswordForm" class="auth-form" hidden>
             <label class="field-label" for="resetEmployeeId">Employee ID</label>
@@ -86,7 +85,7 @@
             <button class="button primary auth-submit" id="sendResetCodeButton" type="button">Request reset code</button>
             <p class="form-success" id="resetRequestMessage" role="status"></p>
             <div id="resetCodeFields" hidden>
-              <p class="setup-note">Ask your administrator for the code shown in the admin app. The code expires after 15 minutes.</p>
+              <p class="setup-note">Request the reset code from your administrator. It expires after 15 minutes.</p>
               <label class="field-label" for="resetCode">6-digit code</label>
               <input class="input" id="resetCode" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code">
               <label class="field-label" for="resetNewPassword">New password (at least 8 characters)</label>
@@ -97,7 +96,7 @@
             <button class="text-button auth-link" id="backToLoginButton" type="button">Back to sign in</button>
           </form>
           <form id="setupForm" class="auth-form" hidden>
-            <p class="setup-note">First run: create the administrator account. Only this account can add employees and manage the holiday calendar.</p>
+            <p class="setup-note">Create the administrator account to get started. Administrators can manage employees, attendance settings, and holidays.</p>
             <label class="field-label" for="adminName">Administrator name</label>
             <input class="input" id="adminName" name="name" autocomplete="name" required>
             <label class="field-label" for="adminUsername">Administrator username or email</label>
@@ -114,8 +113,7 @@
     <div class="app-shell" id="appRoot" hidden>
       <aside class="sidebar" id="sidebar" aria-label="Workspace sidebar">
         <a class="brand sidebar-brand" href="#overview" aria-label="Yitran attendance home">
-          <img class="sidebar-company-mark" src="assets/company-mark.png" alt="Company mark">
-          <img class="sidebar-yitran-logo" src="assets/yitran-logo.png" alt="Yitran">
+          <img class="sidebar-yitran-logo" src="assets/yitran-logo-light.png" data-light-src="assets/yitran-logo-light.png" data-dark-src="assets/yitran-logo-dark.png" alt="Yitran">
         </a>
         <p class="nav-heading">WORKSPACE</p>
         <nav class="navigation" aria-label="Main navigation">
@@ -133,34 +131,34 @@
       <main class="main-area">
         <header class="topbar">
           <button class="menu-button" id="menuButton" type="button" aria-label="Collapse navigation" title="Collapse navigation" aria-controls="sidebar" aria-expanded="true"><svg class="icon" aria-hidden="true"><use href="#i-menu"></use></svg></button>
-          <div class="breadcrumb">Workspace <span>/</span> <strong id="breadcrumbPage">Overview</strong></div>
+          <div class="breadcrumb"><span class="breadcrumb-root">Workspace</span><span>/</span> <strong id="breadcrumbPage">Overview</strong></div>
           <div class="today-label"><i></i><span id="currentDate"></span></div>
           <button class="theme-toggle icon-button" id="themeToggleButton" type="button" aria-label="Switch to dark theme" title="Switch to dark theme"><svg class="icon" aria-hidden="true"><use href="#i-moon"></use></svg></button>
         </header>
 
         <div class="content-area">
           <section class="page active" id="overview">
-            <div class="page-heading"><div><p class="eyebrow" id="todayLabel"></p><h1 id="overviewTitle">Attendance overview</h1><p class="subheading" id="overviewDescription">Track your team’s daily attendance.</p></div><button class="button" id="exportButton"><svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg> Export report</button></div>
+            <div class="page-heading"><div><p class="eyebrow" id="todayLabel"></p><h1 id="overviewTitle">Attendance overview</h1><p class="subheading" id="overviewDescription">A clear view of today’s attendance and team activity.</p></div><button class="button" id="exportButton"><svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg> Export report</button></div>
 
             <div class="stats-grid">
-              <article class="stat-card stat-card-primary"><div class="stat-label">Checked in today <span class="stat-icon"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></span></div><strong class="stat-value" id="presentCount">0</strong><small>Employees who have started work</small></article>
-              <article class="stat-card stat-card-blue"><div class="stat-label">Not checked in <span class="stat-icon pale-red"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg></span></div><strong class="stat-value" id="absentCount">0</strong><small>On scheduled working days</small></article>
-              <article class="stat-card stat-card-amber"><div class="stat-label">Employees <span class="stat-icon"><svg class="icon" aria-hidden="true"><use href="#i-users"></use></svg></span></div><strong class="stat-value" id="teamCount">0</strong><small>Active team members</small></article>
-              <article class="stat-card stat-card-green"><div class="stat-label">Next holiday <span class="stat-icon pale-amber"><svg class="icon" aria-hidden="true"><use href="#i-calendar"></use></svg></span></div><strong class="stat-value small-value" id="nextHoliday">None planned</strong><small id="nextHolidayDate">Add a holiday to the calendar</small></article>
+              <article class="stat-card stat-card-primary"><div class="stat-label">Present today <span class="stat-icon"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></span></div><strong class="stat-value" id="presentCount">0</strong><small>Employees with a recorded check-in</small></article>
+              <article class="stat-card stat-card-blue"><div class="stat-label">Not yet checked in <span class="stat-icon pale-red"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg></span></div><strong class="stat-value" id="absentCount">0</strong><small>Expected on working days</small></article>
+              <article class="stat-card stat-card-amber"><div class="stat-label">Active employees <span class="stat-icon"><svg class="icon" aria-hidden="true"><use href="#i-users"></use></svg></span></div><strong class="stat-value" id="teamCount">0</strong><small>Current team members</small></article>
+              <article class="stat-card stat-card-green"><div class="stat-label">Next holiday <span class="stat-icon pale-amber"><svg class="icon" aria-hidden="true"><use href="#i-calendar"></use></svg></span></div><strong class="stat-value small-value" id="nextHoliday">No holiday scheduled</strong><small id="nextHolidayDate">Add a date to the holiday calendar</small></article>
             </div>
 
             <section class="panel admin-only reset-requests-panel" id="passwordResetPanel">
-              <div class="panel-heading"><div><h2>Employee password reset requests</h2><p>Share each code with that employee privately. Codes expire after 15 minutes.</p></div><button class="button" id="refreshResetRequestsButton" type="button">Refresh</button></div>
-              <div class="reset-request-list" id="passwordResetRequests"><p class="empty-state">No pending reset requests.</p></div>
+              <div class="panel-heading"><div><h2>Password reset requests</h2><p>Share each reset code with the employee privately. Codes expire after 15 minutes.</p></div><button class="button" id="refreshResetRequestsButton" type="button">Refresh</button></div>
+              <div class="reset-request-list" id="passwordResetRequests"><p class="empty-state">There are no pending password reset requests.</p></div>
             </section>
 
             <div class="columns">
               <div class="left-column">
                 <section class="panel attendance-panel employee-only" id="employeeCheckIn">
-                  <div class="panel-heading"><div><h2>Employee attendance</h2><p>Live camera selfie required for both actions</p></div><span class="live-badge"><i></i> Live</span></div>
+                  <div class="panel-heading"><div><h2>Record attendance</h2><p>A live photo is required for check-in and check-out.</p></div><span class="live-badge"><i></i> Live</span></div>
                   <div class="panel-body">
                     <p class="signed-in-employee" id="signedInEmployee"></p>
-                    <div class="location-status" id="locationStatus">Office areas and field attendance options load after sign-in.</div>
+                    <div class="location-status" id="locationStatus">Attendance locations and options will appear after you sign in.</div>
                     <div class="shift-status" id="shiftStatus"></div>
 
                     <div class="shift-times">
@@ -169,49 +167,49 @@
                     </div>
 
                     <div class="capture-buttons">
-                      <button class="button primary" id="checkInButton"><svg class="icon" aria-hidden="true"><use href="#i-camera"></use></svg> Live selfie check-in</button>
-                      <button class="button" id="checkOutButton"><svg class="icon" aria-hidden="true"><use href="#i-camera"></use></svg> Live selfie check-out</button>
+                      <button class="button primary" id="checkInButton"><svg class="icon" aria-hidden="true"><use href="#i-camera"></use></svg> Check in with photo</button>
+                      <button class="button" id="checkOutButton"><svg class="icon" aria-hidden="true"><use href="#i-camera"></use></svg> Check out with photo</button>
                     </div>
-                    <p class="privacy-note">The camera opens when you start a check-in or check-out. Gallery and file uploads are disabled.</p>
+                    <p class="privacy-note">Your camera opens when you record attendance. Photos must be taken live; uploads are not accepted.</p>
                   </div>
                 </section>
 
                 <section class="panel records-panel">
-                  <div class="panel-heading"><div><h2 id="todayRecordsTitle">Today’s attendance</h2><p id="recordSummary">0 records</p></div><div class="table-tools admin-only" id="todayTableTools"><input class="input search-input" id="searchInput" placeholder="Find employee" aria-label="Find employee"><select class="input filter-select" id="statusFilter" aria-label="Filter attendance"><option value="all">All statuses</option><option value="working">Checked in</option><option value="complete">Shift complete</option></select></div></div>
-                  <div class="table-scroll"><table><thead><tr><th>Employee</th><th>Check-in</th><th>Check-out</th><th>Day status</th></tr></thead><tbody id="todayRows"></tbody></table><p class="empty-state" id="emptyToday">No attendance recorded yet today.</p></div>
+                  <div class="panel-heading"><div><h2 id="todayRecordsTitle">Today’s attendance</h2><p id="recordSummary">0 records</p></div><div class="table-tools admin-only" id="todayTableTools"><input class="input search-input" id="searchInput" placeholder="Search employees" aria-label="Search employees"><select class="input filter-select" id="statusFilter" aria-label="Filter attendance"><option value="all">All statuses</option><option value="working">In progress</option><option value="complete">Complete</option></select></div></div>
+                  <div class="table-scroll"><table><thead><tr><th>Employee</th><th>Check-in</th><th>Check-out</th><th>Attendance status</th></tr></thead><tbody id="todayRows"></tbody></table><p class="empty-state" id="emptyToday">No attendance has been recorded today.</p></div>
                 </section>
               </div>
 
               <aside class="right-column">
-                <section class="panel"><div class="panel-heading"><h2>Work calendar</h2><button class="text-button admin-only" data-open-page="holidays">Manage</button></div><div class="calendar"><div class="calendar-header"><button id="previousMonth" aria-label="Previous month"><svg class="icon" aria-hidden="true"><use href="#i-chevron-left"></use></svg></button><strong id="monthTitle"></strong><button id="nextMonth" aria-label="Next month"><svg class="icon" aria-hidden="true"><use href="#i-chevron-right"></use></svg></button></div><div class="weekdays"><span>Su</span><span>Mo</span><span>Tu</span><span>We</span><span>Th</span><span>Fr</span><span>Sa</span></div><div class="calendar-days" id="calendarDays"></div><p class="calendar-key"><i></i> Sundays & company holidays</p></div></section>
+                <section class="panel"><div class="panel-heading"><h2>Work calendar</h2><button class="text-button admin-only" data-open-page="holidays">Manage</button></div><div class="calendar"><div class="calendar-header"><button id="previousMonth" aria-label="Previous month"><svg class="icon" aria-hidden="true"><use href="#i-chevron-left"></use></svg></button><strong id="monthTitle"></strong><button id="nextMonth" aria-label="Next month"><svg class="icon" aria-hidden="true"><use href="#i-chevron-right"></use></svg></button></div><div class="weekdays"><span>Su</span><span>Mo</span><span>Tu</span><span>We</span><span>Th</span><span>Fr</span><span>Sa</span></div><div class="calendar-days" id="calendarDays"></div><p class="calendar-key"><i></i> Sundays and company holidays</p></div></section>
                 <section class="panel"><div class="panel-heading"><h2>Upcoming days off</h2><button class="text-button admin-only" data-open-page="holidays">See all</button></div><div class="events-list" id="upcomingEvents"></div></section>
-                <div class="info-note"><strong>Selfie attendance</strong><br>Check-in and check-out photos are captured directly from the camera and saved with their automatic timestamps.</div>
+                <div class="info-note"><strong>Photo-verified attendance</strong><br>Check-in and check-out photos are captured live and saved with their recorded times.</div>
               </aside>
             </div>
           </section>
 
-          <section class="page" id="attendance"><div class="page-heading"><div><p class="eyebrow">ATTENDANCE RECORDS</p><h1>Attendance</h1><p class="subheading" id="attendancePageDescription">Review employee check-in and check-out times.</p></div><button class="button" id="exportAllButton"><svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg> Export report</button></div><section class="panel"><div class="panel-heading records-toolbar"><div><h2 id="allRecordsTitle">All attendance records</h2><span class="muted" id="allRecordCount"></span></div><div class="table-tools records-filters"><input class="input search-input admin-only" id="allSearchInput" placeholder="Find employee" aria-label="Find employee"><label class="date-filter"><span>From</span><input class="input" id="recordFromDate" type="date" aria-label="From date"></label><label class="date-filter"><span>To</span><input class="input" id="recordToDate" type="date" aria-label="To date"></label><button class="text-button" id="clearRecordFilters" type="button">Clear</button></div></div><div class="table-scroll"><table><thead><tr><th>Date</th><th>Employee</th><th>Check-in</th><th>Check-out</th><th>Status</th><th>Selfies</th></tr></thead><tbody id="allRows"></tbody></table></div></section></section>
+          <section class="page" id="attendance"><div class="page-heading"><div><p class="eyebrow">ATTENDANCE RECORDS</p><h1>Attendance</h1><p class="subheading" id="attendancePageDescription">Review employee check-in and check-out records.</p></div><button class="button" id="exportAllButton"><svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg> Export report</button></div><section class="panel"><div class="panel-heading records-toolbar"><div><h2 id="allRecordsTitle">All attendance records</h2><span class="muted" id="allRecordCount"></span></div><div class="table-tools records-filters"><input class="input search-input admin-only" id="allSearchInput" placeholder="Search employees" aria-label="Search employees"><label class="date-filter"><span>From</span><input class="input" id="recordFromDate" type="date" aria-label="From date"></label><label class="date-filter"><span>To</span><input class="input" id="recordToDate" type="date" aria-label="To date"></label><button class="text-button" id="clearRecordFilters" type="button">Clear filters</button></div></div><div class="table-scroll"><table><thead><tr><th>Date</th><th>Employee</th><th>Check-in</th><th>Check-out</th><th>Attendance status</th><th>Photos</th></tr></thead><tbody id="allRows"></tbody></table></div></section></section>
 
-          <section class="page admin-only" id="employees"><div class="page-heading"><div><p class="eyebrow">YOUR TEAM</p><h1>Employees</h1><p class="subheading">View employee IDs, today’s check-in and check-out times, and account status.</p></div><button class="button primary" id="addEmployeeButton"><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg> Add employee</button></div><section class="panel"><div class="panel-heading"><h2>Employee register</h2><span class="muted" id="employeeSummary"></span></div><div class="table-scroll"><table><thead><tr><th>Employee</th><th>Employee ID</th><th>Check-in</th><th>Check-out</th><th>Account</th><th>Action</th></tr></thead><tbody id="employeeRows"></tbody></table></div></section></section>
+          <section class="page admin-only" id="employees"><div class="page-heading"><div><p class="eyebrow">YOUR TEAM</p><h1>Employees</h1><p class="subheading">Manage employee accounts and view today’s attendance activity.</p></div><button class="button primary" id="addEmployeeButton"><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg> Add employee</button></div><section class="panel"><div class="panel-heading"><h2>Employee directory</h2><span class="muted" id="employeeSummary"></span></div><div class="table-scroll"><table><thead><tr><th>Employee</th><th>Employee ID</th><th>Check-in</th><th>Check-out</th><th>Account status</th><th>Actions</th></tr></thead><tbody id="employeeRows"></tbody></table></div></section></section>
 
-          <section class="page admin-only" id="holidays"><div class="page-heading"><div><p class="eyebrow">PLAN AHEAD</p><h1>Holidays & Sundays</h1><p class="subheading">2026 Tripura State and Central Government holiday lists are loaded. Holidays are marked red.</p></div><button class="button primary" id="addHolidayButton"><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg> Add holiday</button></div><div class="holiday-sources"><strong>Included lists</strong><span>Tripura State public holidays</span><span>Central Government compulsory holidays for Tripura offices</span><small>Holidays on the same date are shown together. Restricted Central holidays are optional, so they are not automatically marked as company days off.</small></div><div class="columns"><section class="panel"><div class="panel-heading"><h2>Holiday calendar</h2><span class="muted">Applies to the whole team</span></div><div class="events-list holiday-list" id="holidayRows"></div></section><section class="panel sunday-panel"><div class="panel-heading"><h2>Weekly day off</h2></div><div class="panel-body"><div class="info-note"><strong>Sundays are treated as weekly days off.</strong><br>Sunday dates appear in the calendar and are excluded from the “not checked in” count.</div><p class="muted paragraph">You can still record attendance on a Sunday when your employees are scheduled to work.</p></div></section></div></section>
+          <section class="page admin-only" id="holidays"><div class="page-heading"><div><p class="eyebrow">PLAN AHEAD</p><h1>Holidays & Sundays</h1><p class="subheading">The 2026 Tripura State and Central Government holiday calendars are included. Holiday dates are highlighted below.</p></div><button class="button primary" id="addHolidayButton"><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg> Add holiday</button></div><div class="holiday-sources"><strong>Included calendars</strong><span>Tripura State public holidays</span><span>Central Government compulsory holidays for Tripura offices</span><small>Holidays on the same date are grouped together. Restricted Central holidays are optional and are not automatically treated as company days off.</small></div><div class="columns"><section class="panel"><div class="panel-heading"><h2>Holiday calendar</h2><span class="muted">Applies to all employees</span></div><div class="events-list holiday-list" id="holidayRows"></div></section><section class="panel sunday-panel"><div class="panel-heading"><h2>Weekly day off</h2></div><div class="panel-body"><div class="info-note"><strong>Sundays are standard weekly days off.</strong><br>They appear in the calendar and are excluded from the “not yet checked in” count.</div><p class="muted paragraph">Attendance can still be recorded on Sundays when employees are scheduled to work.</p></div></section></div></section>
 
           <section class="page admin-only" id="locations">
-            <div class="page-heading"><div><p class="eyebrow">ATTENDANCE AREAS</p><h1>Locations</h1><p class="subheading">Manage the office circles used to verify attendance.</p></div><button class="button primary" id="addLocationButton" type="button"><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg> Add location</button></div>
+            <div class="page-heading"><div><p class="eyebrow">ATTENDANCE AREAS</p><h1>Locations</h1><p class="subheading">Manage the office areas used to verify on-site attendance.</p></div><button class="button primary" id="addLocationButton" type="button"><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg> Add location</button></div>
             <div class="location-admin-layout">
-              <section class="panel location-list-panel"><div class="panel-heading"><div><h2>Office boundaries</h2><p id="locationSummary"></p></div></div><div class="location-list" id="locationRows"><p class="empty-state">Loading locations…</p></div></section>
+              <section class="panel location-list-panel"><div class="panel-heading"><div><h2>Office locations</h2><p id="locationSummary"></p></div></div><div class="location-list" id="locationRows"><p class="empty-state">Loading office locations…</p></div></section>
               <div class="location-editor-column">
-                <section class="panel map-panel"><div class="panel-heading"><div><h2>Boundary map</h2><p>Click to place the centre. Drag the marker to refine it.</p></div></div><div class="map-shell"><div class="map-container" id="locationsMap"></div></div></section>
+                <section class="panel map-panel"><div class="panel-heading"><div><h2>Office area map</h2><p>Select a point to set the centre, then drag the marker to fine-tune its position.</p></div></div><div class="map-shell"><div class="map-container" id="locationsMap"></div></div></section>
                 <section class="panel location-editor-panel" id="locationEditorPanel" hidden>
                   <div class="panel-heading"><h2 id="locationEditorTitle">Add office area</h2></div>
                   <form class="location-form panel-body" id="locationForm">
-                    <label class="field-label" for="locationName">Location name</label><input class="input" id="locationName" maxlength="80" required>
+                    <label class="field-label" for="locationName">Office name</label><input class="input" id="locationName" maxlength="80" required>
                     <div class="location-coordinate-fields">
                       <div><label class="field-label" for="locationLatitude">Latitude</label><input class="input" id="locationLatitude" type="number" min="-90" max="90" step="any" required></div>
                       <div><label class="field-label" for="locationLongitude">Longitude</label><input class="input" id="locationLongitude" type="number" min="-180" max="180" step="any" required></div>
                     </div>
-                    <label class="field-label" for="locationRadius">Radius (metres)</label><input class="input" id="locationRadius" type="number" min="20" max="5000" step="1" required>
-                    <button class="text-button use-location-button" id="useCurrentLocationButton" type="button">Use my current location</button>
+                    <label class="field-label" for="locationRadius">Boundary radius (metres)</label><input class="input" id="locationRadius" type="number" min="20" max="5000" step="1" required>
+                    <button class="text-button use-location-button" id="useCurrentLocationButton" type="button">Use current location</button>
                     <p class="form-error" id="locationFormError" role="alert"></p>
                     <div class="dialog-actions"><button class="button" id="cancelLocationEditButton" type="button">Cancel</button><button class="button primary" id="saveLocationButton" type="submit">Save location</button></div>
                   </form>
@@ -221,22 +219,22 @@
           </section>
 
           <section class="page admin-only" id="fieldReview">
-            <div class="page-heading"><div><p class="eyebrow">ATTENDANCE REVIEW</p><h1>Field review</h1><p class="subheading">Review attendance submitted outside active office areas.</p></div><button class="button" id="refreshFieldReviewButton" type="button">Refresh</button></div>
-            <div class="review-queue" id="fieldReviewQueue"><p class="empty-state">No field attendance is waiting for review.</p></div>
-            <section class="panel recent-activity-panel"><div class="panel-heading"><div><h2>Recent activity</h2><p>Latest 50 audit entries · read only</p></div></div><div class="activity-list" id="recentActivity"><p class="empty-state">No recent activity.</p></div></section>
+            <div class="page-heading"><div><p class="eyebrow">ATTENDANCE REVIEW</p><h1>Field attendance review</h1><p class="subheading">Review attendance submitted outside active office areas.</p></div><button class="button" id="refreshFieldReviewButton" type="button">Refresh queue</button></div>
+            <div class="review-queue" id="fieldReviewQueue"><p class="empty-state">There are no field attendance entries awaiting review.</p></div>
+            <section class="panel recent-activity-panel"><div class="panel-heading"><div><h2>Recent administrative activity</h2><p>Most recent 50 audit entries · read only</p></div></div><div class="activity-list" id="recentActivity"><p class="empty-state">No recent administrative activity.</p></div></section>
           </section>
         </div>
       </main>
     </div>
 
-    <dialog class="camera-dialog" id="cameraDialog" aria-labelledby="cameraTitle"><form method="dialog" class="camera-card"><div class="camera-heading"><div><p class="eyebrow" id="cameraEyebrow">LIVE SELFIE</p><h2 id="cameraTitle">Confirm attendance</h2><p id="cameraDescription">Center your face in the frame, then take your selfie.</p></div><button class="icon-button" value="cancel" aria-label="Close camera"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button></div><div class="camera-frame"><video id="cameraVideo" autoplay muted playsinline></video><canvas id="captureCanvas" hidden></canvas><img id="capturedImage" alt="Live camera selfie preview" hidden><div class="camera-placeholder" id="cameraPlaceholder"><svg class="icon" aria-hidden="true"><use href="#i-camera"></use></svg><strong>Camera preview</strong><small>Your browser will ask to use the camera</small></div></div><p class="camera-status" id="cameraStatus" role="status" aria-live="polite"></p><p class="camera-error" id="cameraError" role="alert"></p><div class="camera-actions"><button class="button" id="retakeButton" type="button" hidden>Retake selfie</button><button class="button primary" id="takePhotoButton" type="button" disabled>Take live selfie</button></div></form></dialog>
+    <dialog class="camera-dialog" id="cameraDialog" aria-labelledby="cameraTitle"><form method="dialog" class="camera-card"><div class="camera-heading"><div><p class="eyebrow" id="cameraEyebrow">ATTENDANCE PHOTO</p><h2 id="cameraTitle">Confirm attendance</h2><p id="cameraDescription">Position your face in the frame, then take a live photo.</p></div><button class="icon-button" value="cancel" aria-label="Close camera"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button></div><div class="camera-frame"><video id="cameraVideo" autoplay muted playsinline></video><canvas id="captureCanvas" hidden></canvas><img id="capturedImage" alt="Live camera photo preview" hidden><div class="camera-placeholder" id="cameraPlaceholder"><svg class="icon" aria-hidden="true"><use href="#i-camera"></use></svg><strong>Camera preview</strong><small>Your browser will request permission to use the camera.</small></div></div><p class="camera-status" id="cameraStatus" role="status" aria-live="polite"></p><p class="camera-error" id="cameraError" role="alert"></p><div class="camera-actions"><button class="button" id="retakeButton" type="button" hidden>Retake photo</button><button class="button primary" id="takePhotoButton" type="button" disabled>Take photo</button></div></form></dialog>
 
     <dialog class="simple-dialog" id="formDialog"><form method="dialog" id="formDialogContent"></form></dialog>
     <dialog class="simple-dialog field-attendance-dialog" id="fieldAttendanceDialog" aria-labelledby="fieldAttendanceTitle">
       <form id="fieldAttendanceForm">
-        <div class="dialog-title-row"><h2 id="fieldAttendanceTitle">You are outside all office areas</h2><button class="icon-button dialog-close" id="closeFieldAttendanceButton" type="button" aria-label="Close dialog"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button></div>
+        <div class="dialog-title-row"><h2 id="fieldAttendanceTitle">You are outside the office area</h2><button class="icon-button dialog-close" id="closeFieldAttendanceButton" type="button" aria-label="Close dialog"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button></div>
         <p class="dialog-description" id="fieldNearestOffice"></p>
-        <label class="field-label" for="fieldReason">Why are you marking attendance here?</label>
+        <label class="field-label" for="fieldReason">Reason for recording attendance here</label>
         <textarea class="input reason-textarea" id="fieldReason" minlength="10" maxlength="300" required></textarea>
         <div class="reason-counter"><span id="fieldReasonCounter">0 / 300</span></div>
         <p class="form-error" id="fieldAttendanceError" role="alert"></p>

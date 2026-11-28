@@ -73,9 +73,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .auth-screen { display: grid; min-height: 100vh; min-height: 100svh; padding: clamp(18px, 4vw, 48px); place-items: center; background-color: var(--bg); background-image: linear-gradient(color-mix(in srgb, var(--border) 10%, transparent) 1px, transparent 1px), linear-gradient(90deg, color-mix(in srgb, var(--border) 10%, transparent) 1px, transparent 1px), radial-gradient(ellipse at 12% 0, color-mix(in srgb, var(--blue) 13%, transparent), transparent 44%), radial-gradient(ellipse at 88% 92%, color-mix(in srgb, var(--ok) 9%, transparent), transparent 42%); background-size: 48px 48px, 48px 48px, auto, auto; }
 .auth-card { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); width: min(1040px, 100%); min-height: 590px; overflow: hidden; border: 1px solid var(--border2); border-radius: 24px; background: var(--surface); box-shadow: var(--shadow2); }
 .auth-brand-panel { display: flex; flex-direction: column; justify-content: center; padding: clamp(30px, 5vw, 58px); background: linear-gradient(150deg, var(--surface3) 0%, var(--surface2) 76%); }
-.brand-logos { display: flex; align-items: center; justify-content: flex-start; gap: 15px; margin-bottom: 48px; }
-.company-mark { width: 68px; height: 68px; object-fit: contain; }
-.yitran-logo { width: min(210px, calc(100% - 83px)); height: auto; object-fit: contain; }
+.auth-brand { margin-bottom: 48px; }
+.yitran-logo { display: block; width: min(210px, 100%); height: auto; object-fit: contain; object-position: left center; }
 .auth-brand-panel .eyebrow { margin-bottom: 13px; }
 .auth-brand-panel h2 { max-width: 360px; margin: 0; color: var(--text); font: 700 clamp(28px, 3.2vw, 40px)/1.12 var(--font-heading); letter-spacing: -1.6px; }
 .auth-brand-panel > p:not(.eyebrow) { max-width: 330px; margin: 16px 0 28px; color: #5f7066; font-size: 15px; line-height: 1.7; }
@@ -99,8 +98,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .brand { display: flex; align-items: center; gap: 11px; padding: 0 12px 36px; color: inherit; text-decoration: none; font: 700 19px var(--font-heading); letter-spacing: -.7px; }
 .brand-mark { display: grid; width: 34px; height: 34px; place-items: center; border-radius: 11px; background: var(--green); color: white; font-size: 18px; }
 .sidebar-brand { min-height: 80px; gap: 9px; padding: 0 4px 26px; }
-.sidebar-company-mark { width: 48px; height: 48px; object-fit: contain; }
-.sidebar-yitran-logo { width: 142px; height: auto; object-fit: contain; }
+.sidebar-yitran-logo { width: min(160px, 100%); height: auto; object-fit: contain; object-position: left center; }
 .nav-heading, .eyebrow { color: #83938a; font-size: 11px; font-weight: 700; letter-spacing: 1.35px; }
 .nav-heading { padding: 0 12px; }
 .navigation { display: grid; gap: 6px; }
@@ -264,7 +262,7 @@ td.name { font-weight: 600; }
 .toast { position: fixed; right: 24px; bottom: 24px; z-index: 10; display: none; max-width: min(440px, calc(100vw - 32px)); padding: 14px 18px; border: 1px solid #2e694d; border-radius: 11px; background: #173d2e; color: #fff; box-shadow: 0 12px 30px #10281d2e; font-size: 14px; line-height: 1.5; }
 .toast.visible { display: block; }
 
-@media (max-width: 1000px) {
+@media (max-width: 1200px) {
   .sidebar { width: 230px; }
   .content-area { padding: 30px 24px 44px; }
   .topbar { padding: 0 24px; }
@@ -278,9 +276,8 @@ td.name { font-weight: 600; }
   .auth-screen { min-height: 100vh; padding: 12px; place-items: start center; }
   .auth-card { grid-template-columns: 1fr; width: min(500px, 100%); min-height: 0; margin: auto 0; border-radius: 19px; }
   .auth-brand-panel { padding: 21px 23px 18px; }
-  .brand-logos { gap: 10px; margin-bottom: 15px; }
-  .company-mark { width: 42px; height: 42px; }
-  .yitran-logo { width: min(160px, calc(100% - 54px)); }
+  .auth-brand { margin-bottom: 15px; }
+  .yitran-logo { width: min(180px, 100%); }
   .auth-brand-panel .eyebrow { margin-bottom: 7px; }
   .auth-brand-panel h2 { font-size: 23px; letter-spacing: -.7px; }
   .auth-brand-panel > p:not(.eyebrow) { margin: 6px 0 11px; font-size: 13px; line-height: 1.45; }
@@ -457,7 +454,7 @@ td.name { font-weight: 600; }
 .form-error { color: var(--bad); }
 .app-shell { color: var(--text); }
 .sidebar { border-color: var(--border2); background: var(--surface); }
-.sidebar-company-mark, .sidebar-yitran-logo { border-radius: 9px; }
+.sidebar-yitran-logo { border-radius: 9px; }
 .nav-button { color: var(--text2); }
 .nav-button:hover { background: var(--surface2); color: var(--blue); }
 .nav-button.active { background: color-mix(in srgb, var(--blue) 12%, var(--surface)); color: var(--blue); box-shadow: inset 3px 0 var(--blue); }
@@ -522,10 +519,8 @@ tbody tr:hover { background: color-mix(in srgb, var(--blue) 5%, var(--surface));
 .leaflet-bar a:hover { background: var(--surface2); color: var(--blue); }
 
 :root[data-theme="dark"] .auth-brand-panel { background: radial-gradient(ellipse at 15% 12%, color-mix(in srgb, var(--blue) 23%, transparent), transparent 55%), linear-gradient(150deg, var(--surface2), var(--surface)); }
-:root[data-theme="dark"] .brand-logos img { padding: 5px; border: 1px solid var(--border2); border-radius: 10px; background: var(--surface); }
 :root[data-theme="dark"] .auth-brand-panel h2 { color: var(--text); }
 :root[data-theme="dark"] .auth-brand-panel > p:not(.eyebrow), :root[data-theme="dark"] .auth-feature-list { color: var(--text2); }
-:root[data-theme="dark"] .sidebar-company-mark, :root[data-theme="dark"] .sidebar-yitran-logo { padding: 4px; border: 1px solid var(--border2); border-radius: 9px; background: var(--surface2); }
 :root[data-theme="dark"] .auth-role-button.active { background: var(--surface3); }
 :root[data-theme="dark"] .auth-submit, :root[data-theme="dark"] .button.primary { color: #071724; }
 :root[data-theme="dark"] .reset-request-item code { background: var(--surface3); color: var(--text); }
@@ -538,8 +533,7 @@ tbody tr:hover { background: color-mix(in srgb, var(--blue) 5%, var(--surface));
 .main-area { min-width: 0; background-image: radial-gradient(900px 520px at 100% -8%, color-mix(in srgb, var(--blue) 8%, transparent), transparent 70%), radial-gradient(760px 500px at 0% 0%, color-mix(in srgb, var(--field) 6%, transparent), transparent 72%); background-attachment: fixed; }
 .sidebar { z-index: 20; width: 272px; padding: 22px 15px 16px; background: color-mix(in srgb, var(--surface) 94%, transparent); box-shadow: 6px 0 24px color-mix(in srgb, var(--text) 4%, transparent); backdrop-filter: blur(18px); transition: width 260ms var(--ease), padding 260ms var(--ease), background-color var(--transition); }
 .sidebar-brand { min-height: 76px; margin-bottom: 15px; padding: 0 5px 20px; border-bottom: 1px solid var(--border2); }
-.sidebar-company-mark { width: 46px; height: 46px; }
-.sidebar-yitran-logo { width: min(145px, calc(100% - 58px)); }
+.sidebar-yitran-logo { width: min(160px, 100%); }
 .nav-heading { margin: 0 0 10px; color: var(--muted); font-size: 10px; letter-spacing: .14em; }
 .navigation { gap: 7px; }
 .nav-button { min-height: 45px; padding: 10px 12px; border: 1px solid transparent; border-radius: 12px; color: var(--text2); transition: background-color var(--transition), border-color var(--transition), color var(--transition), transform var(--transition); }
@@ -661,7 +655,8 @@ td.name { color: var(--text); font-weight: 700; }
 @media (min-width: 761px) {
   .sidebar-collapsed .sidebar { width: 82px; padding-right: 11px; padding-left: 11px; }
   .sidebar-collapsed .sidebar-brand { justify-content: center; padding-right: 0; padding-left: 0; }
-  .sidebar-collapsed .sidebar-yitran-logo, .sidebar-collapsed .nav-heading, .sidebar-collapsed .nav-label, .sidebar-collapsed .account-copy, .sidebar-collapsed .signout-button span { display: none; }
+  .sidebar-collapsed .nav-heading, .sidebar-collapsed .nav-label, .sidebar-collapsed .account-copy, .sidebar-collapsed .signout-button span { display: none; }
+  .sidebar-collapsed .sidebar-yitran-logo { width: 54px; }
   .sidebar-collapsed .navigation { gap: 8px; }
   .sidebar-collapsed .nav-button { position: relative; justify-content: center; width: 52px; margin-inline: auto; padding: 0; }
   .sidebar-collapsed .nav-button.active { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--blue) 24%, transparent); }
@@ -670,7 +665,7 @@ td.name { color: var(--text); font-weight: 700; }
   .sidebar-collapsed .signout-button { width: 42px; justify-content: center; }
 }
 
-@media (max-width: 1000px) {
+@media (max-width: 1200px) {
   .sidebar { width: 238px; }
   .content-area { padding-right: 24px; padding-left: 24px; }
   .topbar { padding-right: 24px; padding-left: 24px; }
@@ -697,6 +692,20 @@ td.name { color: var(--text); font-weight: 700; }
   .panel-heading { padding: 14px; }
   .panel-body { padding: 15px; }
   .activity-row { grid-template-columns: minmax(0, 1fr); gap: 3px; }
+}
+
+@media (max-width: 420px) {
+  .topbar { gap: 7px; padding-inline: 10px; }
+  .menu-button { width: 36px; height: 36px; margin-right: 0; }
+  .breadcrumb { min-width: 0; overflow: hidden; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+  .breadcrumb-root, .breadcrumb > span:not(.breadcrumb-root) { display: none; }
+  .today-label { max-width: 78px; gap: 5px; overflow: hidden; font-size: 9px; }
+  .today-label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .theme-toggle { width: 36px; height: 36px; flex: 0 0 36px; }
+  .content-area { padding-right: 12px; padding-left: 12px; }
+  .page-heading > .button { width: 100%; justify-content: center; }
+  .stats-grid { gap: 8px; }
+  .stat-card { min-height: 120px; padding: 11px; }
 }
 
 /* ===== MOTION ===== */

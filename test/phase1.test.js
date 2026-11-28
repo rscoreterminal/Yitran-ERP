@@ -595,7 +595,7 @@ test('attendance rejects nonnumeric coordinates and JPEG data without valid mark
   });
 });
 
-test('Leaflet assets are served locally with the required map CSP', async (t) => {
+test('local UI and Leaflet assets are served with the required CSP', async (t) => {
   await withServer(t, async (app) => {
     const leaflet = await fetch(`${app.baseUrl}/assets/leaflet/leaflet.js`);
     assert.equal(leaflet.status, 200);
@@ -610,6 +610,12 @@ test('Leaflet assets are served locally with the required map CSP', async (t) =>
     const marker = await fetch(`${app.baseUrl}/assets/leaflet/images/marker-icon.png`);
     assert.equal(marker.status, 200);
     assert.match(marker.headers.get('content-type'), /image\/png/);
+
+    for (const logo of ['yitran-logo-light.png', 'yitran-logo-dark.png']) {
+      const response = await fetch(`${app.baseUrl}/assets/${logo}`);
+      assert.equal(response.status, 200);
+      assert.match(response.headers.get('content-type'), /image\/png/);
+    }
 
     const externalAsset = await fetch(`${app.baseUrl}/assets/leaflet/unknown.js`);
     assert.equal(externalAsset.status, 404);

@@ -1,11 +1,10 @@
 (() => {
-  const media = window.matchMedia('(prefers-color-scheme: dark)');
-  let theme = media.matches ? 'dark' : 'light';
+  let theme = 'light';
   try {
     const savedTheme = window.localStorage.getItem('yitran-theme');
     if (savedTheme === 'light' || savedTheme === 'dark') theme = savedTheme;
   } catch (error) {
-    console.warn('Theme preference is unavailable; using the system preference.', error);
+    console.warn('Theme preference is unavailable; using the light theme.', error);
   }
   document.documentElement.dataset.theme = theme;
   const themeColor = document.querySelector('meta[name="theme-color"]');

@@ -145,15 +145,15 @@ For the planned state additions, both validation/defaulting and any startup migr
 
 ## 8. Static files and security headers
 
-`serveStatic(response, pathname)` in `server.js` serves only a fixed allowlist: `index.html`, `styles.css`, `app.js`, `holiday-lists.js`, `assets/company-mark.png`, and `assets/yitran-logo.png`. `/` maps to `index.html`; other paths are stripped of leading slashes and must exactly match the allowlist. It sets `Content-Type` from `CONTENT_TYPES`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, and this current policy:
+`serveStatic(response, pathname)` in `server.js` serves only a fixed allowlist: `index.html`, `styles.css`, `app.js`, `theme-init.js`, `holiday-lists.js`, `assets/yitran-logo-light.png`, `assets/yitran-logo-dark.png`, and the local Leaflet files. `/` maps to `index.html`; other paths are stripped of leading slashes and must exactly match the allowlist. It sets `Content-Type` from `CONTENT_TYPES`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, and this current policy:
 
 ```text
-default-src 'self'; img-src 'self' data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'
+default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; media-src 'self' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'
 ```
 
 JSON responses from `sendJson()` set content type, `Cache-Control: no-store`, and `X-Content-Type-Options: nosniff`; they do not set the static CSP or `Referrer-Policy`.
 
-The feature's self-hosted Leaflet JS/CSS/assets must be explicitly added to the static allowlist and served with correct MIME types. With ordinary Leaflet tile `<img>` requests, the CSP `img-src` must permit the chosen OpenStreetMap tile host (the current policy only permits same-origin and data images); update only the necessary directives. `script-src` is already same-origin compatible with locally hosted Leaflet. The current map spec also depends on external OSM tile delivery and attribution; it is not an entirely offline map.
+The theme-specific Yitran logos and self-hosted Leaflet JS/CSS/assets are explicitly included in the static allowlist and served with the correct MIME types. Leaflet tile `<img>` requests use OpenStreetMap, which is permitted by `img-src`; the map therefore depends on external tile delivery and attribution and is not entirely offline.
 
 ## 9. CSV export
 

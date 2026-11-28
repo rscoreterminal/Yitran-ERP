@@ -957,7 +957,7 @@ function serveStatic(response, pathname) {
   const requested = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
   const allowedFiles = new Set([
     'index.html', 'styles.css', 'app.js', 'theme-init.js', 'holiday-lists.js',
-    'assets/company-mark.png', 'assets/yitran-logo.png',
+    'assets/yitran-logo-light.png', 'assets/yitran-logo-dark.png',
     'assets/leaflet/leaflet.js', 'assets/leaflet/leaflet.css', 'assets/leaflet/LICENSE.txt',
     'assets/leaflet/images/marker-icon.png', 'assets/leaflet/images/marker-icon-2x.png',
     'assets/leaflet/images/marker-shadow.png', 'assets/leaflet/images/layers.png',

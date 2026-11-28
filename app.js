@@ -155,9 +155,9 @@ function punchSite(punch) {
 function employeeReviewNote(punch) {
   if (currentUser?.role !== 'employee') return '';
   const state = punchState(punch);
-  if (state.reviewStatus === 'pending') return '<small class="employee-review-note">Waiting for admin review</small>';
+  if (state.reviewStatus === 'pending') return '<small class="employee-review-note">Pending administrator review</small>';
   if (state.reviewStatus === 'rejected' && state.review?.comment) {
-    return `<small class="employee-review-note rejected-note">Admin comment: ${escapeHtml(state.review.comment)}</small>`;
+    return `<small class="employee-review-note rejected-note">Administrator comment: ${escapeHtml(state.review.comment)}</small>`;
   }
   return '';
 }
@@ -174,9 +174,9 @@ function punchCellHtml(punch) {
 }
 
 function formatOfficeAreas(items) {
-  if (!items.length) return 'No active office areas are configured. You can submit field attendance for admin review.';
+  if (!items.length) return 'No active office locations are configured. You may submit field attendance for administrator review.';
   const areaNames = items.map((item) => `${item.name} (${item.radiusMeters} m)`).join(', ');
-  return `Office areas: ${areaNames}. Outside these areas you can submit field attendance for admin review.`;
+  return `Approved office areas: ${areaNames}. Outside these areas, you may submit field attendance for review.`;
 }
 
 function updatePendingBadge(count = pendingReviewCount) {
@@ -189,6 +189,10 @@ function updatePendingBadge(count = pendingReviewCount) {
 function syncThemeControl() {
   const isDark = document.documentElement.dataset.theme === 'dark';
   const button = $('#themeToggleButton');
+  $$('.yitran-logo, .sidebar-yitran-logo').forEach((image) => {
+    const source = image.dataset[isDark ? 'darkSrc' : 'lightSrc'];
+    if (source && image.getAttribute('src') !== source) image.src = source;
+  });
   button.querySelector('use').setAttribute('href', isDark ? '#i-sun' : '#i-moon');
   button.setAttribute('aria-label', `Switch to ${isDark ? 'light' : 'dark'} theme`);
   button.title = `Switch to ${isDark ? 'light' : 'dark'} theme`;
@@ -196,17 +200,9 @@ function syncThemeControl() {
 
 function setTheme(theme) {
   const nextTheme = theme === 'dark' ? 'dark' : 'light';
-  const update = () => {
-    document.documentElement.dataset.theme = nextTheme;
-    $('meta[name="theme-color"]').content = nextTheme === 'dark' ? '#0a1422' : '#eef4f9';
-    syncThemeControl();
-  };
-  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  if (typeof document.startViewTransition === 'function' && !reducedMotion) {
-    document.startViewTransition(update);
-  } else {
-    update();
-  }
+  document.documentElement.dataset.theme = nextTheme;
+  $('meta[name="theme-color"]').content = nextTheme === 'dark' ? '#0a1422' : '#eef4f9';
+  syncThemeControl();
   try {
     window.localStorage.setItem('yitran-theme', nextTheme);
   } catch (error) {
@@ -268,9 +264,9 @@ function setAuthMode(needsSetup) {
   $('#loginRoleSwitch').hidden = needsSetup;
   $('#forgotPasswordForm').hidden = true;
   $('#forgotPasswordButton').hidden = needsSetup;
-  $('#authTitle').textContent = needsSetup ? 'Set up your admin account' : 'Employee sign in';
+  $('#authTitle').textContent = needsSetup ? 'Create your administrator account' : 'Employee sign in';
   $('#authDescription').textContent = needsSetup
-    ? 'Create the administrator login. The admin can add employee IDs and passwords.'
+    ? 'Set up administrator access to manage employees, attendance, and holidays.'
     : 'Sign in with your employee ID and password to record attendance.';
   if (!needsSetup) setLoginRole('employee');
 }
@@ -284,18 +280,18 @@ function setLoginRole(role) {
     button.setAttribute('aria-pressed', String(active));
   });
   $('#loginIdLabel').textContent = admin ? 'Administrator username or email' : 'Employee ID';
-  $('#loginId').placeholder = admin ? 'Enter administrator username or email' : 'Enter your employee ID';
+  $('#loginId').placeholder = admin ? 'Enter your administrator username or email' : 'Enter your employee ID';
   $('#authTitle').textContent = admin ? 'Administrator sign in' : 'Employee sign in';
   $('#authDescription').textContent = admin
-    ? 'Administrator access to employee details, attendance, and account controls.'
+    ? 'Sign in to manage employee accounts, attendance, and workspace settings.'
     : 'Sign in with your employee ID and password to record attendance.';
   $('#forgotPasswordButton').hidden = admin;
 }
 
 async function bootstrap() {
   if (location.protocol === 'file:') {
-    $('#authTitle').textContent = 'Start the attendance server';
-    $('#authDescription').textContent = 'This page was opened as a file. In VS Code, choose “Run Yitran Attendance” and press F5, or run start.bat. Then use http://localhost:3000.';
+    $('#authTitle').textContent = 'Start the attendance service';
+    $('#authDescription').textContent = 'Open the app through its local server. In VS Code, run “Yitran Attendance” or start start.bat, then visit http://localhost:3000.';
     $('#loginForm').hidden = true;
     $('#setupForm').hidden = true;
     return;
@@ -313,7 +309,8 @@ async function bootstrap() {
       if (!config.setupRequired && sessionMessage.toLowerCase().includes('deactivated')) $('#loginError').textContent = sessionMessage;
       return;
   } catch (error) {
-    $('#authDescription').textContent = 'The attendance server is not connected. In VS Code choose “Run Yitran Attendance” and press F5, or run start.bat. Then open http://localhost:3000.';
+    $('#authTitle').textContent = 'Attendance service unavailable';
+    $('#authDescription').textContent = 'The app cannot connect to its server. Start the service with “Yitran Attendance” in VS Code or run start.bat, then reload this page.';
     $('#loginForm').hidden = true;
     $('#setupForm').hidden = true;
     return;
@@ -356,14 +353,14 @@ async function openWorkspace() {
   $('#todayRecordsTitle').textContent = admin ? 'Today’s attendance' : 'My attendance today';
   $('#allRecordsTitle').textContent = admin ? 'All attendance records' : 'My attendance history';
   $('#attendancePageDescription').textContent = admin
-    ? 'Review employee check-in and check-out times.'
+    ? 'Review check-in and check-out activity across your team.'
     : 'Review your own check-in and check-out times.';
   $('#overviewTitle').textContent = admin ? 'Attendance overview' : 'Your attendance';
   $('#overviewDescription').textContent = admin
-    ? 'Monitor today’s team attendance and account activity.'
-    : 'Check in securely and keep track of your workday.';
+    ? 'Monitor daily attendance and key team activity.'
+    : 'Record your attendance and keep track of your workday.';
   $('#signedInEmployee').textContent = currentUser.name;
-  $('#locationStatus').textContent = `${formatOfficeAreas(locations)} Location permission is required.`;
+  $('#locationStatus').textContent = `${formatOfficeAreas(locations)} Enable location access when prompted to record attendance.`;
   updateDateLabels();
   render();
   setPage('overview');
@@ -399,7 +396,7 @@ function renderPasswordResetRequests() {
       <div><strong>${escapeHtml(item.employeeName)}</strong><small>Employee ID: ${escapeHtml(item.employeeId)}</small></div>
       <code>${escapeHtml(item.code)}</code>
       <small>Expires ${new Date(item.expiresAt).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })}</small>
-    </article>`).join('') || '<p class="empty-state">No pending reset requests.</p>';
+    </article>`).join('') || '<p class="empty-state">There are no pending password reset requests.</p>';
 }
 
 async function refreshPasswordResetRequests() {
@@ -419,8 +416,8 @@ function renderStats() {
   $('#teamCount').textContent = employees.filter((employee) => employee.active).length;
   $('#absentCount').textContent = isDayOff(dateKey()) ? '—' : Math.max(0, employees.filter((employee) => employee.active).length - checkedIn);
   const nextHoliday = holidays.filter((holiday) => holiday.date >= dateKey()).sort((left, right) => left.date.localeCompare(right.date))[0];
-  $('#nextHoliday').textContent = nextHoliday?.name || 'None planned';
-  $('#nextHolidayDate').textContent = nextHoliday ? displayDate(nextHoliday.date) : 'Add a holiday to your calendar';
+  $('#nextHoliday').textContent = nextHoliday?.name || 'No holiday scheduled';
+  $('#nextHolidayDate').textContent = nextHoliday ? displayDate(nextHoliday.date) : 'Add a date to the holiday calendar';
 }
 
 function renderTodayTable() {
@@ -454,7 +451,7 @@ function renderAllRecords() {
       <td>${punchCellHtml(record.checkOut)}</td>
       <td>${dayStatusHtml(record)}</td>
       <td><button class="text-button selfie-view" type="button">View</button></td>
-    </tr>`).join('') || '<tr><td colspan="6" class="empty-state">No attendance records yet.</td></tr>';
+    </tr>`).join('') || '<tr><td colspan="6" class="empty-state">No attendance records are available.</td></tr>';
   if (!filtered.length && records.length) $('#allRows').innerHTML = '<tr><td colspan="6" class="empty-state">No attendance records match these filters.</td></tr>';
   $$('.selfie-view').forEach((button, index) => button.addEventListener('click', () => showRecordSelfies(filtered[index])));
 }
@@ -472,9 +469,9 @@ function filteredRecords() {
 
 function showRecordSelfies(record) {
   const checkInImage = record.checkIn?.photo
-    ? `<figure><img src="${escapeHtml(record.checkIn.photo)}" alt="Check-in selfie"><figcaption>Check-in · ${escapeHtml(record.checkIn.time)} · ${escapeHtml(punchSite(record.checkIn))}</figcaption></figure>` : '';
+    ? `<figure><img src="${escapeHtml(record.checkIn.photo)}" alt="Check-in photo"><figcaption>Check-in · ${escapeHtml(record.checkIn.time)} · ${escapeHtml(punchSite(record.checkIn))}</figcaption></figure>` : '';
   const checkOutImage = record.checkOut?.photo
-    ? `<figure><img src="${escapeHtml(record.checkOut.photo)}" alt="Check-out selfie"><figcaption>Check-out · ${escapeHtml(record.checkOut.time)} · ${escapeHtml(punchSite(record.checkOut))}</figcaption></figure>` : '<p class="muted">No check-out selfie recorded.</p>';
+    ? `<figure><img src="${escapeHtml(record.checkOut.photo)}" alt="Check-out photo"><figcaption>Check-out · ${escapeHtml(record.checkOut.time)} · ${escapeHtml(punchSite(record.checkOut))}</figcaption></figure>` : '<p class="muted">No check-out photo has been recorded.</p>';
   $('#formDialogContent').innerHTML = `<h2>${escapeHtml(record.employeeName)} · ${displayDate(record.date)}</h2><div class="selfie-gallery">${checkInImage}${checkOutImage}</div><div class="dialog-actions"><button class="button" value="cancel">Close</button></div>`;
   $('#formDialogContent').onsubmit = null;
   $('#formDialog').showModal();
@@ -482,7 +479,7 @@ function showRecordSelfies(record) {
 
 function renderEmployeeTable() {
   const activeEmployees = employees.filter((employee) => employee.active);
-  $('#employeeSummary').textContent = `${activeEmployees.length} active · ${employees.length} registered`;
+  $('#employeeSummary').textContent = `${activeEmployees.length} active · ${employees.length} total`;
   $('#employeeRows').innerHTML = employees.map((employee) => {
     const record = records.find((item) => item.employeeId === employee.id && item.date === dateKey());
     const status = employee.active
@@ -492,7 +489,7 @@ function renderEmployeeTable() {
       ? `<button class="event-action deactivate-employee" data-id="${escapeHtml(employee.id)}" data-active="false">Deactivate</button>`
       : `<button class="event-action activate-employee" data-id="${escapeHtml(employee.id)}" data-active="true">Activate</button>`;
     return `<tr><td class="name">${escapeHtml(employee.name)}</td><td>${escapeHtml(employee.id)}</td><td>${escapeHtml(record?.checkIn?.time || '—')}</td><td>${escapeHtml(record?.checkOut?.time || '—')}</td><td>${status}</td><td class="employee-actions">${toggle}<button class="event-action delete-employee" data-id="${escapeHtml(employee.id)}">Delete</button></td></tr>`;
-  }).join('') || '<tr><td colspan="6" class="empty-state">No employee accounts. Add an employee account.</td></tr>';
+  }).join('') || '<tr><td colspan="6" class="empty-state">No employee accounts yet. Add an employee to get started.</td></tr>';
   $$('.deactivate-employee, .activate-employee').forEach((button) => button.addEventListener('click', () => updateEmployeeStatus(button.dataset.id, button.dataset.active === 'true')));
   $$('.delete-employee').forEach((button) => button.addEventListener('click', () => deleteEmployee(button.dataset.id)));
 }
@@ -503,10 +500,10 @@ function updateAttendanceControls() {
   $('#checkInTime').textContent = record?.checkIn?.time || 'Not checked in';
   $('#checkOutTime').textContent = record?.checkOut?.time || 'Not checked out';
   $('#shiftStatus').textContent = record?.checkOut
-    ? 'Today’s shift is complete.'
+    ? 'Your shift is complete for today.'
     : record?.checkIn
-      ? 'You are checked in. Take a live selfie when leaving to check out.'
-      : 'Ready to check in for today.';
+      ? 'You are checked in. Take a live photo when you are ready to check out.'
+      : 'You are ready to check in.';
   $('#checkInButton').disabled = Boolean(record?.checkIn);
   $('#checkOutButton').disabled = !record?.checkIn || Boolean(record?.checkOut);
 }
@@ -545,7 +542,7 @@ function renderEvents() {
     if (!upcoming.some((event) => event.date === key)) upcoming.push({ date: key, name: 'Sunday', sources: ['Weekly day off'] });
   }
   upcoming.sort((left, right) => left.date.localeCompare(right.date));
-  $('#upcomingEvents').innerHTML = upcoming.slice(0, 3).map((event) => eventRow(event)).join('') || '<p class="empty-state">No upcoming days off.</p>';
+  $('#upcomingEvents').innerHTML = upcoming.slice(0, 3).map((event) => eventRow(event)).join('') || '<p class="empty-state">No upcoming days off are scheduled.</p>';
 }
 
 function eventRow(event, allowRemove = false) {
@@ -560,7 +557,7 @@ function eventRow(event, allowRemove = false) {
 }
 
 function renderHolidayList() {
-  $('#holidayRows').innerHTML = holidays.map((holiday) => eventRow(holiday, true)).join('') || '<p class="empty-state">No holidays added yet.</p>';
+  $('#holidayRows').innerHTML = holidays.map((holiday) => eventRow(holiday, true)).join('') || '<p class="empty-state">No holidays have been added yet.</p>';
   $$('.remove-holiday').forEach((button) => button.addEventListener('click', () => removeHoliday(button.dataset.date)));
 }
 
@@ -589,7 +586,7 @@ function setPage(pageId) {
     employees: 'Employees',
     holidays: 'Holidays & Sundays',
     locations: 'Locations',
-    fieldReview: 'Field review',
+    fieldReview: 'Field attendance review',
   })[pageId] || 'Workspace';
   setSidebarOpen(false);
   if (returnFocusToMenu) $('#menuButton').focus();
@@ -611,7 +608,7 @@ function addTileLayer(map, container) {
     warningShown = true;
     const warning = document.createElement('p');
     warning.className = 'map-tile-warning';
-    warning.textContent = 'Map tiles could not be loaded. You can still enter coordinates manually.';
+    warning.textContent = 'Map tiles are unavailable. You can still set the office coordinates manually.';
     container.parentElement?.append(warning);
   });
   return tiles;
@@ -627,7 +624,7 @@ function initLocationsMap() {
   if (locationsMap || !$('#locationsMap') || !$('#locations').classList.contains('active')) return;
   const container = $('#locationsMap');
   if (typeof L === 'undefined') {
-    container.textContent = 'The map library could not be loaded. Enter coordinates manually.';
+    container.textContent = 'The map is unavailable. Enter the office coordinates manually.';
     return;
   }
   const initialLocation = locations.find((location) => location.active) || locations[0];
@@ -804,7 +801,7 @@ function renderLocationsPage() {
         <button class="event-action edit-location" type="button" data-location-id="${escapeHtml(location.id)}">Edit</button>
         <button class="event-action toggle-location" type="button" data-location-id="${escapeHtml(location.id)}" data-active="${location.active ? 'false' : 'true'}">${location.active ? 'Deactivate' : 'Reactivate'}</button>
       </div>
-    </article>`).join('') || '<p class="empty-state">No office areas configured.</p>';
+    </article>`).join('') || '<p class="empty-state">No office locations are configured.</p>';
   $$('.location-focus').forEach((button) => button.addEventListener('click', () => focusLocation(button.dataset.locationId)));
   $$('.edit-location').forEach((button) => button.addEventListener('click', () => {
     const location = locations.find((item) => item.id === button.dataset.locationId);
@@ -909,17 +906,17 @@ function reviewCardHtml(item, index) {
   const punch = item.punchData || {};
   const nearest = punch.nearestLocationName
     ? `${punch.nearestLocationName} · ${Number.isFinite(punch.distanceMeters) ? `${punch.distanceMeters} m` : 'distance unavailable'}`
-    : 'No active office area nearby';
+    : 'No active office location is available nearby';
   const accuracy = Number.isFinite(punch.accuracy) ? `${punch.accuracy} m` : 'Unavailable';
   const photo = punch.photo
-    ? `<img class="review-selfie-thumbnail" src="${escapeHtml(punch.photo)}" alt="Attendance selfie" data-review-index="${index}">`
-    : '<div class="review-selfie-thumbnail">Selfie unavailable</div>';
+    ? `<img class="review-selfie-thumbnail" src="${escapeHtml(punch.photo)}" alt="Attendance photo" data-review-index="${index}">`
+    : '<div class="review-selfie-thumbnail">Photo unavailable</div>';
   return `<article class="review-card">
     <div class="review-card-heading"><div><strong>${escapeHtml(item.employeeName)}</strong><small>${escapeHtml(item.employeeId)} · ${escapeHtml(displayDate(item.date))} · ${escapeHtml(punch.time || 'Time unavailable')}</small></div><span class="review-punch-kind">${item.punch === 'check-in' ? 'Check-in' : 'Check-out'}</span></div>
     <div class="review-card-content">
-      <div class="review-selfie">${photo}<small>${statusChipHtml('pending', 'Field / Pending')}</small></div>
+      <div class="review-selfie">${photo}<small>${statusChipHtml('pending', 'Field attendance · Pending')}</small></div>
       <div class="review-details">
-        <div><strong>Reason</strong><br>${escapeHtml(punch.fieldReason || 'No reason provided')}</div>
+        <div><strong>Reason</strong><br>${escapeHtml(punch.fieldReason || 'No reason was provided')}</div>
         <div><strong>Nearest office</strong><br>${escapeHtml(nearest)}</div>
         <div><strong>GPS accuracy</strong><br>${escapeHtml(accuracy)}${punch.lowAccuracy ? ' <span class="low-accuracy-chip">Low GPS accuracy</span>' : ''}</div>
       </div>
@@ -1071,7 +1068,7 @@ async function submitReviewDecision(event) {
     showToast(decision === 'approve' ? 'Field attendance approved.' : 'Field attendance rejected.');
   } catch (error) {
     if (error.payload?.code === 'NOT_PENDING') {
-      $('#reviewDialogError').textContent = 'Someone already reviewed this entry.';
+      $('#reviewDialogError').textContent = 'This attendance entry has already been reviewed.';
       await Promise.all([refreshFieldReview(), refreshPendingCount()]);
     } else if (error.payload?.code === 'COMMENT_REQUIRED') {
       $('#reviewDialogError').textContent = 'Add a comment before rejecting this entry.';
@@ -1139,12 +1136,12 @@ async function beginCameraAction(action) {
   pendingPhoto = '';
   resetCameraDialog();
   const isCheckIn = action === 'check-in';
-  $('#cameraEyebrow').textContent = isCheckIn ? 'CHECK-IN SELFIE' : 'CHECK-OUT SELFIE';
-  $('#cameraTitle').textContent = isCheckIn ? 'Check in to work' : 'Check out from work';
-  $('#cameraDescription').textContent = 'Take a live camera selfie from either approved location.';
+  $('#cameraEyebrow').textContent = isCheckIn ? 'CHECK-IN PHOTO' : 'CHECK-OUT PHOTO';
+  $('#cameraTitle').textContent = isCheckIn ? 'Record your check-in' : 'Record your check-out';
+  $('#cameraDescription').textContent = 'Take a live photo at your current work location.';
   cameraDialog.showModal();
   cameraLocationReady = false;
-  $('#cameraStatus').textContent = 'Waiting for camera and location permissions…';
+  $('#cameraStatus').textContent = 'Waiting for camera and location access…';
   $('#cameraError').textContent = '';
   const locationPromise = currentLocation();
   cameraLocationPromise = locationPromise;
@@ -1159,8 +1156,8 @@ async function beginCameraAction(action) {
     updateTakePhotoAvailability();
   });
   if (!navigator.mediaDevices?.getUserMedia) {
-    $('#cameraError').textContent = 'Camera access needs HTTPS, or localhost during development.';
-    $('#cameraStatus').textContent = 'Camera is unavailable in this browser context.';
+    $('#cameraError').textContent = 'Camera access requires HTTPS or localhost.';
+    $('#cameraStatus').textContent = 'Camera access is unavailable in this browser.';
     return;
   }
   try {
@@ -1176,8 +1173,8 @@ async function beginCameraAction(action) {
   } catch (error) {
     console.error('Camera access failed.', error);
     $('#cameraError').textContent = error.name === 'NotAllowedError'
-      ? 'Camera permission was denied. Allow camera access in browser settings and try again.'
-      : 'Could not open the camera. Check that it is available and not in use by another app.';
+      ? 'Camera access was denied. Update your browser permissions and try again.'
+      : 'The camera could not be opened. Check that it is available and not in use by another app.';
     updateTakePhotoAvailability();
   }
 }
@@ -1186,12 +1183,12 @@ function updateTakePhotoAvailability() {
   const cameraReady = Boolean(cameraStream && cameraVideo.videoWidth);
   $('#takePhotoButton').disabled = !cameraReady || !cameraLocationReady;
   $('#cameraStatus').textContent = cameraReady && cameraLocationReady
-    ? 'Camera and location are ready. Take your selfie while you are at the work site.'
+    ? 'Camera and location are ready. Take your photo at the work site.'
     : cameraReady
-      ? 'Camera ready. Waiting for location permission…'
+      ? 'Camera ready. Waiting for location access…'
       : cameraLocationReady
-        ? 'Location ready. Starting camera preview…'
-        : 'Waiting for camera and location permissions…';
+        ? 'Location ready. Starting the camera preview…'
+        : 'Waiting for camera and location access…';
 }
 
 function resetCameraDialog() {
@@ -1203,7 +1200,7 @@ function resetCameraDialog() {
   $('#cameraError').textContent = '';
   $('#takePhotoButton').hidden = false;
   $('#takePhotoButton').disabled = true;
-  $('#takePhotoButton').textContent = 'Take live selfie';
+  $('#takePhotoButton').textContent = 'Take photo';
   $('#retakeButton').hidden = true;
   cameraLocationPromise = null;
   cameraLocationReady = false;
@@ -1211,7 +1208,7 @@ function resetCameraDialog() {
 
 async function takeLivePhoto() {
   if (!cameraStream || !cameraVideo.videoWidth) {
-    $('#cameraError').textContent = 'Wait for the live camera preview, then try again.';
+    $('#cameraError').textContent = 'Wait for the camera preview, then try again.';
     return;
   }
   const canvas = $('#captureCanvas');
@@ -1228,9 +1225,9 @@ async function takeLivePhoto() {
   cameraVideo.hidden = true;
   cameraPlaceholder.hidden = true;
   $('#takePhotoButton').disabled = true;
-  $('#takePhotoButton').textContent = 'Saving attendance…';
-  $('#cameraDescription').textContent = 'Checking location and saving your selfie…';
-  $('#cameraStatus').textContent = 'Saving attendance…';
+  $('#takePhotoButton').textContent = 'Saving…';
+  $('#cameraDescription').textContent = 'Verifying your location and saving the photo…';
+  $('#cameraStatus').textContent = 'Saving your attendance…';
   stopCamera();
 
   let capturedLocation;
@@ -1245,7 +1242,7 @@ async function takeLivePhoto() {
     records.push(result.record);
     cameraDialog.close();
     render();
-    showToast(`${cameraAction === 'check-in' ? 'Check-in' : 'Check-out'} saved at ${result.record[cameraAction === 'check-in' ? 'checkIn' : 'checkOut'].time}.`);
+    showToast(`${cameraAction === 'check-in' ? 'Check-in' : 'Check-out'} recorded at ${result.record[cameraAction === 'check-in' ? 'checkIn' : 'checkOut'].time}.`);
   } catch (error) {
     if (error.payload?.code === 'OUTSIDE_BOUNDARY' && capturedLocation) {
       pendingFieldSubmission = {
@@ -1258,9 +1255,9 @@ async function takeLivePhoto() {
       return;
     }
     $('#cameraError').textContent = error.message;
-    $('#cameraDescription').textContent = 'Your photo was not recorded. Retake it after checking your location and permissions.';
-    $('#cameraStatus').textContent = 'Attendance was not saved. Retake your selfie to try again.';
-    $('#takePhotoButton').textContent = 'Retake live selfie';
+    $('#cameraDescription').textContent = 'Your attendance was not recorded. Check your location and permissions, then try again.';
+    $('#cameraStatus').textContent = 'Attendance was not saved. Retake your photo to try again.';
+    $('#takePhotoButton').textContent = 'Retake photo';
     $('#takePhotoButton').disabled = true;
     $('#retakeButton').hidden = false;
   }
@@ -1274,8 +1271,8 @@ function openFieldAttendanceDialog(nearestLocation) {
   $('#fieldAttendanceForm').reset();
   $('#fieldAttendanceError').textContent = '';
   $('#fieldNearestOffice').textContent = nearestLocation
-    ? `Nearest office: ${nearestLocation.name}, ${nearestLocation.distanceMeters} m away.`
-    : 'No active office areas are available.';
+    ? `Nearest office: ${nearestLocation.name} (${nearestLocation.distanceMeters} m away).`
+    : 'No active office locations are configured.';
   updateReasonCounter($('#fieldReason'), $('#fieldReasonCounter'));
   $('#fieldAttendanceDialog').showModal();
 }
@@ -1308,7 +1305,7 @@ async function submitFieldAttendance(event) {
     records.push(result.record);
     $('#fieldAttendanceDialog').close();
     render();
-    showToast('Submitted for admin review.');
+    showToast('Field attendance submitted for review.');
   } catch (error) {
     $('#fieldAttendanceError').textContent = error.message;
   } finally {
