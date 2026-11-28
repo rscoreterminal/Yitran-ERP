@@ -749,10 +749,10 @@ async function encodeRosterFile(file) {
 
 async function previewEmployeeImport() {
   if (!selectedRosterFile) return;
-  const button = $('#previewEmployeeImportButton');
+  const button = $('#importEmployeeRegisterButton');
   button.disabled = true;
-  button.textContent = 'Validating…';
-  $('#employeeImportStatus').textContent = '';
+  $('#employeeImportStatus').hidden = false;
+  $('#employeeImportStatus').textContent = 'Validating roster…';
   $('#employeeImportCredentials').textContent = '';
   try {
     const file = await encodeRosterFile(selectedRosterFile);
@@ -765,8 +765,7 @@ async function previewEmployeeImport() {
     $('#employeeImportStatus').textContent = error.message;
     $('#employeeImportPreview').hidden = true;
   } finally {
-    button.disabled = !selectedRosterFile;
-    button.textContent = 'Preview roster';
+    button.disabled = false;
   }
 }
 
@@ -795,7 +794,7 @@ async function confirmEmployeeImport() {
     $('#employeeImportFile').value = '';
     selectedRosterFile = null;
     employeeImportPreviewValid = false;
-    $('#previewEmployeeImportButton').disabled = true;
+    $('#employeeImportStatus').hidden = false;
     showToast('Employee roster imported successfully.');
   } catch (error) {
     if (error.payload?.preview) showEmployeeImportPreview(error.payload.preview);
@@ -810,12 +809,12 @@ function clearEmployeeImport() {
   selectedRosterFile = null;
   employeeImportPreviewValid = false;
   $('#employeeImportFile').value = '';
-  $('#previewEmployeeImportButton').disabled = true;
   $('#confirmEmployeeImportButton').disabled = true;
   $('#employeeImportPreview').hidden = true;
   $('#employeeImportSummary').textContent = '';
   $('#employeeImportRows').textContent = '';
   $('#employeeImportStatus').textContent = '';
+  $('#employeeImportStatus').hidden = true;
   $('#employeeImportCredentials').textContent = '';
 }
 
@@ -1914,14 +1913,20 @@ async function addEmployee() {
   } finally {
     addButton.disabled = false;
   }
+  const statusOptions = ['Active', 'Probation', 'On leave', 'Resigned', 'Terminated', 'Inactive', 'Retired']
+    .map((value) => ({ value, label: value }));
   openFormDialog({
     title: 'Add employee account',
-    description: 'The employee ID is assigned automatically. The initial password uses the employee’s first name and must be changed at first sign-in.',
+    description: 'Enter the employee register details. The employee ID is assigned automatically; the initial password must be changed at first sign-in.',
     fields: [
+      { id: 'employmentStatus', label: 'Employment status', value: 'Active', options: statusOptions },
       { id: 'name', label: 'Employee name', placeholder: 'e.g. Samira Khan', maxlength: 80 },
       { id: 'employeeId', label: 'Employee ID', value: employeeId, readOnly: true },
+      { id: 'designation', label: 'Designation', maxlength: 100, required: false },
       { id: 'phone', label: 'Phone number', type: 'tel', placeholder: 'e.g. +91 98765 43210', maxlength: 25 },
       { id: 'email', label: 'Email address', type: 'email', placeholder: 'name@example.com', maxlength: 254, autocomplete: 'email' },
+      { id: 'emergencyContactRelation', label: 'Emergency contact relation', maxlength: 80, required: false },
+      { id: 'emergencyContactPhone', label: 'Emergency contact phone', type: 'tel', maxlength: 25, required: false },
       { id: 'address', label: 'Address', multiline: true, maxlength: 250 },
       { id: 'initialPassword', label: 'Initial password · share privately', value: 'FirstName@123', readOnly: true, required: false },
     ],
@@ -1935,6 +1940,10 @@ async function addEmployee() {
           phone: values.phone,
           email: values.email,
           address: values.address,
+          designation: values.designation,
+          emergencyContactRelation: values.emergencyContactRelation,
+          emergencyContactPhone: values.emergencyContactPhone,
+          employmentStatus: values.employmentStatus,
         }));
       } catch (error) {
         if (error.payload?.code !== 'EMPLOYEE_ID_CHANGED') throw error;
@@ -1957,8 +1966,11 @@ async function addEmployee() {
 
 function showEmployeeCreated(result) {
   const form = $('#formDialogContent');
+  const signInMessage = result.employee.active
+    ? `${escapeHtml(result.employee.name)} can sign in with employee ID`
+    : `${escapeHtml(result.employee.name)} has an inactive account and cannot sign in until it is activated. Employee ID:`;
   form.innerHTML = `<div class="dialog-title-row"><h2>Employee created</h2><button class="icon-button dialog-close" type="submit" value="cancel" formnovalidate aria-label="Close dialog"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button></div>
-    <p class="dialog-description">${escapeHtml(result.employee.name)} can sign in with employee ID <strong>${escapeHtml(result.employee.id)}</strong>. Share this initial password privately; they will be required to change it at first sign-in.</p>
+    <p class="dialog-description">${signInMessage} <strong>${escapeHtml(result.employee.id)}</strong>. Share this initial password privately; they will be required to change it at first sign-in.</p>
     <label class="field-label" for="createdEmployeePassword">Initial password</label>
     <input class="input" id="createdEmployeePassword" value="${escapeHtml(result.initialPassword)}" readonly>
     <button class="text-button" id="copyEmployeePassword" type="button">Copy initial password</button>
@@ -2339,16 +2351,18 @@ function attachEvents() {
   $('#changePasswordButton').addEventListener('click', openPasswordChangeDialog);
   $('#themeToggleButton').addEventListener('click', toggleTheme);
   $('#addEmployeeButton').addEventListener('click', addEmployee);
+  $('#importEmployeeRegisterButton').addEventListener('click', () => $('#employeeImportFile').click());
   $('#exportEmployeeRegisterButton').addEventListener('click', exportEmployeeRegister);
   $('#employeeImportFile').addEventListener('change', (event) => {
     selectedRosterFile = event.currentTarget.files[0] || null;
+    event.currentTarget.value = '';
     employeeImportPreviewValid = false;
-    $('#previewEmployeeImportButton').disabled = !selectedRosterFile;
     $('#employeeImportPreview').hidden = true;
-    $('#employeeImportStatus').textContent = '';
+    $('#employeeImportStatus').textContent = selectedRosterFile ? 'Validating roster…' : '';
+    $('#employeeImportStatus').hidden = !selectedRosterFile;
     $('#employeeImportCredentials').textContent = '';
+    if (selectedRosterFile) previewEmployeeImport();
   });
-  $('#previewEmployeeImportButton').addEventListener('click', previewEmployeeImport);
   $('#confirmEmployeeImportButton').addEventListener('click', confirmEmployeeImport);
   $('#selectAllEmployees').addEventListener('click', selectAllEmployeeRows);
   $('#selectAllEmployeesCheckbox').addEventListener('change', () => {

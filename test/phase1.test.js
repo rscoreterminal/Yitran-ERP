@@ -255,6 +255,10 @@ test('employee creation assigns sequential IDs and forces a current-password cha
         phone: '+91 98765 43210',
         email: 'subradeep@example.test',
         address: 'Agartala, Tripura',
+        designation: 'Operations Engineer',
+        emergencyContactRelation: 'Parent',
+        emergencyContactPhone: '+91 98765 43211',
+        employmentStatus: 'Probation',
       },
     });
     assert.equal(created.status, 201);
@@ -263,6 +267,10 @@ test('employee creation assigns sequential IDs and forces a current-password cha
     assert.equal(created.payload.employee.phone, '+91 98765 43210');
     assert.equal(created.payload.employee.email, 'subradeep@example.test');
     assert.equal(created.payload.employee.address, 'Agartala, Tripura');
+    assert.equal(created.payload.employee.designation, 'Operations Engineer');
+    assert.equal(created.payload.employee.emergencyContactRelation, 'Parent');
+    assert.equal(created.payload.employee.emergencyContactPhone, '+91 98765 43211');
+    assert.equal(created.payload.employee.employmentStatus, 'Probation');
     assert.equal(created.payload.initialPassword, 'Subradeep@123');
 
     const staleId = await app.request('/api/employees', {

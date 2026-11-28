@@ -1423,20 +1423,33 @@ async function handleApiInternal(request, response, url) {
     const auth = requireRole(request, response, 'admin');
     if (!auth) return;
     const body = await readRequestBody(request);
-    if (!isObject(body) || Object.keys(body).some((key) => !['employeeId', 'name', 'phone', 'email', 'address'].includes(key))
-      || ['employeeId', 'name', 'phone', 'email', 'address'].some((key) => typeof body[key] !== 'string')) {
+    const requiredFields = ['employeeId', 'name', 'phone', 'email', 'address'];
+    const optionalFields = ['designation', 'emergencyContactRelation', 'emergencyContactPhone', 'employmentStatus'];
+    if (!isObject(body) || Object.keys(body).some((key) => ![...requiredFields, ...optionalFields].includes(key))
+      || requiredFields.some((key) => typeof body[key] !== 'string')
+      || optionalFields.some((key) => body[key] !== undefined && typeof body[key] !== 'string')) {
       return sendCodedError(response, 400, 'Enter an employee name, phone, email, and address.', 'INVALID_EMPLOYEE');
     }
     const name = normalizedEmployeeName(body.name);
     const phone = cleanText(body.phone);
     const email = cleanText(body.email).toLowerCase();
     const address = cleanText(body.address);
+    const designation = cleanText(body.designation || '');
+    const emergencyContactRelation = cleanText(body.emergencyContactRelation || '');
+    const emergencyContactPhone = cleanText(body.emergencyContactPhone || '');
+    const status = normalizeEmploymentStatus(body.employmentStatus || 'Active');
     const phoneDigits = phone.replace(/\D/g, '');
+    const emergencyDigits = emergencyContactPhone.replace(/\D/g, '');
     if (name.length < 2 || name.length > 80
       || phone.length > 25 || !/^[+0-9\s().-]+$/.test(phone) || phoneDigits.length < 7 || phoneDigits.length > 15
       || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
-      || address.length < 3 || address.length > 250) {
-      return sendCodedError(response, 400, 'Enter a valid name, phone number, email address, and address.', 'INVALID_EMPLOYEE');
+      || address.length < 3 || address.length > 250 || designation.length > 100
+      || emergencyContactRelation.length > 80
+      || (emergencyContactPhone && (emergencyContactPhone.length > 25
+        || !/^[+0-9\s().-]+$/.test(emergencyContactPhone)
+        || emergencyDigits.length < 7 || emergencyDigits.length > 15))
+      || !status) {
+      return sendCodedError(response, 400, 'Check the name, contact details, address, designation, and employment status.', 'INVALID_EMPLOYEE');
     }
     if (database.users.some((user) => user.role === 'employee' && user.email?.toLowerCase() === email)) {
       return sendCodedError(response, 409, 'An employee already uses that email address.', 'DUPLICATE_EMAIL');
@@ -1453,8 +1466,12 @@ async function handleApiInternal(request, response, url) {
       phone,
       email,
       address,
+      designation,
+      emergencyContactRelation,
+      emergencyContactPhone,
+      employmentStatus: status.label,
       role: 'employee',
-      active: true,
+      active: status.active,
       mustChangePassword: true,
       ...passwordRecord,
       createdAt: new Date().toISOString(),
