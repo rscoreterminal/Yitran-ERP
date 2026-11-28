@@ -102,6 +102,26 @@ function requestOptions(method, body) {
   return { method, body: body === undefined ? undefined : JSON.stringify(body) };
 }
 
+function submitFormWithEnter(event) {
+  if (event.key !== 'Enter' || event.defaultPrevented || event.isComposing || event.altKey || event.metaKey) return;
+  const target = event.target;
+  const isMultiline = target instanceof HTMLTextAreaElement;
+  if (isMultiline) {
+    if (!event.ctrlKey) return;
+  } else if (!(target instanceof HTMLInputElement)
+    || ['button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'image', 'color', 'range'].includes(target.type)
+    || event.ctrlKey) {
+    return;
+  }
+  const form = target.form;
+  if (!form) return;
+  const submitter = [...form.querySelectorAll('button[type="submit"], input[type="submit"]')]
+    .find((button) => !button.disabled && !button.hidden && button.getClientRects().length > 0);
+  event.preventDefault();
+  if (submitter) form.requestSubmit(submitter);
+  else form.requestSubmit();
+}
+
 async function withFormBusy(form, button, busyText, action) {
   if (form.dataset.busy === 'true') return;
   const buttons = [...form.querySelectorAll('button')];
@@ -1975,7 +1995,7 @@ function showEmployeeCreated(result) {
     <input class="input" id="createdEmployeePassword" value="${escapeHtml(result.initialPassword)}" readonly>
     <button class="text-button" id="copyEmployeePassword" type="button">Copy initial password</button>
     <p class="form-success" id="copyEmployeePasswordStatus" role="status"></p>
-    <div class="dialog-actions"><button class="button primary" type="button" value="cancel">Done</button></div>`;
+    <div class="dialog-actions"><button class="button primary" type="submit" value="cancel" formnovalidate>Done</button></div>`;
   form.onsubmit = (event) => {
     if (event.submitter?.value === 'cancel') return;
     event.preventDefault();
@@ -2263,39 +2283,28 @@ function attachEvents() {
     $('#loginForm').hidden = false;
     setLoginRole('employee');
   });
-  $('#resetEmployeeId').addEventListener('keydown', (event) => {
-    if (event.key !== 'Enter') return;
-    event.preventDefault();
-    $('#sendResetCodeButton').click();
-  });
-  $('#sendResetCodeButton').addEventListener('click', async () => {
-    const employeeId = $('#resetEmployeeId').value.trim();
-    $('#resetError').textContent = '';
-    $('#resetRequestMessage').textContent = '';
-    if (!employeeId) {
-      $('#resetError').textContent = 'Enter your employee ID.';
-      return;
-    }
-    await withFormBusy($('#forgotPasswordForm'), $('#sendResetCodeButton'), 'Sending…', async () => {
-      try {
-        const result = await api('/api/password-reset/request', requestOptions('POST', { employeeId }));
-        $('#resetRequestMessage').textContent = result.message;
-        $('#resetCodeFields').hidden = false;
-        $('#resetCode').required = true;
-        $('#resetNewPassword').required = true;
-      } catch (error) {
-        $('#resetError').textContent = error.message;
-      }
-    });
-  });
   $('#forgotPasswordForm').addEventListener('submit', async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
-    const submitButton = event.submitter || form.querySelector('button[type="submit"]');
+    const requestCode = event.submitter?.id === 'sendResetCodeButton'
+      || (!event.submitter && $('#resetCodeFields').hidden);
+    const submitButton = event.submitter || (requestCode
+      ? $('#sendResetCodeButton')
+      : form.querySelector('#resetCodeFields button[type="submit"]'));
     $('#resetError').textContent = '';
     const employeeId = $('#resetEmployeeId').value.trim();
-    await withFormBusy(form, submitButton, 'Changing password…', async () => {
+    $('#resetRequestMessage').textContent = '';
+    await withFormBusy(form, submitButton, requestCode ? 'Sending…' : 'Changing password…', async () => {
       try {
+        if (requestCode) {
+          const result = await api('/api/password-reset/request', requestOptions('POST', { employeeId }));
+          $('#resetRequestMessage').textContent = result.message;
+          $('#resetCodeFields').hidden = false;
+          $('#resetCode').required = true;
+          $('#resetNewPassword').required = true;
+          $('#resetCode').focus();
+          return;
+        }
         const result = await api('/api/password-reset/complete', requestOptions('POST', {
           employeeId,
           code: $('#resetCode').value.trim(),
@@ -2461,6 +2470,7 @@ function attachEvents() {
     $('#menuButton').focus();
   });
   document.addEventListener('keydown', (event) => {
+    submitFormWithEnter(event);
     if (event.key !== 'Escape' || !$('#sidebar').classList.contains('open')) return;
     setSidebarOpen(false);
     $('#menuButton').focus();

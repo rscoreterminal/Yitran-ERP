@@ -98,7 +98,6 @@
           <form id="forgotPasswordForm" class="auth-form" hidden>
             <label class="field-label" for="resetEmployeeId">Employee ID</label>
             <input class="input" id="resetEmployeeId" autocomplete="username" required>
-            <button class="button primary auth-submit" id="sendResetCodeButton" type="button">Request reset code</button>
             <p class="form-success" id="resetRequestMessage" role="status"></p>
             <div id="resetCodeFields" hidden>
               <p class="setup-note">Request the reset code from your administrator. It expires after 15 minutes.</p>
@@ -108,6 +107,7 @@
               <input class="input" id="resetNewPassword" type="password" minlength="8" autocomplete="new-password">
               <button class="button primary auth-submit" type="submit">Change password</button>
             </div>
+            <button class="button primary auth-submit" id="sendResetCodeButton" type="submit">Request reset code</button>
             <p class="form-error" id="resetError" role="alert"></p>
             <button class="text-button auth-link" id="backToLoginButton" type="button">Back to sign in</button>
           </form>
