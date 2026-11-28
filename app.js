@@ -863,13 +863,68 @@ function showRecordSelfies(record) {
   $('#formDialog').showModal();
 }
 
+function historyPunchCard(label, punch) {
+  if (!punch) {
+    return `<article class="employee-history-punch employee-history-punch-empty"><strong>${escapeHtml(label)}</strong><span>Not recorded</span></article>`;
+  }
+  const state = punchState(punch);
+  const statusLabel = `${state.mode === 'field' ? 'Field' : 'Office'} / ${state.reviewStatus[0].toUpperCase()}${state.reviewStatus.slice(1)}`;
+  const hasCoordinates = Number.isFinite(punch.latitude) && Number.isFinite(punch.longitude);
+  const coordinateLink = hasCoordinates
+    ? `<a class="employee-history-map-link" href="https://www.google.com/maps?q=${encodeURIComponent(`${punch.latitude},${punch.longitude}`)}" target="_blank" rel="noopener noreferrer">${punch.latitude.toFixed(6)}, ${punch.longitude.toFixed(6)}</a>`
+    : '<span>Coordinates unavailable</span>';
+  const photo = punch.photo
+    ? `<img class="employee-history-photo" src="${escapeHtml(punch.photo)}" alt="${escapeHtml(label)} selfie">`
+    : '<div class="employee-history-photo employee-history-photo-empty">No selfie</div>';
+  const site = punch.locationName || punch.nearestLocationName || 'No office location saved';
+  const distance = Number.isFinite(punch.distanceMeters) ? `${punch.distanceMeters} m` : 'Unavailable';
+  const accuracy = Number.isFinite(punch.accuracy) ? `${punch.accuracy} m` : 'Unavailable';
+  const fieldReason = punch.fieldReason
+    ? `<div><span>Field reason</span><strong>${escapeHtml(punch.fieldReason)}</strong></div>`
+    : '';
+  const reviewComment = punch.review?.comment
+    ? `<div><span>Review comment</span><strong>${escapeHtml(punch.review.comment)}</strong></div>`
+    : '';
+  return `<article class="employee-history-punch">
+    <div class="employee-history-punch-heading"><div><span>${escapeHtml(label)}</span><strong>${escapeHtml(punch.time || 'Time unavailable')}</strong></div>${statusChipHtml(state.reviewStatus, statusLabel)}</div>
+    ${photo}
+    <div class="employee-history-details">
+      <div><span>Office or nearest location</span><strong>${escapeHtml(site)}</strong></div>
+      <div><span>Distance</span><strong>${escapeHtml(distance)}</strong></div>
+      <div><span>GPS accuracy</span><strong>${escapeHtml(accuracy)}</strong></div>
+      <div><span>Coordinates</span>${coordinateLink}</div>
+      ${fieldReason}${reviewComment}
+    </div>
+  </article>`;
+}
+
+function showEmployeeAttendanceHistory(employeeId) {
+  const employee = employees.find((item) => item.id === employeeId);
+  if (!employee) return;
+  const employeeRecords = records
+    .filter((record) => record.employeeId === employeeId)
+    .sort((left, right) => right.date.localeCompare(left.date));
+  const history = employeeRecords.length
+    ? employeeRecords.map((record) => `<section class="employee-history-day">
+        <div class="employee-history-day-heading"><div><span>ATTENDANCE DATE</span><strong>${escapeHtml(displayDate(record.date))}</strong></div>${dayStatusHtml(record)}</div>
+        <div class="employee-history-punches">${historyPunchCard('Check-in', record.checkIn)}${historyPunchCard('Check-out', record.checkOut)}</div>
+      </section>`).join('')
+    : '<p class="employee-history-empty">No attendance history is available for this employee.</p>';
+  $('#formDialog').classList.remove('employee-create-dialog');
+  $('#formDialog').classList.add('employee-history-dialog');
+  $('#formDialogContent').innerHTML = `<div class="employee-history-header"><div><p class="eyebrow">EMPLOYEE ATTENDANCE HISTORY</p><h2>${escapeHtml(employee.name)}</h2><p>${escapeHtml(employee.id)} · ${employeeRecords.length} attendance day${employeeRecords.length === 1 ? '' : 's'}</p></div><button class="icon-button dialog-close" type="button" value="cancel" aria-label="Close dialog"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button></div>
+    <div class="employee-history-body">${history}</div>
+    <div class="employee-history-footer"><button class="button" type="button" value="cancel">Close</button></div>`;
+  $('#formDialogContent').onsubmit = null;
+  $('#formDialog').showModal();
+}
+
 function renderEmployeeTable() {
   const activeEmployees = employees.filter((employee) => employee.active);
   const visibleEmployees = filteredEmployees();
   const query = $('#employeeDirectorySearch').value.trim();
   $('#employeeSummary').textContent = `${activeEmployees.length} active · ${employees.length} total${query ? ` · ${visibleEmployees.length} match${visibleEmployees.length === 1 ? '' : 'es'}` : ''}`;
   $('#employeeRows').innerHTML = visibleEmployees.map((employee) => {
-    const record = records.find((item) => item.employeeId === employee.id && item.date === dateKey());
     const statusLabel = employee.employmentStatus || (employee.active ? 'Active' : 'Inactive');
     const status = `<span class="account-status ${employee.active ? 'active-account' : 'inactive-account'}">${escapeHtml(statusLabel)}</span>`;
     const toggle = employee.active
@@ -877,9 +932,10 @@ function renderEmployeeTable() {
       : `<button class="event-action activate-employee" data-id="${escapeHtml(employee.id)}" data-active="true">Activate</button>`;
     const contact = [employee.phone, employee.email].filter(Boolean).join(' · ');
     const emergencyContact = [employee.emergencyContactRelation, employee.emergencyContactPhone].filter(Boolean).join(' · ');
-    return `<tr><td class="checkbox-cell"><input class="employee-select-checkbox" type="checkbox" data-id="${escapeHtml(employee.id)}" aria-label="Select employee ${escapeHtml(employee.id)}" ${selectedEmployees.has(employee.id) ? 'checked' : ''}></td><td class="name"><div class="employee-profile-details"><div class="employee-name-with-avatar">${avatarMarkup(employee)}<strong>${escapeHtml(employee.name)}</strong></div>${employee.designation ? `<small>${escapeHtml(employee.designation)}</small>` : ''}<small>${escapeHtml(contact || 'Contact details not provided')}</small>${employee.address ? `<small>${escapeHtml(employee.address)}</small>` : ''}${emergencyContact ? `<small>Emergency: ${escapeHtml(emergencyContact)}</small>` : ''}</div></td><td>${escapeHtml(employee.id)}</td><td>${escapeHtml(record?.checkIn?.time || '—')}</td><td>${escapeHtml(record?.checkOut?.time || '—')}</td><td>${status}</td><td class="employee-actions"><button class="event-action edit-employee" data-id="${escapeHtml(employee.id)}">Edit</button>${toggle}<button class="event-action delete-employee" data-id="${escapeHtml(employee.id)}">Delete</button></td></tr>`;
-  }).join('') || `<tr><td colspan="7" class="empty-state">${employees.length ? 'No employees match your search.' : 'No employee accounts yet. Add an employee to get started.'}</td></tr>`;
+    return `<tr><td class="checkbox-cell"><input class="employee-select-checkbox" type="checkbox" data-id="${escapeHtml(employee.id)}" aria-label="Select employee ${escapeHtml(employee.id)}" ${selectedEmployees.has(employee.id) ? 'checked' : ''}></td><td class="name"><div class="employee-profile-details"><div class="employee-name-with-avatar">${avatarMarkup(employee)}<strong>${escapeHtml(employee.name)}</strong></div>${employee.designation ? `<small>${escapeHtml(employee.designation)}</small>` : ''}<small>${escapeHtml(contact || 'Contact details not provided')}</small>${employee.address ? `<small>${escapeHtml(employee.address)}</small>` : ''}${emergencyContact ? `<small>Emergency: ${escapeHtml(emergencyContact)}</small>` : ''}</div></td><td>${escapeHtml(employee.id)}</td><td>${status}</td><td class="employee-actions"><button class="event-action employee-history-button" data-id="${escapeHtml(employee.id)}">History</button><button class="event-action edit-employee" data-id="${escapeHtml(employee.id)}">Edit</button>${toggle}<button class="event-action delete-employee" data-id="${escapeHtml(employee.id)}">Delete</button></td></tr>`;
+  }).join('') || `<tr><td colspan="5" class="empty-state">${employees.length ? 'No employees match your search.' : 'No employee accounts yet. Add an employee to get started.'}</td></tr>`;
   $$('.deactivate-employee, .activate-employee').forEach((button) => button.addEventListener('click', () => updateEmployeeStatus(button.dataset.id, button.dataset.active === 'true')));
+  $$('.employee-history-button').forEach((button) => button.addEventListener('click', () => showEmployeeAttendanceHistory(button.dataset.id)));
   $$('.edit-employee').forEach((button) => button.addEventListener('click', () => editEmployee(button.dataset.id)));
   $$('.delete-employee').forEach((button) => button.addEventListener('click', () => deleteEmployee(button.dataset.id)));
   $$('.employee-select-checkbox').forEach((checkbox) => checkbox.addEventListener('change', () => {
@@ -1065,6 +1121,8 @@ function updateEmployeeSelectionControls() {
   const selectedVisibleCount = visibleEmployees.filter((employee) => selectedEmployees.has(employee.id)).length;
   $('#employeeSelectionSummary').textContent = `${count} employee${count === 1 ? '' : 's'} selected`;
   $('#applyEmployeeBulkAction').disabled = count === 0;
+  $('#viewSelectedEmployeeHistory').disabled = count !== 1;
+  $('#viewSelectedEmployeeHistory').textContent = count === 1 ? 'View history' : 'Select one employee';
   $('#selectAllEmployees').disabled = visibleEmployees.length === 0;
   $('#selectAllEmployeesCheckbox').checked = visibleEmployees.length > 0 && selectedVisibleCount === visibleEmployees.length;
   $('#selectAllEmployeesCheckbox').indeterminate = selectedVisibleCount > 0 && selectedVisibleCount < visibleEmployees.length;
@@ -2640,6 +2698,7 @@ function attachEvents() {
   $('#formDialog').addEventListener('close', () => {
     $('#formDialogContent').onsubmit = null;
     $('#formDialog').classList.remove('employee-create-dialog');
+    $('#formDialog').classList.remove('employee-history-dialog');
   });
   $('#signOutButton').addEventListener('click', signOut);
   $('#changePasswordButton').addEventListener('click', openPasswordChangeDialog);
@@ -2668,6 +2727,10 @@ function attachEvents() {
     renderEmployeeTable();
   });
   $('#clearEmployeeSelection').addEventListener('click', clearEmployeeSelection);
+  $('#viewSelectedEmployeeHistory').addEventListener('click', () => {
+    if (selectedEmployees.size !== 1) return;
+    showEmployeeAttendanceHistory([...selectedEmployees][0]);
+  });
   $('#applyEmployeeBulkAction').addEventListener('click', applyBulkEmployeeAction);
   $('#addHolidayButton').addEventListener('click', addHoliday);
   $('#addLocationButton').addEventListener('click', () => openLocationEditor());
