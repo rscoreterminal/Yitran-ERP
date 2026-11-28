@@ -388,6 +388,70 @@ test('employee creation assigns sequential IDs and permits postponing the initia
   });
 });
 
+test('temporary-password employees receive no workspace data before password change', async (t) => {
+  await withServer(t, async (app) => {
+    const adminCookie = await createAdmin(app);
+    const created = await app.request('/api/employees', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: {
+        employeeId: 'YIT-ARA-001',
+        name: 'Temporary Employee',
+        phone: '9876543210',
+        email: 'temporary@example.test',
+        address: 'Agartala',
+        designation: 'Tester',
+        employmentStatus: 'Active',
+      },
+    });
+    assert.equal(created.status, 201);
+    const login = await app.request('/api/login', {
+      method: 'POST',
+      body: { username: 'YIT-ARA-001', password: created.payload.initialPassword, role: 'employee' },
+    });
+    assert.equal(login.status, 200);
+    assert.equal(login.payload.user.mustChangePassword, true);
+
+    const bootstrap = await app.request('/api/bootstrap', { cookie: login.cookie });
+    assert.equal(bootstrap.status, 200);
+    assert.equal(bootstrap.payload.user.mustChangePassword, true);
+    for (const key of ['records', 'employees', 'locations', 'passwordResetRequests']) {
+      assert.deepEqual(bootstrap.payload[key], key === 'records' || key === 'employees' || key === 'locations'
+        ? []
+        : []);
+    }
+
+    const attendance = await app.request('/api/attendance', {
+      method: 'POST',
+      cookie: login.cookie,
+      body: attendanceBody('check-in', SITE_ONE),
+    });
+    assert.equal(attendance.status, 403);
+    assert.equal(attendance.payload.code, 'TEMP_PASSWORD_CHANGE_REQUIRED');
+
+    for (const route of ['/api/admin/locations', '/api/admin/attendance/pending', '/api/admin/audit']) {
+      const result = await app.request(route, { cookie: login.cookie });
+      assert.equal(result.status, 403);
+      assert.equal(result.payload.code, 'TEMP_PASSWORD_CHANGE_REQUIRED');
+    }
+
+    const photo = await fetch(`${app.baseUrl}/api/attendance/photo?recordId=missing&punch=check-in`, {
+      headers: { Cookie: login.cookie },
+    });
+    assert.equal(photo.status, 403);
+    const photoPayload = await photo.json();
+    assert.equal(photoPayload.code, 'TEMP_PASSWORD_CHANGE_REQUIRED');
+
+    const change = await app.request('/api/password/change', {
+      method: 'POST',
+      cookie: login.cookie,
+      body: { currentPassword: created.payload.initialPassword, newPassword: 'changed-password-123' },
+    });
+    assert.equal(change.status, 200);
+    assert.equal(change.payload.user.mustChangePassword, false);
+  });
+});
+
 test('employees and administrators can set non-empty profile pictures with role-scoped access', async (t) => {
   await withServer(t, async (app) => {
     const adminCookie = await createAdmin(app);
@@ -1353,6 +1417,7 @@ test('local UI and Leaflet assets are served with the required CSP', async (t) =
     assert.match(markup, /id="appRoot" hidden/);
     assert.doesNotMatch(markup, /fonts\.googleapis\.com|fonts\.gstatic\.com/);
     assert.match(markup, /assets\/fonts\/dm-sans-400\.woff2/);
+    assert.doesNotMatch(markup, /\{\{/);
     assert.match(markup, /id="toggleLoginPassword"/);
     assert.doesNotMatch(markup, /id="passwordChangeForm"/);
     assert.match(markup, /id="attendanceActionButton"/);
@@ -1383,6 +1448,24 @@ test('local UI and Leaflet assets are served with the required CSP', async (t) =
 
     const externalAsset = await fetch(`${app.baseUrl}/assets/leaflet/unknown.js`);
     assert.equal(externalAsset.status, 404);
+    assert.equal(externalAsset.headers.get('x-content-type-options'), 'nosniff');
+    assert.match(externalAsset.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+    assert.equal(externalAsset.headers.get('referrer-policy'), 'same-origin');
+
+    const cssResponse = await fetch(`${app.baseUrl}/styles.css?v=identity`, {
+      headers: { 'Accept-Encoding': 'identity' },
+    });
+    assert.equal(cssResponse.status, 200);
+    const css = await cssResponse.text();
+    assert.doesNotMatch(css, /\{\{/);
+    assert.doesNotMatch(css, /\}\}/);
+    const fontPaths = [...css.matchAll(/url\(['"]([^'"]+woff2[^'"]*)['"]\)/g)]
+      .map((match) => match[1].replace(/\?.*$/, ''));
+    for (const fontPath of new Set(fontPaths)) {
+      const font = await fetch(`${app.baseUrl}/${fontPath}`);
+      assert.equal(font.status, 200, fontPath);
+      assert.match(font.headers.get('content-type'), /font\/woff2|application\/octet-stream/);
+    }
 
     const indexResponse = await fetch(`${app.baseUrl}/`);
     assert.match(indexResponse.headers.get('cache-control'), /no-cache/);
@@ -1398,12 +1481,36 @@ test('local UI and Leaflet assets are served with the required CSP', async (t) =
 
     const brApp = await fetch(`${app.baseUrl}/app.js`, { headers: { 'Accept-Encoding': 'br' } });
     assert.equal(brApp.headers.get('content-encoding'), 'br');
-    assert.ok((await brApp.arrayBuffer()).byteLength > 0);
+    const brBytes = Buffer.from(await brApp.arrayBuffer());
+    const identityApp = await fetch(`${app.baseUrl}/app.js`, { headers: { 'Accept-Encoding': 'identity' } });
+    const identityBytes = Buffer.from(await identityApp.arrayBuffer());
+    assert.deepEqual(brBytes, identityBytes);
 
     const gzipApp = await fetch(`${app.baseUrl}/app.js`, { headers: { 'Accept-Encoding': 'gzip' } });
     assert.equal(gzipApp.headers.get('content-encoding'), 'gzip');
-    assert.ok((await gzipApp.arrayBuffer()).byteLength > 0);
+    assert.deepEqual(
+      Buffer.from(await gzipApp.arrayBuffer()),
+      identityBytes,
+    );
+
+    for (const assetPath of ['/boot.js', '/app.js', '/styles.css']) {
+      const asset = await fetch(`${app.baseUrl}${assetPath}`, { headers: { 'Accept-Encoding': 'identity' } });
+      const source = await asset.text();
+      assert.doesNotMatch(source, /\{\{[^}]*\}\}/);
+    }
   });
+});
+
+test('temporary-password refresh and remember-login code retain first-login and storage safety', async (t) => {
+  const appSource = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
+  const bootSource = fs.readFileSync(path.join(ROOT, 'boot.js'), 'utf8');
+  assert.match(appSource, /data\.user\?\.mustChangePassword/);
+  assert.match(appSource, /await showPasswordReminderIfDue\(true\)/);
+  assert.doesNotMatch(appSource, /window\.localStorage\.setItem\([^\\n]*password/i);
+  assert.doesNotMatch(appSource, /localStorage[^\\n]*(setItem|JSON\.stringify)[^\\n]*password/i);
+  assert.match(bootSource, /yitran-session-hint/);
+  assert.match(bootSource, /Object\.hasOwn\(parsed,\s*['"]password['"]\)/);
+  assert.doesNotMatch(bootSource, /window\.localStorage\.setItem\([^\\n]*password/i);
 });
 
 test('performance delivery exposes no selfie bytes and serves private photo endpoint', async (t) => {
@@ -1448,13 +1555,29 @@ test('performance delivery exposes no selfie bytes and serves private photo endp
 
     const other = await fetch(photoUrl, { headers: { Cookie: employeeTwo } });
     assert.equal(other.status, 404);
-    assert.equal(other.json().catch ? other.headers.get('content-type')?.includes('json') : false, true);
+    const otherPayload = await other.json();
+    const missing = await fetch(`${app.baseUrl}/api/attendance/photo?recordId=missing&punch=check-in`, {
+      headers: { Cookie: employeeTwo },
+    });
+    assert.equal(missing.status, 404);
+    assert.deepEqual(await missing.json(), otherPayload);
+
+    const badPunch = await fetch(`${app.baseUrl}/api/attendance/photo?recordId=${punch.payload.record.id}&punch=gallery`, {
+      headers: { Cookie: employeeCookie },
+    });
+    assert.equal(badPunch.status, 400);
+    const badId = await fetch(`${app.baseUrl}/api/attendance/photo?recordId=missing&punch=check-in`, {
+      headers: { Cookie: employeeCookie },
+    });
+    assert.equal(badId.status, 404);
+
+    const other304 = await fetch(photoUrl, {
+      headers: { Cookie: employeeTwo, 'If-None-Match': own.headers.get('etag') },
+    });
+    assert.equal(other304.status, 404);
 
     const admin = await fetch(photoUrl, { headers: { Cookie: adminCookie } });
     assert.equal(admin.status, 200);
-
-    const badPunch = await fetch(`${app.baseUrl}/api/attendance/photo?recordId=missing&punch=gallery`);
-    assert.equal(badPunch.status, 401);
 
     const health = await fetch(`${app.baseUrl}/healthz`);
     assert.equal(health.status, 200);

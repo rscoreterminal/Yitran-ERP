@@ -939,6 +939,24 @@ async function handleApi(request, response, url) {
 
 async function handleApiInternal(request, response, url) {
   const { pathname } = url;
+  const requestAuth = requestSession(request);
+  if (requestAuth?.user?.role === 'employee' && requestAuth.user.mustChangePassword === true) {
+    const allowed = pathname === '/api/bootstrap'
+      || pathname === '/api/updates'
+      || pathname === '/api/me'
+      || pathname === '/api/config'
+      || pathname === '/api/logout'
+      || pathname === '/api/password/change'
+      || pathname === '/api/password/reminder-seen';
+    if (!allowed) {
+      return sendCodedError(
+        response,
+        403,
+        'Update your temporary password before accessing workspace data.',
+        'TEMP_PASSWORD_CHANGE_REQUIRED',
+      );
+    }
+  }
   if (request.method === 'GET' && pathname === '/api/config') {
     return sendJson(response, 200, {
       setupRequired: !database.users.some((user) => user.role === 'admin'),
@@ -1270,6 +1288,18 @@ async function handleApiInternal(request, response, url) {
     const auth = requireRole(request, response);
     if (!auth) return;
     const isAdmin = auth.user.role === 'admin';
+    if (auth.user.role === 'employee' && auth.user.mustChangePassword === true) {
+      return sendJson(response, 200, {
+        user: publicUser(auth.user),
+        employees: [],
+        passwordResetRequests: [],
+        records: [],
+        holidays: [],
+        locations: [],
+        revision: databaseRevision,
+        pendingCount: 0,
+      });
+    }
     const ownRecords = database.records.filter((record) => isAdmin || record.employeeId === auth.user.id);
     const data = {
       user: publicUser(auth.user),
@@ -2039,16 +2069,26 @@ for (const relativePath of STATIC_ALLOWED) {
   const bytes = fs.readFileSync(filePath);
   const hash = crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 12);
   const textAsset = /\.(?:html|css|js|json|txt|svg)$/.test(relativePath);
-  const compressed = textAsset ? {
-    br: zlib.brotliCompressSync(bytes, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 } }),
-    gzip: zlib.gzipSync(bytes, { level: 9 }),
-  } : null;
-  STATIC_ASSETS.set(relativePath, { bytes, hash, compressed });
+  STATIC_ASSETS.set(relativePath, { bytes, hash, compressed: null });
 }
 
 function fingerprintAssetUrl(relativePath) {
   const asset = STATIC_ASSETS.get(relativePath);
   return asset ? `${relativePath}?v=${asset.hash}` : relativePath;
+}
+
+for (const [relativePath, asset] of STATIC_ASSETS) {
+  const textAsset = /\.(?:html|css|js|json|txt|svg)$/.test(relativePath);
+  if (!textAsset) continue;
+  const replaced = Buffer.from(asset.bytes.toString('utf8').replace(/\{\{([^\}]+)\}\}/g,
+    (_match, placeholderPath) => fingerprintAssetUrl(placeholderPath)));
+  const hash = crypto.createHash('sha256').update(replaced).digest('hex').slice(0, 12);
+  asset.bytes = replaced;
+  asset.hash = hash;
+  asset.compressed = {
+    br: zlib.brotliCompressSync(replaced, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 } }),
+    gzip: zlib.gzipSync(replaced, { level: 9 }),
+  };
 }
 
 const indexTemplate = fs.existsSync(path.join(ROOT, 'index.html'))
@@ -2059,7 +2099,13 @@ const fingerprintedIndex = indexTemplate.replace(/\{\{([^\}]+)\}\}/g, (_match, r
 function serveStatic(request, response, pathname) {
   const requested = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
   if (!STATIC_ALLOWED.has(requested)) {
-    response.writeHead(404).end('File not found');
+    response.writeHead(404, {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+      'Referrer-Policy': 'same-origin',
+    }).end('File not found');
     return;
   }
   let contents;

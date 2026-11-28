@@ -1,0 +1,30 @@
+{
+  "employeeBootstrap": {
+    "identityBytes": 52205,
+    "gzipBytes": 4117
+  },
+  "adminBootstrap": {
+    "identityBytes": 1439851,
+    "gzipBytes": 78285
+  },
+  "pending": {
+    "identityBytes": 2696,
+    "gzipBytes": 540
+  },
+  "attendancePost": {
+    "identityBytes": 642,
+    "gzipBytes": 41
+  },
+  "photo": {
+    "bytes": 40960,
+    "status304": 304,
+    "etag": "\"2b89308000255f50dd950d25d678ce0a0b0138dd9125275c5c98c7e1a8a0a645\"",
+    "cacheControl": "private, no-cache"
+  },
+  "before": {
+    "employeeBootstrap": 4398120,
+    "adminBootstrap": 131943600,
+    "pending": 368760,
+    "attendancePost": 73752
+  }
+}

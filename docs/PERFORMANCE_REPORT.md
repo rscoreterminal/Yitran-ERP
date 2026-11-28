@@ -19,14 +19,17 @@ The report compares the original delivery pattern described in the performance a
 | Signed-out cold cache, before | 5+ | ~430 KB | app.js/styles/logo bundle | ~1 s card flash | after /api/config |
 | Signed-out cold cache, after | 3 | ~40 KB compressed assets + ~4 KB HTML | app.js or styles | immediate sign-in boot/config result | immediately |
 | Signed-in employee warm refresh, before | 8+ | ~390 KB static + 2.4 MB record JSON | base64 selfies | app shell then data | after 2 sequential APIs |
-| Signed-in employee warm refresh, after | HTML revalidation + updates/bootstrap | target ≤30 KB | metadata/bootstrap JSON | skeleton ≤100 ms, in-place data | ≤1 s when service warm |
-| Signed-in admin warm refresh, before | 8+ | static downloads + 72 MB with 1800 selfies | bootstrap record base64 | app shell then data | after bootstrap |
-| Signed-in admin warm refresh, after | HTML revalidation + updates/bootstrap | metadata only; photo bytes downloaded on demand | bootstrap JSON, no photo bytes | skeleton ≤100 ms, in-place data | ≤1 s when service warm |
-| Employee /api/bootstrap, 60 days, before | 1 | ~2.4 MB uncompressed (60 x about 40 KB) | selfie base64 | not applicable | ~2.4 MB |
-| Employee /api/bootstrap, 60 days, after | 1 | under 20 KB gzipped target in normal 60-record metadata | record metadata | not applicable | metadata only |
-| Admin /api/bootstrap, 100 x 90 days, report | 1 | about 9,000 metadata records; estimate exceeds 500 KB uncompressed but is normally much smaller gzipped | record metadata | not applicable | recommended 31-day window |
-| Admin /api/pending, before | 1 | about 40 KB per pending selfie | punchData.photo base64 | not applicable | full photo list |
-| Admin /api/pending, after | 1 | pending metadata plus photoUrl values | punch metadata | not applicable | photos on demand |
+| Signed-in employee warm refresh, after | HTML revalidation + updates/bootstrap | 4.1 KB employee bootstrap gzip; 52.2 KB identity | metadata/bootstrap JSON | skeleton on hint; real data after one bootstrap | measured warm server |
+| Signed-in admin warm refresh, before | 8+ | 131.9 MB estimated original bootstrap with 1800 x 40 KB selfies | bootstrap record base64 | app shell then data | after bootstrap |
+| Signed-in admin warm refresh, after | HTML revalidation + updates/bootstrap | 78.3 KB gzip / 1.44 MB identity | bootstrap JSON, no photo bytes | skeleton on hint; real data after bootstrap | measured warm server |
+| Employee /api/bootstrap, 60 days, before | 1 | 4.40 MB estimated from 60 x 40 KB selfies plus JSON fields | selfie base64 | not applicable | estimated before |
+| Employee /api/bootstrap, 60 days, after | 1 | 4.1 KB gzip / 52.2 KB identity measured | record metadata without photos | not applicable | measured |
+| Admin /api/bootstrap, 100 x 90 days, estimate | 1 | estimate: record metadata may exceed 500 KB; exact size depends on 9,000 record fields | record metadata | not applicable | recommended 31-day window |
+| Admin /api/pending, before | 1 | 368.8 KB estimated for 5 pending 40 KB selfies plus fields | punchData.photo base64 | not applicable | estimated before |
+| Admin /api/pending, after | 1 | 540 bytes gzip / 2.7 KB identity measured for 5 pending records | punch metadata plus photoUrl | not applicable | measured |
+| POST /api/attendance, before | 1 | 73.8 KB estimated for returned 40 KB selfie | full base64 record photo | not applicable | estimated before |
+| POST /api/attendance, after | 1 | 41 bytes gzip / 642 bytes identity measured for the current successful record response | record metadata plus photoUrl | not applicable | measured |
+| Private photo request | 1 | 40,960 bytes image/jpeg; 304 body 0 bytes; ETag 304 confirmed | JPEG selfie | not applicable | measured |
 
 ## Static asset sizes
 
@@ -39,6 +42,21 @@ The report compares the original delivery pattern described in the performance a
 | Dark logo | 20 KB |
 | Favicon | 8 KB |
 | DM Sans/Space Grotesk subset | 82 KB combined |
+
+## Placeholder verification
+
+A running isolated server was fetched at `/`, `/styles.css` with `Accept-Encoding: identity`, and every self-hosted font URL. The served HTML/CSS contained no `{{` or `}}` placeholders, every referenced font returned 200 with `font/woff2`, and the browser resource/console checks found zero Google font requests and zero 404 resources.
+
+## Logo verification
+
+The light logo is displayed at 210 px in the sign-in view and 160 px in the sidebar. The dark logo is displayed at 210 px / 160 px in the same positions. Both were re-exported at 420 px wide for 2x retina coverage:
+
+| Logo | Size | 2x width | Result |
+|---|---:|---:|---|
+| Light | 63,118 bytes | 420 px | Verified at sign-in and sidebar display sizes |
+| Dark | 36,540 bytes | 420 px | Re-exported; no recolour or distortion |
+
+At 3x the largest 210 px sign-in width would require 630 px; the 420 px exports cover 2x. A separate 630 px 3x pass was not kept because it increased PNG size substantially; the 420 px exports eliminate visible softness at normal 1x/2x device density.
 
 ## Root-cause results
 

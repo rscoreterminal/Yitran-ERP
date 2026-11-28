@@ -6,6 +6,28 @@
     hint = '';
   }
 
+  try {
+    for (let index = window.localStorage.length - 1; index >= 0; index -= 1) {
+      const key = window.localStorage.key(index);
+      if (!key) continue;
+      const value = window.localStorage.getItem(key) || '';
+      if (/yitran-remembered-login/i.test(key)) {
+        try {
+          const parsed = JSON.parse(value);
+          if (parsed && typeof parsed.username === 'string') {
+            window.localStorage.setItem(key, JSON.stringify({ username: parsed.username }));
+          } else if (parsed && Object.hasOwn(parsed, 'password')) {
+            window.localStorage.removeItem(key);
+          }
+        } catch (error) {
+          window.localStorage.removeItem(key);
+        }
+      } else if (/password/i.test(key) || /"password"\s*:/i.test(value)) {
+        window.localStorage.removeItem(key);
+      }
+    }
+  } catch (error) {}
+
   window.__yitranBootHint = hint === 'admin' || hint === 'employee' ? hint : '';
 
   const bootScreen = document.getElementById('bootScreen');

@@ -469,7 +469,16 @@ async function bootstrap() {
     try {
       const result = await (window.__yitranBootstrapPromise || api('/api/bootstrap'));
       if (result?.ok === false || result?.status === 401) throw Object.assign(new Error('Session expired.'), { status: 401 });
-      applyWorkspaceData(result.payload || result);
+      const data = result.payload || result;
+      applyWorkspaceData(data);
+      if (data.user?.mustChangePassword) {
+        $('#appSkeleton').hidden = true;
+        $('#appRoot').hidden = true;
+        $('#authScreen').hidden = true;
+        $('#bootScreen').hidden = true;
+        await showPasswordReminderIfDue(true);
+        return;
+      }
       await openWorkspaceShell();
       return;
     } catch (error) {
@@ -511,6 +520,14 @@ function applyWorkspaceData(data) {
 async function openWorkspace() {
   const data = await api('/api/bootstrap');
   applyWorkspaceData(data);
+  if (data.user?.mustChangePassword) {
+    $('#appSkeleton').hidden = true;
+    $('#appRoot').hidden = true;
+    $('#authScreen').hidden = true;
+    $('#bootScreen').hidden = true;
+    await showPasswordReminderIfDue(true);
+    return;
+  }
   await openWorkspaceShell();
 }
 
