@@ -1056,7 +1056,8 @@ test('field review is one-way, audited, and exposed with role-filtered bootstrap
     assert.equal(pending.payload.count, 1);
     assert.equal(pending.payload.items[0].recordId, recordId);
     assert.equal(pending.payload.items[0].punch, 'check-in');
-    assert.equal(pending.payload.items[0].punchData.photo, PHOTO);
+    assert.equal(Object.hasOwn(pending.payload.items[0].punchData, 'photo'), false);
+    assert.match(pending.payload.items[0].punchData.photoUrl, /^\/api\/attendance\/photo\?recordId=/);
     const pendingCount = await app.request('/api/admin/attendance/pending?countOnly=true', { cookie: adminCookie });
     assert.deepEqual(pendingCount.payload, { count: 1 });
     assert.equal((await app.request('/api/bootstrap', { cookie: adminCookie })).payload.pendingCount, 1);
@@ -1347,6 +1348,11 @@ test('local UI and Leaflet assets are served with the required CSP', async (t) =
     const page = await fetch(`${app.baseUrl}/`);
     assert.equal(page.status, 200);
     const markup = await page.text();
+    assert.match(markup, /id="bootScreen"/);
+    assert.match(markup, /id="authScreen" hidden/);
+    assert.match(markup, /id="appRoot" hidden/);
+    assert.doesNotMatch(markup, /fonts\.googleapis\.com|fonts\.gstatic\.com/);
+    assert.match(markup, /assets\/fonts\/dm-sans-400\.woff2/);
     assert.match(markup, /id="toggleLoginPassword"/);
     assert.doesNotMatch(markup, /id="passwordChangeForm"/);
     assert.match(markup, /id="attendanceActionButton"/);
@@ -1377,5 +1383,81 @@ test('local UI and Leaflet assets are served with the required CSP', async (t) =
 
     const externalAsset = await fetch(`${app.baseUrl}/assets/leaflet/unknown.js`);
     assert.equal(externalAsset.status, 404);
+
+    const indexResponse = await fetch(`${app.baseUrl}/`);
+    assert.match(indexResponse.headers.get('cache-control'), /no-cache/);
+    assert.ok(indexResponse.headers.get('etag'));
+    const notModified = await fetch(`${app.baseUrl}/`, {
+      headers: { 'If-None-Match': indexResponse.headers.get('etag') },
+    });
+    assert.equal(notModified.status, 304);
+
+    const appAsset = await fetch(`${app.baseUrl}/app.js`);
+    assert.match(appAsset.headers.get('cache-control'), /immutable/);
+    assert.match(appAsset.headers.get('vary'), /Accept-Encoding/);
+
+    const brApp = await fetch(`${app.baseUrl}/app.js`, { headers: { 'Accept-Encoding': 'br' } });
+    assert.equal(brApp.headers.get('content-encoding'), 'br');
+    assert.ok((await brApp.arrayBuffer()).byteLength > 0);
+
+    const gzipApp = await fetch(`${app.baseUrl}/app.js`, { headers: { 'Accept-Encoding': 'gzip' } });
+    assert.equal(gzipApp.headers.get('content-encoding'), 'gzip');
+    assert.ok((await gzipApp.arrayBuffer()).byteLength > 0);
+  });
+});
+
+test('performance delivery exposes no selfie bytes and serves private photo endpoint', async (t) => {
+  await withServer(t, async (app) => {
+    const adminCookie = await createAdmin(app);
+    const employeeCookie = await createEmployee(app, adminCookie, 'EMP-PHOTO');
+    const employeeTwo = await createEmployee(app, adminCookie, 'EMP-PHOTO-TWO');
+
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x01, 0x02, 0xff, 0xd9]);
+    const validPhoto = `data:image/jpeg;base64,${jpeg.toString('base64')}`;
+    const punch = await app.request('/api/attendance', {
+      method: 'POST',
+      cookie: employeeCookie,
+      body: attendanceBody('check-in', SITE_ONE, { photo: validPhoto }),
+    });
+    assert.equal(punch.status, 201);
+    assert.equal(Object.hasOwn(punch.payload.record.checkIn, 'photo'), false);
+    assert.match(punch.payload.record.checkIn.photoUrl, /^\/api\/attendance\/photo\?/);
+
+    const employeeBootstrap = await app.request('/api/bootstrap', { cookie: employeeCookie });
+    const adminBootstrap = await app.request('/api/bootstrap', { cookie: adminCookie });
+    assert.equal(Object.hasOwn(employeeBootstrap.payload.records[0].checkIn, 'photo'), false);
+    assert.equal(Object.hasOwn(adminBootstrap.payload.records[0].checkIn, 'photo'), false);
+    assert.equal(JSON.stringify(employeeBootstrap.payload).includes(validPhoto), false);
+
+    const photoUrl = new URL(punch.payload.record.checkIn.photoUrl, app.baseUrl);
+    const unauthenticated = await fetch(photoUrl);
+    assert.equal(unauthenticated.status, 401);
+
+    const ownHeaders = { Cookie: employeeCookie };
+    const own = await fetch(photoUrl, { headers: ownHeaders });
+    assert.equal(own.status, 200);
+    assert.match(own.headers.get('content-type'), /image\/jpeg/);
+    assert.equal(own.headers.get('cache-control'), 'private, no-cache');
+    assert.ok(own.headers.get('etag'));
+    assert.deepEqual(Buffer.from(await own.arrayBuffer()), jpeg);
+
+    const cached = await fetch(photoUrl, {
+      headers: { ...ownHeaders, 'If-None-Match': own.headers.get('etag') },
+    });
+    assert.equal(cached.status, 304);
+
+    const other = await fetch(photoUrl, { headers: { Cookie: employeeTwo } });
+    assert.equal(other.status, 404);
+    assert.equal(other.json().catch ? other.headers.get('content-type')?.includes('json') : false, true);
+
+    const admin = await fetch(photoUrl, { headers: { Cookie: adminCookie } });
+    assert.equal(admin.status, 200);
+
+    const badPunch = await fetch(`${app.baseUrl}/api/attendance/photo?recordId=missing&punch=gallery`);
+    assert.equal(badPunch.status, 401);
+
+    const health = await fetch(`${app.baseUrl}/healthz`);
+    assert.equal(health.status, 200);
+    assert.deepEqual(await health.json(), { ok: true });
   });
 });

@@ -47,6 +47,35 @@ let reviewMaps = [];
 let calendarMonth = new Date();
 let toastTimeout = null;
 let passwordReminderShownKey = '';
+let leafletPromise = null;
+let serverRetryTimer = null;
+
+function loadLeaflet() {
+  if (typeof window.L !== 'undefined') return Promise.resolve(window.L);
+  if (leafletPromise) return leafletPromise;
+  leafletPromise = new Promise((resolve, reject) => {
+    const container = $('.map-container');
+    if (container) container.classList.add('map-loading');
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = '{{assets/leaflet/leaflet.css}}';
+    document.head.append(link);
+    const script = document.createElement('script');
+    script.src = '{{assets/leaflet/leaflet.js}}';
+    script.async = true;
+    script.onload = () => resolve(window.L);
+    script.onerror = () => {
+      leafletPromise = null;
+      if (container) {
+        container.classList.remove('map-loading');
+        container.textContent = 'The map could not be loaded. You can enter coordinates manually.';
+      }
+      reject(new Error('The map could not be loaded. You can enter coordinates manually.'));
+    };
+    document.head.append(script);
+  });
+  return leafletPromise;
+}
 let showPastHolidays = false;
 
 class ApiError extends Error {
@@ -354,9 +383,11 @@ function loadRememberedLogin(role) {
   if (!checkbox) return;
   try {
     const saved = JSON.parse(window.localStorage.getItem(rememberedLoginKey(role)) || 'null');
-    checkbox.checked = Boolean(saved?.username && saved?.password);
+    checkbox.checked = Boolean(saved?.username);
     $('#loginId').value = saved?.username || '';
-    $('#loginPassword').value = saved?.password || '';
+    if (saved?.password !== undefined) {
+      window.localStorage.setItem(rememberedLoginKey(role), JSON.stringify({ username: saved.username }));
+    }
   } catch (error) {
     checkbox.checked = false;
   }
@@ -366,7 +397,7 @@ function saveRememberedLogin(role, username, password, remember) {
   try {
     const key = rememberedLoginKey(role);
     if (remember) {
-      window.localStorage.setItem(key, JSON.stringify({ username, password }));
+      window.localStorage.setItem(key, JSON.stringify({ username }));
     } else {
       window.localStorage.removeItem(key);
     }
@@ -376,13 +407,7 @@ function saveRememberedLogin(role, username, password, remember) {
 }
 
 function updateRememberedPassword(role, password) {
-  try {
-    const key = rememberedLoginKey(role);
-    const remembered = JSON.parse(window.localStorage.getItem(key) || 'null');
-    if (remembered?.username) saveRememberedLogin(role, remembered.username, password, true);
-  } catch (error) {
-    window.localStorage.removeItem(rememberedLoginKey(role));
-  }
+  return;
 }
 
 function setLoginPasswordVisibility(visible) {
@@ -413,39 +438,60 @@ function loginErrorMessage(error) {
   return error?.message || 'Sign-in could not be completed. Please try again or contact the administrator.';
 }
 
+function showSignedOut() {
+  $('#serverUnavailable').hidden = true;
+  $('#appRoot').hidden = true;
+  $('#appSkeleton').hidden = true;
+  $('#bootScreen').hidden = true;
+  setAuthMode(false);
+}
+
+function showServerUnavailable() {
+  $('#serverUnavailable').hidden = false;
+  $('#authScreen').hidden = true;
+  $('#appRoot').hidden = true;
+  $('#appSkeleton').hidden = true;
+  $('#bootScreen').hidden = true;
+  if (serverRetryTimer) window.clearTimeout(serverRetryTimer);
+  serverRetryTimer = window.setTimeout(() => window.location.reload(), 30000);
+}
+
 async function bootstrap() {
   if (location.protocol === 'file:') {
     $('#authTitle').textContent = 'Start the attendance service';
     $('#authDescription').textContent = 'Open the app through its local server. In VS Code, run “Yitran Attendance” or start start.bat, then visit http://localhost:3000.';
     $('#loginForm').hidden = true;
     $('#setupForm').hidden = true;
+    $('#bootScreen').hidden = true;
     return;
   }
-
-  try {
-    const response = await fetch('/api/me', { credentials: 'same-origin' });
-    if (response.ok) {
-      await openWorkspace();
+  if (window.__yitranBootHint) {
+    try {
+      const result = await (window.__yitranBootstrapPromise || api('/api/bootstrap'));
+      if (result?.ok === false || result?.status === 401) throw Object.assign(new Error('Session expired.'), { status: 401 });
+      applyWorkspaceData(result.payload || result);
+      await openWorkspaceShell();
+      return;
+    } catch (error) {
+      try { window.localStorage.removeItem('yitran-session-hint'); } catch (_) {}
+      $('#appSkeleton').hidden = true;
+      $('#bootScreen').hidden = true;
+      if (error.status === 401) {
+        showSignedOut();
+        return;
+      }
+      showServerUnavailable();
       return;
     }
-    const sessionMessage = await response.json().then((payload) => payload.error || '').catch(() => '');
-    const config = await api('/api/config');
-    setAuthMode(config.setupRequired);
-    if (!config.setupRequired && sessionMessage.toLowerCase().includes('deactivated')) $('#loginError').textContent = sessionMessage;
-    return;
-  } catch (error) {
-    $('#authTitle').textContent = 'Attendance service unavailable';
-    $('#authDescription').textContent = 'The app cannot connect to its server. Start the service with “Yitran Attendance” in VS Code or run start.bat, then reload this page.';
-    $('#loginForm').hidden = true;
-    $('#setupForm').hidden = true;
-    return;
   }
-
   try {
-    const config = await api('/api/config');
+    const configResult = await (window.__yitranConfigPromise || api('/api/config'));
+    const config = configResult.payload || configResult;
+    $('#bootScreen').hidden = true;
     setAuthMode(config.setupRequired);
   } catch (error) {
-    $('#authDescription').textContent = error.message;
+    $('#bootScreen').hidden = true;
+    showServerUnavailable();
   }
 }
 
@@ -465,7 +511,13 @@ function applyWorkspaceData(data) {
 async function openWorkspace() {
   const data = await api('/api/bootstrap');
   applyWorkspaceData(data);
+  await openWorkspaceShell();
+}
+
+async function openWorkspaceShell() {
   $('#authScreen').hidden = true;
+  $('#appSkeleton').hidden = true;
+  $('#bootScreen').hidden = true;
   $('#appRoot').hidden = false;
   $('#accountName').textContent = currentUser.name;
   $('#accountRole').textContent = currentUser.role === 'admin' ? 'Administrator' : `Employee · ${currentUser.id}`;
@@ -917,10 +969,10 @@ async function deleteSelectedAttendanceRecords() {
 }
 
 function showRecordSelfies(record) {
-  const checkInImage = record.checkIn?.photo
-    ? `<figure><img src="${escapeHtml(record.checkIn.photo)}" alt="Check-in photo"><figcaption>Check-in · ${escapeHtml(record.checkIn.time)} · ${escapeHtml(punchSite(record.checkIn))}</figcaption></figure>` : '';
-  const checkOutImage = record.checkOut?.photo
-    ? `<figure><img src="${escapeHtml(record.checkOut.photo)}" alt="Check-out photo"><figcaption>Check-out · ${escapeHtml(record.checkOut.time)} · ${escapeHtml(punchSite(record.checkOut))}</figcaption></figure>` : '<p class="muted">No check-out photo has been recorded.</p>';
+  const checkInImage = record.checkIn?.photoUrl
+    ? `<figure><img src="${escapeHtml(record.checkIn.photoUrl)}" loading="lazy" decoding="async" alt="Check-in photo"><figcaption>Check-in · ${escapeHtml(record.checkIn.time)} · ${escapeHtml(punchSite(record.checkIn))}</figcaption></figure>` : '';
+  const checkOutImage = record.checkOut?.photoUrl
+    ? `<figure><img src="${escapeHtml(record.checkOut.photoUrl)}" loading="lazy" decoding="async" alt="Check-out photo"><figcaption>Check-out · ${escapeHtml(record.checkOut.time)} · ${escapeHtml(punchSite(record.checkOut))}</figcaption></figure>` : '<p class="muted">No check-out photo has been recorded.</p>';
   $('#formDialogContent').innerHTML = `<h2>${escapeHtml(record.employeeName)} · ${displayDate(record.date)}</h2><div class="selfie-gallery">${checkInImage}${checkOutImage}</div><div class="dialog-actions"><button class="button" value="cancel">Close</button></div>`;
   $('#formDialogContent').onsubmit = null;
   $('#formDialog').showModal();
@@ -936,8 +988,8 @@ function historyPunchCard(label, punch) {
   const coordinateLink = hasCoordinates
     ? `<a class="employee-history-map-link" href="https://www.google.com/maps?q=${encodeURIComponent(`${punch.latitude},${punch.longitude}`)}" target="_blank" rel="noopener noreferrer">${punch.latitude.toFixed(6)}, ${punch.longitude.toFixed(6)}</a>`
     : '<span>Coordinates unavailable</span>';
-  const photo = punch.photo
-    ? `<img class="employee-history-photo" src="${escapeHtml(punch.photo)}" alt="${escapeHtml(label)} selfie">`
+  const photo = punch.photoUrl
+    ? `<img class="employee-history-photo" src="${escapeHtml(punch.photoUrl)}" loading="lazy" decoding="async" alt="${escapeHtml(label)} selfie">`
     : '<div class="employee-history-photo employee-history-photo-empty">No selfie</div>';
   const site = punch.locationName || punch.nearestLocationName || 'No office location saved';
   const distance = Number.isFinite(punch.distanceMeters) ? `${punch.distanceMeters} m` : 'Unavailable';
@@ -1399,13 +1451,11 @@ function createMapTooltip(text) {
   return tooltip;
 }
 
-function initLocationsMap() {
+async function initLocationsMap() {
   if (locationsMap || !$('#locationsMap') || !$('#locations').classList.contains('active')) return;
   const container = $('#locationsMap');
-  if (typeof L === 'undefined') {
-    container.textContent = 'The map is unavailable. Enter the office coordinates manually.';
-    return;
-  }
+  container.textContent = 'Loading map…';
+  try { await loadLeaflet(); } catch (error) { container.textContent = error.message; return; }
   const initialLocation = locations.find((location) => location.active) || locations[0];
   const initialCenter = initialLocation
     ? [initialLocation.latitude, initialLocation.longitude]
@@ -1486,7 +1536,10 @@ function updateLocationPreview() {
   }
 }
 
-function openLocationEditor(location = null, center = null) {
+async function openLocationEditor(location = null, center = null) {
+  if (!locationsMap && $('#locations').classList.contains('active')) {
+    await initLocationsMap();
+  }
   editingLocationId = location?.id || null;
   originalLocationValues = location ? {
     name: location.name,
@@ -1719,8 +1772,8 @@ function reviewCardHtml(item, index) {
     ? `${punch.nearestLocationName} · ${Number.isFinite(punch.distanceMeters) ? `${punch.distanceMeters} m` : 'distance unavailable'}`
     : 'No active office location is available nearby';
   const accuracy = Number.isFinite(punch.accuracy) ? `${punch.accuracy} m` : 'Unavailable';
-  const photo = punch.photo
-    ? `<button class="review-selfie-thumbnail" type="button" aria-label="View attendance photo for ${escapeHtml(item.employeeName)}" data-review-index="${index}"><img src="${escapeHtml(punch.photo)}" alt=""></button>`
+  const photo = punch.photoUrl
+    ? `<button class="review-selfie-thumbnail" type="button" aria-label="View attendance photo for ${escapeHtml(item.employeeName)}" data-review-index="${index}"><img src="${escapeHtml(punch.photoUrl)}" loading="lazy" decoding="async" alt=""></button>`
     : '<div class="review-selfie-thumbnail">Photo unavailable</div>';
   return `<article class="review-card">
     <div class="review-card-heading"><label class="review-select-control"><input class="review-select-checkbox" type="checkbox" data-review-index="${index}" aria-label="Select ${escapeHtml(item.employeeName)} ${escapeHtml(item.punch)}" ${selectedReviewItems.has(reviewSelectionKey(item)) ? 'checked' : ''}> Select</label><div><strong>${escapeHtml(item.employeeName)}</strong><small>${escapeHtml(item.employeeId)} · ${escapeHtml(displayDate(item.date))} · ${escapeHtml(punch.time || 'Time unavailable')}</small></div><span class="review-punch-kind">${item.punch === 'check-in' ? 'Check-in' : 'Check-out'}</span></div>
@@ -1751,9 +1804,11 @@ function updateReviewSelectionControls() {
   $('#selectAllReviews').indeterminate = count > 0 && count < total;
 }
 
-function createReviewMap(item, index) {
+async function createReviewMap(item, index) {
   const container = $(`#reviewMap${index}`);
-  if (!container || typeof L === 'undefined') return;
+  if (!container) return;
+  container.textContent = 'Loading map…';
+  try { await loadLeaflet(); } catch (error) { container.textContent = error.message; return; }
   const punch = item.punchData || {};
   const hasCoordinates = Number.isFinite(punch.latitude) && Number.isFinite(punch.longitude);
   const center = hasCoordinates ? [punch.latitude, punch.longitude] : [20, 0];
@@ -2617,6 +2672,7 @@ function exportEmployeeRegister() {
 async function signOut() {
   stopCamera();
   try { await api('/api/logout', requestOptions('POST', {})); } catch (error) { console.warn(error); }
+  try { window.localStorage.removeItem('yitran-session-hint'); } catch (_) {}
   destroyLocationsMap();
   destroyReviewMaps();
   currentUser = null;
@@ -2644,6 +2700,11 @@ async function signOut() {
 }
 
 function attachEvents() {
+  $('#retryServerButton')?.addEventListener('click', () => {
+    $('#serverUnavailable').hidden = true;
+    $('#bootScreen').hidden = false;
+    window.location.reload();
+  });
   $('#toggleLoginPassword').addEventListener('click', () => {
     setLoginPasswordVisibility($('#loginPassword').type === 'password');
   });
@@ -2656,6 +2717,7 @@ function attachEvents() {
     await withFormBusy(form, submitButton, 'Signing in…', async () => {
       try {
         await api('/api/login', requestOptions('POST', { ...values, role: loginRole }));
+        try { window.localStorage.setItem('yitran-session-hint', loginRole); } catch (_) {}
         saveRememberedLogin(
           loginRole,
           values.username.trim(),

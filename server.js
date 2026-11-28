@@ -3,6 +3,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const zlib = require('node:zlib');
 const { spawn } = require('node:child_process');
 const { promisify } = require('node:util');
 const ExcelJS = require('exceljs');
@@ -54,6 +55,7 @@ const CONTENT_TYPES = {
   '.jpg': 'image/jpeg',
   '.svg': 'image/svg+xml',
   '.txt': 'text/plain; charset=utf-8',
+  '.woff2': 'font/woff2',
 };
 const sessions = new Map();
 let database;
@@ -120,6 +122,11 @@ async function readDatabase() {
     connectionString: DATABASE_URL,
     max: 1,
     connectionTimeoutMillis: 10000,
+    idleTimeoutMillis: 30000,
+    keepAlive: true,
+  });
+  postgresPool.on('error', (error) => {
+    console.error('An idle PostgreSQL connection reported an error:', error.message);
   });
   await postgresPool.query(`
     CREATE TABLE IF NOT EXISTS ${POSTGRES_TABLE} (
@@ -150,12 +157,16 @@ async function readDatabase() {
 
 async function saveDatabase() {
   if (postgresPool) {
-    await postgresPool.query(
-      `INSERT INTO ${POSTGRES_TABLE} (id, data)
-       VALUES (1, $1::jsonb)
-       ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data`,
-      [JSON.stringify(database)],
-    );
+    const saveSql = `INSERT INTO ${POSTGRES_TABLE} (id, data)
+      VALUES (1, $1::jsonb)
+      ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data`;
+    const saveValue = [JSON.stringify(database)];
+    try {
+      await postgresPool.query(saveSql, saveValue);
+    } catch (error) {
+      if (!/connection|terminat|closed|idle/i.test(error.message || '')) throw error;
+      await postgresPool.query(saveSql, saveValue);
+    }
     databaseRevision += 1;
     return;
   }
@@ -233,13 +244,28 @@ function appendAuditEntry(entry) {
 }
 
 function sendJson(response, statusCode, value, extraHeaders = {}) {
+  const json = JSON.stringify(value);
+  const acceptEncoding = String(response._yitranAcceptEncoding || '');
+  let body = Buffer.from(json);
+  let encoding = '';
+  if (body.length > 1024) {
+    if (acceptEncoding.includes('br')) {
+      body = zlib.brotliCompressSync(body, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 5 } });
+      encoding = 'br';
+    } else if (acceptEncoding.includes('gzip')) {
+      body = zlib.gzipSync(body, { level: 6 });
+      encoding = 'gzip';
+    }
+  }
   response.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
+    'Vary': 'Accept-Encoding',
+    ...(encoding ? { 'Content-Encoding': encoding, 'Content-Length': String(body.length) } : {}),
     ...extraHeaders,
   });
-  response.end(JSON.stringify(value));
+  response.end(body);
 }
 
 function sendCodedError(response, statusCode, error, code, extra = {}) {
@@ -252,6 +278,25 @@ function punchView(punch) {
     ...punch,
     mode: punch.mode || 'office',
     reviewStatus: punch.reviewStatus || 'verified',
+  };
+}
+
+function publicPunch(punch, recordId, punchName) {
+  if (!punch || typeof punch !== 'object') return punch;
+  const copy = { ...punch };
+  if (typeof copy.photo === 'string' && copy.photo.length) {
+    delete copy.photo;
+    copy.photoUrl = `/api/attendance/photo?recordId=${encodeURIComponent(recordId)}&punch=${encodeURIComponent(punchName)}`;
+  }
+  return copy;
+}
+
+function publicRecord(record) {
+  if (!record || typeof record !== 'object') return record;
+  return {
+    ...record,
+    checkIn: publicPunch(record.checkIn, record.id, 'check-in'),
+    checkOut: publicPunch(record.checkOut, record.id, 'check-out'),
   };
 }
 
@@ -268,7 +313,7 @@ function pendingAttendanceItems() {
           employeeId: record.employeeId,
           employeeName: record.employeeName,
           date: record.date,
-          punchData,
+          punchData: publicPunch(punchData, record.id, punch),
         });
       }
     }
@@ -1120,6 +1165,52 @@ async function handleApiInternal(request, response, url) {
     return sendJson(response, 200, { ok: true }, { 'Set-Cookie': sessionCookie('', request, 0) });
   }
 
+  if (request.method === 'GET' && pathname === '/api/attendance/photo') {
+    const auth = requestSession(request);
+    if (!auth?.user) {
+      return sendJson(response, 401, { error: 'Please sign in again.' });
+    }
+    const recordId = url.searchParams.get('recordId') || '';
+    const punchName = url.searchParams.get('punch') || '';
+    if (!recordId || !['check-in', 'check-out'].includes(punchName)) {
+      return sendJson(response, 400, { error: 'Choose a valid attendance photo.' });
+    }
+    const record = database.records.find((item) => item.id === recordId);
+    const punchKey = punchName === 'check-in' ? 'checkIn' : 'checkOut';
+    if (!record
+      || (auth.user.role !== 'admin' && record.employeeId !== auth.user.id)
+      || !record[punchKey]?.photo) {
+      return sendJson(response, 404, { error: 'Attendance photo not found.' });
+    }
+    const dataUrl = record[punchKey].photo;
+    const match = /^data:image\/jpeg;base64,([A-Za-z0-9+/]+=*)$/.exec(dataUrl);
+    if (!match) return sendJson(response, 404, { error: 'Attendance photo not found.' });
+    const photo = Buffer.from(match[1], 'base64');
+    const etag = `"${crypto.createHash('sha256').update(photo).digest('hex')}"`;
+    if (request.headers['if-none-match'] === etag) {
+      response.writeHead(304, {
+        'Cache-Control': 'private, no-cache',
+        'ETag': etag,
+        'X-Content-Type-Options': 'nosniff',
+      });
+      response.end();
+      return;
+    }
+    response.writeHead(200, {
+      'Content-Type': 'image/jpeg',
+      'Cache-Control': 'private, no-cache',
+      'ETag': etag,
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Length': String(photo.length),
+    });
+    response.end(photo);
+    return;
+  }
+
+  if (request.method === 'GET' && pathname === '/healthz') {
+    return sendJson(response, 200, { ok: true });
+  }
+
   if (request.method === 'GET' && pathname === '/api/me') {
     const auth = requireRole(request, response, null);
     if (!auth) return;
@@ -1186,7 +1277,7 @@ async function handleApiInternal(request, response, url) {
       passwordResetRequests: isAdmin ? database.passwordResetRequests
         .filter((item) => item.expiresAt > Date.now())
         .map(({ employeeId, employeeName, code, expiresAt }) => ({ employeeId, employeeName, code, expiresAt })) : [],
-      records: ownRecords,
+      records: ownRecords.map(publicRecord),
       holidays: allHolidays(),
       locations: isAdmin
         ? database.locations
@@ -1413,7 +1504,7 @@ async function handleApiInternal(request, response, url) {
       });
     }
     await saveDatabase();
-    const changedRecords = [...new Map(selected.map((item) => [item.record.id, item.record])).values()];
+    const changedRecords = [...new Map(selected.map((item) => [item.record.id, item.record])).values()].map(publicRecord);
     return sendJson(response, 200, { approvedCount: selected.length, records: changedRecords });
   }
 
@@ -1463,7 +1554,7 @@ async function handleApiInternal(request, response, url) {
       at: reviewedAt,
     });
     await saveDatabase();
-    return sendJson(response, 200, { record });
+    return sendJson(response, 200, { record: publicRecord(record) });
   }
 
   if (request.method === 'DELETE' && pathname === '/api/admin/attendance') {
@@ -1922,48 +2013,144 @@ async function handleApiInternal(request, response, url) {
       record.checkOut = punch;
     }
     await saveDatabase();
-    return sendJson(response, 201, { record });
+    return sendJson(response, 201, { record: publicRecord(record) });
   }
 
   return sendJson(response, 404, { error: 'API route not found.' });
 }
 
-function serveStatic(response, pathname) {
+const STATIC_ALLOWED = new Set([
+  'index.html', 'styles.css', 'app.js', 'theme-init.js', 'boot.js', 'holiday-lists.js',
+  'assets/yitran-logo-light.png', 'assets/yitran-logo-dark.png', 'assets/yitran-favicon.png',
+  'assets/fonts/dm-sans-400.woff2', 'assets/fonts/dm-sans-600.woff2',
+  'assets/fonts/dm-sans-700.woff2', 'assets/fonts/dm-sans-800.woff2',
+  'assets/fonts/space-grotesk-600.woff2', 'assets/fonts/space-grotesk-700.woff2',
+  'assets/leaflet/leaflet.js', 'assets/leaflet/leaflet.css', 'assets/leaflet/LICENSE.txt',
+  'assets/leaflet/images/marker-icon.png', 'assets/leaflet/images/marker-icon-2x.png',
+  'assets/leaflet/images/marker-shadow.png', 'assets/leaflet/images/layers.png',
+  'assets/leaflet/images/layers-2x.png',
+]);
+
+const STATIC_ASSETS = new Map();
+for (const relativePath of STATIC_ALLOWED) {
+  if (relativePath === 'index.html') continue;
+  const filePath = path.join(ROOT, relativePath);
+  if (!fs.existsSync(filePath)) continue;
+  const bytes = fs.readFileSync(filePath);
+  const hash = crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 12);
+  const textAsset = /\.(?:html|css|js|json|txt|svg)$/.test(relativePath);
+  const compressed = textAsset ? {
+    br: zlib.brotliCompressSync(bytes, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 } }),
+    gzip: zlib.gzipSync(bytes, { level: 9 }),
+  } : null;
+  STATIC_ASSETS.set(relativePath, { bytes, hash, compressed });
+}
+
+function fingerprintAssetUrl(relativePath) {
+  const asset = STATIC_ASSETS.get(relativePath);
+  return asset ? `${relativePath}?v=${asset.hash}` : relativePath;
+}
+
+const indexTemplate = fs.existsSync(path.join(ROOT, 'index.html'))
+  ? fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8')
+  : '';
+const fingerprintedIndex = indexTemplate.replace(/\{\{([^\}]+)\}\}/g, (_match, relativePath) => fingerprintAssetUrl(relativePath));
+
+function serveStatic(request, response, pathname) {
   const requested = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
-  const allowedFiles = new Set([
-    'index.html', 'styles.css', 'app.js', 'theme-init.js', 'holiday-lists.js',
-    'assets/yitran-logo-light.png', 'assets/yitran-logo-dark.png',
-    'assets/leaflet/leaflet.js', 'assets/leaflet/leaflet.css', 'assets/leaflet/LICENSE.txt',
-    'assets/leaflet/images/marker-icon.png', 'assets/leaflet/images/marker-icon-2x.png',
-    'assets/leaflet/images/marker-shadow.png', 'assets/leaflet/images/layers.png',
-    'assets/leaflet/images/layers-2x.png',
-  ]);
-  if (!allowedFiles.has(requested)) {
+  if (!STATIC_ALLOWED.has(requested)) {
     response.writeHead(404).end('File not found');
     return;
   }
-  fs.readFile(path.join(ROOT, requested), (error, contents) => {
-    if (error) {
-      response.writeHead(500).end('Could not load the website.');
+  let contents;
+  let hash;
+  let compressed = null;
+  if (requested === 'index.html') {
+    contents = Buffer.from(fingerprintedIndex);
+    hash = crypto.createHash('sha256').update(contents).digest('hex');
+  } else {
+    const asset = STATIC_ASSETS.get(requested);
+    if (!asset) {
+      response.writeHead(404).end('File not found');
       return;
     }
+    contents = asset.bytes;
+    if (/\.(?:html|css|js)$/.test(requested)) {
+      contents = Buffer.from(contents.toString('utf8').replace(/\{\{([^\}]+)\}\}/g,
+        (_match, relativePath) => fingerprintAssetUrl(relativePath)));
+    }
+    hash = asset.hash;
+    compressed = asset.compressed;
+  }
+  const securityHeaders = {
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+    'Referrer-Policy': 'same-origin',
+  };
+  if (requested === 'index.html') {
+    const etag = `"${hash}"`;
+    if (request.headers['if-none-match'] === etag) {
+      response.writeHead(304, { 'Cache-Control': 'no-cache', 'ETag': etag, ...securityHeaders });
+      response.end();
+      return;
+    }
+    let body = contents;
+    let encoding = '';
+    const acceptEncoding = String(request.headers['accept-encoding'] || '');
+    if (acceptEncoding.includes('br')) {
+      body = zlib.brotliCompressSync(contents, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 } });
+      encoding = 'br';
+    } else if (acceptEncoding.includes('gzip')) {
+      body = zlib.gzipSync(contents, { level: 9 });
+      encoding = 'gzip';
+    }
     response.writeHead(200, {
-      'Content-Type': CONTENT_TYPES[path.extname(requested)],
-      'Cache-Control': 'no-store',
-      'X-Content-Type-Options': 'nosniff',
-      'Content-Security-Policy': "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; media-src 'self' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",
-      'Referrer-Policy': 'same-origin',
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-cache',
+      'ETag': etag,
+      'Vary': 'Accept-Encoding',
+      ...(encoding ? { 'Content-Encoding': encoding, 'Content-Length': String(body.length) } : {}),
+      ...securityHeaders,
     });
-    response.end(contents);
+    response.end(body);
+    return;
+  }
+  const etag = `"${hash}"`;
+  if (request.headers['if-none-match'] === etag) {
+    response.writeHead(304, { 'Cache-Control': 'public, max-age=31536000, immutable', 'ETag': etag, ...securityHeaders });
+    response.end();
+    return;
+  }
+  const acceptEncoding = String(request.headers['accept-encoding'] || '');
+  let body = contents;
+  let encoding = '';
+  if (compressed) {
+    if (acceptEncoding.includes('br')) { body = compressed.br; encoding = 'br'; }
+    else if (acceptEncoding.includes('gzip')) { body = compressed.gzip; encoding = 'gzip'; }
+  }
+  response.writeHead(200, {
+    'Content-Type': CONTENT_TYPES[path.extname(requested)] || 'application/octet-stream',
+    'Cache-Control': 'public, max-age=31536000, immutable',
+    'ETag': etag,
+    'Vary': 'Accept-Encoding',
+    ...(encoding ? { 'Content-Encoding': encoding } : {}),
+    'Content-Length': String(body.length),
+    ...securityHeaders,
   });
+  response.end(body);
 }
 
 const server = http.createServer(async (request, response) => {
+  response._yitranAcceptEncoding = request.headers['accept-encoding'] || '';
   let url;
   try {
     url = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
+    if (request.method === 'GET' && url.pathname === '/healthz') {
+      sendJson(response, 200, { ok: true });
+      return;
+    }
     if (url.pathname.startsWith('/api/')) await handleApi(request, response, url);
-    else if (request.method === 'GET') serveStatic(response, url.pathname);
+    else if (request.method === 'GET') serveStatic(request, response, url.pathname);
     else response.writeHead(405).end('Method not allowed');
   } catch (error) {
     console.error('Request failed:', error);

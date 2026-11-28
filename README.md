@@ -101,6 +101,14 @@ The server treats a missing database file or PostgreSQL state row as a fresh ins
 
 Passwords are stored as salted scrypt hashes. Sessions use HttpOnly, SameSite cookies; use HTTPS for employee devices. The server enforces account roles and validates coordinates against active, configured office boundaries. A regular website cannot prove that a device's GPS coordinates were not spoofed, or that a live camera image was not manipulated by a modified browser. Strong device attestation requires a managed mobile app or trusted attendance hardware.
 
+## Performance and hosting
+
+- Static HTML uses `Cache-Control: no-cache` with ETags. Versioned CSS, JavaScript, fonts, Leaflet assets, and logos are immutable for one year and are served compressed with Brotli or gzip.
+- Leaflet is downloaded only when an administrator opens Locations or Attendance review.
+- Attendance bootstrap responses contain metadata and photo URLs, not selfie base64 bytes. Selfies are served privately through `/api/attendance/photo` and remain excluded from long-lived caches.
+- The health endpoint is `GET /healthz` and returns `{"ok":true}` without authentication or database access. Render's health check can use this endpoint. An external uptime monitor can request it every five minutes to reduce idle sleep, but only a paid always-on instance guarantees no cold start.
+- Neon/PostgreSQL remains protected by one pooled connection, a pool error listener, keep-alive settings, connection and idle timeouts, and a single save retry after an idle/closed connection.
+
 The holiday page includes 2026 Tripura State public holidays and compulsory Central Government holidays for offices in Tripura. Dates are maintained in `holiday-lists.js`; update that file for future years. Sources:
 
 - [Tripura public holidays 2026](https://hrengage.ai/holiday-list/tripura/2026), reflecting Tripura notification F.17(1)-GA(SA)/2025/830.

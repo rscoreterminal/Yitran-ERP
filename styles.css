@@ -1,3 +1,49 @@
+@font-face {
+  font-family: 'DM Sans';
+  src: url('{{assets/fonts/dm-sans-400.woff2}}') format('woff2');
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  size-adjust: 100%;
+  ascent-override: 96%;
+  descent-override: 24%;
+}
+@font-face {
+  font-family: 'DM Sans';
+  src: url('{{assets/fonts/dm-sans-600.woff2}}') format('woff2');
+  font-style: normal;
+  font-weight: 500 600;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'DM Sans';
+  src: url('{{assets/fonts/dm-sans-700.woff2}}') format('woff2');
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'DM Sans';
+  src: url('{{assets/fonts/dm-sans-800.woff2}}') format('woff2');
+  font-style: normal;
+  font-weight: 800 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Space Grotesk';
+  src: url('{{assets/fonts/space-grotesk-600.woff2}}') format('woff2');
+  font-style: normal;
+  font-weight: 500 600;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Space Grotesk';
+  src: url('{{assets/fonts/space-grotesk-700.woff2}}') format('woff2');
+  font-style: normal;
+  font-weight: 700 900;
+  font-display: swap;
+}
+
 :root {
   color-scheme: light;
   font-family: 'DM Sans', sans-serif;
@@ -65,6 +111,29 @@
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
+ .boot-screen { position: fixed; z-index: 1000; inset: 0; display: grid; place-content: center; justify-items: center; gap: 18px; background: var(--bg); }
+ .boot-screen img { width: 210px; height: 58px; object-fit: contain; }
+ .boot-progress { width: min(260px, 58vw); height: 3px; overflow: hidden; border-radius: 999px; background: var(--border2); }
+ .boot-progress span { display: block; width: 42%; height: 100%; border-radius: inherit; background: var(--blue); animation: bootProgress 1s ease-in-out infinite alternate; }
+ .boot-status { min-height: 18px; max-width: 280px; margin: 0; color: var(--muted); font-size: 12px; text-align: center; }
+ .boot-skeleton { width: 100%; min-height: 100vh; }
+ .skeleton-sidebar { width: 272px; border-right: 1px solid var(--border2); background: var(--surface); }
+ .skeleton-main { flex: 1; padding: 34px 46px; }
+ .skeleton-bar { width: 100%; height: 64px; margin-bottom: 28px; border-radius: 12px; }
+ .skeleton-heading { width: 240px; height: 36px; margin-bottom: 22px; border-radius: 8px; }
+ .skeleton-cards { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 14px; margin-bottom: 20px; }
+ .skeleton-cards span { height: 148px; border-radius: 16px; }
+ .skeleton-panel { height: 360px; border-radius: 16px; }
+ .boot-skeleton [class*="skeleton"], .skeleton-cards span { background: linear-gradient(90deg, var(--surface2) 25%, var(--surface3) 50%, var(--surface2) 75%); background-size: 200% 100%; animation: shimmer 1.2s linear infinite; }
+ @keyframes bootProgress { from { transform: translateX(-20%); } to { transform: translateX(150%); } }
+ @keyframes shimmer { to { background-position: -200% 0; } }
+ .server-unavailable { position: fixed; z-index: 1001; inset: 0; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 24px; background: var(--bg); text-align: center; }
+ .server-unavailable img { width: 210px; height: 58px; object-fit: contain; }
+ .server-unavailable h1 { margin: 8px 0 0; }
+ .server-unavailable p { max-width: 420px; margin: 0 0 8px; color: var(--muted); }
+ @media (prefers-reduced-motion: reduce) {
+   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; }
+ }
 body { margin: 0; min-width: 320px; background: var(--bg); color: var(--text); font-family: var(--font-body); font-variant-numeric: tabular-nums; }
 button, input, select, textarea { font: inherit; }
 button { cursor: pointer; }
@@ -1406,3 +1475,4 @@ td.name { color: var(--text); font-weight: 700; }
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
   .nav-badge:not([hidden]) { animation: none; }
 }
+ .stat-card, .panel, .auth-card, .page.active > * { animation: none !important; opacity: 1 !important; transform: none !important; }

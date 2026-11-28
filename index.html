@@ -4,19 +4,41 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#eef4f9">
-    <link rel="icon" type="image/png" sizes="256x256" href="assets/yitran-favicon.png?v=20261128">
-    <link rel="shortcut icon" type="image/png" href="assets/yitran-favicon.png?v=20261128">
-    <link rel="apple-touch-icon" href="assets/yitran-favicon.png?v=20261128">
+    <link rel="icon" type="image/png" sizes="256x256" href="{{assets/yitran-favicon.png}}">
+    <link rel="shortcut icon" type="image/png" href="{{assets/yitran-favicon.png}}">
+    <link rel="apple-touch-icon" href="{{assets/yitran-favicon.png}}">
     <title>Yitran ERP</title>
-    <script src="theme-init.js"></script>
-    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800;900&family=Space+Grotesk:wght@500;600;700&display=swap">
-    <link rel="stylesheet" href="styles.css">
-    <link rel="stylesheet" href="assets/leaflet/leaflet.css">
-    <script src="holiday-lists.js" defer></script>
-    <script src="assets/leaflet/leaflet.js" defer></script>
-    <script src="app.js" defer></script>
+    <link rel="preload" href="{{assets/fonts/dm-sans-400.woff2}}" as="font" type="font/woff2" crossorigin>
+    <link rel="preload" href="{{assets/fonts/space-grotesk-700.woff2}}" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="{{styles.css}}">
+    <script src="{{theme-init.js}}"></script>
+    <script src="{{boot.js}}"></script>
+    <script src="{{holiday-lists.js}}" defer></script>
+    <script src="{{app.js}}" defer></script>
   </head>
   <body>
+    <section class="boot-screen" id="bootScreen" aria-label="Loading Yitran ERP">
+      <img src="{{assets/yitran-logo-light.png}}" width="210" height="58" decoding="async" alt="Yitran">
+      <div class="boot-progress"><span></span></div>
+      <p id="bootStatus" class="boot-status" role="status" aria-live="polite"></p>
+    </section>
+    <section class="boot-skeleton app-shell" id="appSkeleton" hidden aria-label="Loading workspace">
+      <aside class="skeleton-sidebar"></aside>
+      <main class="skeleton-main">
+        <div class="skeleton-bar"></div>
+        <div class="skeleton-heading"></div>
+        <div class="skeleton-cards"><span></span><span></span><span></span><span></span></div>
+        <div class="skeleton-panel"></div>
+        <p class="boot-status" id="appBootStatus" role="status" aria-live="polite"></p>
+      </main>
+    </section>
+    <noscript><p class="noscript-message">JavaScript is required to use Yitran ERP. Enable JavaScript and reload this page.</p></noscript>
+    <section class="server-unavailable" id="serverUnavailable" hidden>
+      <img src="{{assets/yitran-logo-light.png}}" width="210" height="58" decoding="async" alt="Yitran">
+      <h1>Cannot reach the server</h1>
+      <p>We are unable to connect. Please check your internet connection or try again.</p>
+      <button class="button primary" id="retryServerButton" type="button">Retry</button>
+    </section>
     <svg class="icon-sprite" aria-hidden="true" focusable="false">
       <symbol id="i-dashboard" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1.5"></rect><rect x="13" y="3" width="8" height="5" rx="1.5"></rect><rect x="13" y="10" width="8" height="11" rx="1.5"></rect><rect x="3" y="13" width="8" height="8" rx="1.5"></rect></symbol>
       <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3.5 2"></path></symbol>
@@ -51,11 +73,11 @@
       <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><path d="m21 15-5-5L5 21"></path></symbol>
     </svg>
 
-    <section class="auth-screen" id="authScreen">
+    <section class="auth-screen" id="authScreen" hidden>
       <div class="auth-card">
         <aside class="auth-brand-panel">
           <div class="auth-brand" aria-label="Yitran">
-            <img class="yitran-logo" src="assets/yitran-logo-light.png" data-light-src="assets/yitran-logo-light.png" data-dark-src="assets/yitran-logo-dark.png" alt="Yitran">
+            <img class="yitran-logo" src="{{assets/yitran-logo-light.png}}" width="210" height="58" loading="eager" decoding="async" data-light-src="{{assets/yitran-logo-light.png}}" data-dark-src="{{assets/yitran-logo-dark.png}}" alt="Yitran">
           </div>
           <p class="eyebrow">YITRAN WORKSPACE</p>
           <h2>Attendance, managed with clarity.</h2>
@@ -84,7 +106,7 @@
             </div>
             <label class="remember-login-control" for="rememberLogin">
               <input id="rememberLogin" name="rememberLogin" type="checkbox">
-              <span>Remember my login ID and password on this browser</span>
+              <span>Remember my login ID on this browser</span>
             </label>
             <button class="button primary auth-submit" type="submit">Sign in</button>
             <p class="form-error" id="loginError" role="alert"></p>
@@ -124,7 +146,7 @@
     <div class="app-shell" id="appRoot" hidden>
       <aside class="sidebar" id="sidebar" aria-label="Workspace sidebar">
         <a class="brand sidebar-brand" href="#overview" aria-label="Yitran attendance home">
-          <img class="sidebar-yitran-logo" src="assets/yitran-logo-light.png" data-light-src="assets/yitran-logo-light.png" data-dark-src="assets/yitran-logo-dark.png" alt="Yitran">
+          <img class="sidebar-yitran-logo" src="{{assets/yitran-logo-light.png}}" width="160" height="44" loading="eager" decoding="async" data-light-src="{{assets/yitran-logo-light.png}}" data-dark-src="{{assets/yitran-logo-dark.png}}" alt="Yitran">
         </a>
         <p class="nav-heading">WORKSPACE</p>
         <nav class="navigation" aria-label="Main navigation">
