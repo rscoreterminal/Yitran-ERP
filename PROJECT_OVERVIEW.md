@@ -70,6 +70,8 @@ The browser application handles:
 - Session/bootstrap checks
 - Role-based page visibility
 - Employee, attendance, and holiday rendering
+- Employee directory search by partial name, ID, phone number, or email
+- Administrator profile editing for display name and sign-in username
 - Live camera capture
 - Browser geolocation
 - Camera preview, retake, selfie preview, and form dialogs
@@ -116,6 +118,8 @@ An administrator can:
 
 - Complete the initial setup
 - Add employees with contact details, automatically assigned IDs, and a first-login password change
+- Search employees by partial name, employee ID, phone number, or email
+- Update the administrator's own display name and sign-in username from Profile
 - Activate or deactivate employees
 - Delete employees while preserving attendance history
 - View all attendance records
@@ -214,6 +218,7 @@ The application does not send SMS or email.
 | POST | `/api/login` | Start an employee or administrator session |
 | POST | `/api/logout` | End the current session |
 | GET | `/api/me` | Get the current user |
+| PATCH | `/api/admin/profile` | Update the signed-in administrator's name and username |
 | POST | `/api/password/change` | Change an employee password using the current password |
 | GET | `/api/updates` | Check whether saved workspace data changed |
 | GET | `/api/bootstrap` | Get role-filtered workspace data |

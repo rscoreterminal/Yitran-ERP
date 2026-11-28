@@ -819,6 +819,7 @@ function isStateMutationRequest(request, pathname) {
   if (request.method === 'PATCH' && (
     /^\/api\/employees\/[^/]+$/.test(pathname)
     || /^\/api\/admin\/locations\/[^/]+$/.test(pathname)
+    || pathname === '/api/admin/profile'
   )) return true;
   if (request.method === 'DELETE' && (
     /^\/api\/employees\/[^/]+$/.test(pathname)
@@ -965,6 +966,30 @@ async function handleApiInternal(request, response, url) {
   if (request.method === 'GET' && pathname === '/api/me') {
     const auth = requireRole(request, response, null, { allowPasswordChange: true });
     if (!auth) return;
+    return sendJson(response, 200, { user: publicUser(auth.user) });
+  }
+
+  if (request.method === 'PATCH' && pathname === '/api/admin/profile') {
+    const auth = requireRole(request, response, 'admin');
+    if (!auth) return;
+    const body = await readRequestBody(request);
+    if (!isObject(body) || Object.keys(body).length !== 2
+      || Object.keys(body).some((key) => !['name', 'username'].includes(key))
+      || typeof body.name !== 'string' || typeof body.username !== 'string') {
+      return sendCodedError(response, 400, 'Provide an administrator name and username.', 'INVALID_ADMIN_PROFILE');
+    }
+    const name = cleanText(body.name).replace(/\s+/g, ' ');
+    const username = body.username.trim().toLowerCase();
+    if (name.length < 2 || name.length > 80 || !validAdminUsername(username)) {
+      return sendCodedError(response, 400, 'Enter a name between 2 and 80 characters and a valid username or email address.', 'INVALID_ADMIN_PROFILE');
+    }
+    if (database.users.some((user) => user.role === 'admin'
+      && user.id !== auth.user.id && String(user.username || '').toLowerCase() === username)) {
+      return sendCodedError(response, 409, 'An administrator already uses that username.', 'DUPLICATE_USERNAME');
+    }
+    auth.user.name = name;
+    auth.user.username = username;
+    await saveDatabase();
     return sendJson(response, 200, { user: publicUser(auth.user) });
   }
 

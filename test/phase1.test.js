@@ -372,6 +372,52 @@ test('administrator can change their password from an authenticated session', as
   });
 });
 
+test('administrator can update their profile while employee access and invalid values are rejected', async (t) => {
+  await withServer(t, async (app) => {
+    const adminCookie = await createAdmin(app);
+    const employeeCookie = await createEmployee(app, adminCookie);
+
+    const unauthenticated = await app.request('/api/admin/profile', {
+      method: 'PATCH',
+      body: { name: 'Updated Admin', username: 'updatedadmin' },
+    });
+    assert.equal(unauthenticated.status, 401);
+
+    const employeeRequest = await app.request('/api/admin/profile', {
+      method: 'PATCH',
+      cookie: employeeCookie,
+      body: { name: 'Updated Admin', username: 'updatedadmin' },
+    });
+    assert.equal(employeeRequest.status, 403);
+
+    const invalidProfile = await app.request('/api/admin/profile', {
+      method: 'PATCH',
+      cookie: adminCookie,
+      body: { name: 'A', username: 'invalid username' },
+    });
+    assert.equal(invalidProfile.status, 400);
+    assert.equal(invalidProfile.payload.code, 'INVALID_ADMIN_PROFILE');
+
+    const updated = await app.request('/api/admin/profile', {
+      method: 'PATCH',
+      cookie: adminCookie,
+      body: { name: '  Updated   Administrator ', username: 'UpdatedAdmin' },
+    });
+    assert.equal(updated.status, 200);
+    assert.equal(updated.payload.user.name, 'Updated Administrator');
+    assert.equal(updated.payload.user.username, 'updatedadmin');
+    assert.equal((await app.request('/api/me', { cookie: adminCookie })).payload.user.username, 'updatedadmin');
+    assert.equal((await app.request('/api/login', {
+      method: 'POST',
+      body: { username: 'phaseadmin', password: 'admin-password-123', role: 'admin' },
+    })).status, 401);
+    assert.equal((await app.request('/api/login', {
+      method: 'POST',
+      body: { username: 'updatedadmin', password: 'admin-password-123', role: 'admin' },
+    })).status, 200);
+  });
+});
+
 test('administrator roster import previews CSV and Excel, preserves existing access and attendance, and rejects invalid batches', async (t) => {
   await withServer(t, async (app, dataDirectory) => {
     const adminCookie = await createAdmin(app);

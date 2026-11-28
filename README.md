@@ -24,6 +24,8 @@ Employees sign in with their employee ID and password. Admins sign in with their
 
 The sign-in page has separate employee and administrator options. Only administrators receive the employee register and all attendance records. Employees receive their own attendance history only. The administrator can activate or deactivate employee accounts, or delete an account while keeping its attendance history in reports.
 
+On the **Employees** page, administrators can search by partial employee name, ID, phone number, or email. Administrators can update their own display name and sign-in username from **Profile**; changing the username changes the value used at the next sign-in.
+
 ## Office locations and field attendance
 
 On first startup, the two original 500 m Agartala sites are migrated into the persisted location list while keeping their IDs so existing attendance history remains linked. Administrators can add, edit, deactivate, and reactivate circular office boundaries from **Locations**. Deactivation is reversible and does not erase historical records. An unused location can be permanently deleted; any location referenced by an attendance punch must be deactivated instead.

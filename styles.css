@@ -194,6 +194,8 @@ h1 { margin-bottom: 0; font: 700 32px var(--font-heading); letter-spacing: -1.3p
 .bulk-toolbar > div { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .bulk-toolbar .input { width: auto; min-height: 38px; padding: 7px 10px; font-size: 12px; }
 .employee-toolbar { flex-wrap: wrap; gap: 14px; }
+.employee-search-control { flex: 1 1 220px; max-width: 320px; }
+.employee-search-control .input { width: 100%; }
 .employee-toolbar .bulk-toolbar { flex: 1 1 560px; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; clip-path: inset(50%); }
 .employee-import-status { margin: 0 18px 12px; color: var(--muted); font-size: 12px; line-height: 1.5; }

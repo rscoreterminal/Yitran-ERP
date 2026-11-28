@@ -534,6 +534,27 @@ function renderProfile() {
   $('#profileEmployeeAddress').textContent = display(profile.address);
 }
 
+function editAdminProfile() {
+  if (currentUser?.role !== 'admin') return;
+  openFormDialog({
+    title: 'Edit administrator details',
+    description: 'Update the name shown in the workspace and the username used to sign in.',
+    fields: [
+      { id: 'name', label: 'Administrator name', value: currentUser.name, maxlength: 80 },
+      { id: 'username', label: 'Username or email', value: currentUser.username, maxlength: 254, autocomplete: 'username' },
+    ],
+    submitText: 'Save changes',
+    onSubmit: async (values) => {
+      const result = await api('/api/admin/profile', requestOptions('PATCH', values));
+      currentUser = result.user;
+      $('#accountName').textContent = currentUser.name;
+      renderProfile();
+      showToast('Administrator profile updated.');
+      return true;
+    },
+  });
+}
+
 function renderPasswordResetRequests() {
   const container = $('#passwordResetRequests');
   if (!container) return;
@@ -681,8 +702,10 @@ function showRecordSelfies(record) {
 
 function renderEmployeeTable() {
   const activeEmployees = employees.filter((employee) => employee.active);
-  $('#employeeSummary').textContent = `${activeEmployees.length} active · ${employees.length} total`;
-  $('#employeeRows').innerHTML = employees.map((employee) => {
+  const visibleEmployees = filteredEmployees();
+  const query = $('#employeeDirectorySearch').value.trim();
+  $('#employeeSummary').textContent = `${activeEmployees.length} active · ${employees.length} total${query ? ` · ${visibleEmployees.length} match${visibleEmployees.length === 1 ? '' : 'es'}` : ''}`;
+  $('#employeeRows').innerHTML = visibleEmployees.map((employee) => {
     const record = records.find((item) => item.employeeId === employee.id && item.date === dateKey());
     const statusLabel = employee.employmentStatus || (employee.active ? 'Active' : 'Inactive');
     const status = `<span class="account-status ${employee.active ? 'active-account' : 'inactive-account'}">${escapeHtml(statusLabel)}</span>`;
@@ -692,7 +715,7 @@ function renderEmployeeTable() {
     const contact = [employee.phone, employee.email].filter(Boolean).join(' · ');
     const emergencyContact = [employee.emergencyContactRelation, employee.emergencyContactPhone].filter(Boolean).join(' · ');
     return `<tr><td class="checkbox-cell"><input class="employee-select-checkbox" type="checkbox" data-id="${escapeHtml(employee.id)}" aria-label="Select employee ${escapeHtml(employee.id)}" ${selectedEmployees.has(employee.id) ? 'checked' : ''}></td><td class="name"><div class="employee-profile-details"><strong>${escapeHtml(employee.name)}</strong>${employee.designation ? `<small>${escapeHtml(employee.designation)}</small>` : ''}<small>${escapeHtml(contact || 'Contact details not provided')}</small>${employee.address ? `<small>${escapeHtml(employee.address)}</small>` : ''}${emergencyContact ? `<small>Emergency: ${escapeHtml(emergencyContact)}</small>` : ''}</div></td><td>${escapeHtml(employee.id)}</td><td>${escapeHtml(record?.checkIn?.time || '—')}</td><td>${escapeHtml(record?.checkOut?.time || '—')}</td><td>${status}</td><td class="employee-actions"><button class="event-action edit-employee" data-id="${escapeHtml(employee.id)}">Edit</button>${toggle}<button class="event-action delete-employee" data-id="${escapeHtml(employee.id)}">Delete</button></td></tr>`;
-  }).join('') || '<tr><td colspan="7" class="empty-state">No employee accounts yet. Add an employee to get started.</td></tr>';
+  }).join('') || `<tr><td colspan="7" class="empty-state">${employees.length ? 'No employees match your search.' : 'No employee accounts yet. Add an employee to get started.'}</td></tr>`;
   $$('.deactivate-employee, .activate-employee').forEach((button) => button.addEventListener('click', () => updateEmployeeStatus(button.dataset.id, button.dataset.active === 'true')));
   $$('.edit-employee').forEach((button) => button.addEventListener('click', () => editEmployee(button.dataset.id)));
   $$('.delete-employee').forEach((button) => button.addEventListener('click', () => deleteEmployee(button.dataset.id)));
@@ -702,6 +725,18 @@ function renderEmployeeTable() {
     updateEmployeeSelectionControls();
   }));
   updateEmployeeSelectionControls();
+}
+
+function filteredEmployees() {
+  const query = $('#employeeDirectorySearch').value.trim().toLocaleLowerCase();
+  if (!query) return employees;
+  const digits = query.replace(/\D/g, '');
+  const phoneQuery = /^[+\d\s().-]+$/.test(query);
+  return employees.filter((employee) => (
+    [employee.name, employee.id, employee.email].some((value) => String(value || '').toLocaleLowerCase().includes(query))
+    || (phoneQuery && digits.length > 0 && String(employee.phone || '').replace(/\D/g, '').includes(digits))
+    || String(employee.phone || '').toLocaleLowerCase().includes(query)
+  ));
 }
 
 function editEmployee(employeeId) {
@@ -840,15 +875,17 @@ function clearEmployeeImport() {
 
 function updateEmployeeSelectionControls() {
   const count = selectedEmployees.size;
+  const visibleEmployees = filteredEmployees();
+  const selectedVisibleCount = visibleEmployees.filter((employee) => selectedEmployees.has(employee.id)).length;
   $('#employeeSelectionSummary').textContent = `${count} employee${count === 1 ? '' : 's'} selected`;
   $('#applyEmployeeBulkAction').disabled = count === 0;
-  $('#selectAllEmployees').disabled = employees.length === 0;
-  $('#selectAllEmployeesCheckbox').checked = employees.length > 0 && count === employees.length;
-  $('#selectAllEmployeesCheckbox').indeterminate = count > 0 && count < employees.length;
+  $('#selectAllEmployees').disabled = visibleEmployees.length === 0;
+  $('#selectAllEmployeesCheckbox').checked = visibleEmployees.length > 0 && selectedVisibleCount === visibleEmployees.length;
+  $('#selectAllEmployeesCheckbox').indeterminate = selectedVisibleCount > 0 && selectedVisibleCount < visibleEmployees.length;
 }
 
 function selectAllEmployeeRows() {
-  employees.forEach((employee) => selectedEmployees.add(employee.id));
+  filteredEmployees().forEach((employee) => selectedEmployees.add(employee.id));
   renderEmployeeTable();
 }
 
@@ -2211,6 +2248,7 @@ async function signOut() {
   clearEmployeeImport();
   updatePendingBadge(0);
   $('#loginForm').reset();
+  $('#employeeDirectorySearch').value = '';
   setLoginPasswordVisibility(false);
   setAuthMode(false);
   $('#loginError').textContent = '';
@@ -2369,6 +2407,7 @@ function attachEvents() {
   $('#formDialog').addEventListener('close', () => { $('#formDialogContent').onsubmit = null; });
   $('#signOutButton').addEventListener('click', signOut);
   $('#changePasswordButton').addEventListener('click', openPasswordChangeDialog);
+  $('#editAdminProfileButton').addEventListener('click', editAdminProfile);
   $('#themeToggleButton').addEventListener('click', toggleTheme);
   $('#addEmployeeButton').addEventListener('click', addEmployee);
   $('#importEmployeeRegisterButton').addEventListener('click', () => $('#employeeImportFile').click());
@@ -2386,8 +2425,10 @@ function attachEvents() {
   $('#confirmEmployeeImportButton').addEventListener('click', confirmEmployeeImport);
   $('#selectAllEmployees').addEventListener('click', selectAllEmployeeRows);
   $('#selectAllEmployeesCheckbox').addEventListener('change', () => {
-    if ($('#selectAllEmployeesCheckbox').checked) selectAllEmployeeRows();
-    else clearEmployeeSelection();
+    const visibleEmployees = filteredEmployees();
+    if ($('#selectAllEmployeesCheckbox').checked) visibleEmployees.forEach((employee) => selectedEmployees.add(employee.id));
+    else visibleEmployees.forEach((employee) => selectedEmployees.delete(employee.id));
+    renderEmployeeTable();
   });
   $('#clearEmployeeSelection').addEventListener('click', clearEmployeeSelection);
   $('#applyEmployeeBulkAction').addEventListener('click', applyBulkEmployeeAction);
@@ -2434,6 +2475,7 @@ function attachEvents() {
     $('#reviewDialogError').textContent = '';
   });
   $('#refreshResetRequestsButton').addEventListener('click', refreshPasswordResetRequests);
+  $('#employeeDirectorySearch').addEventListener('input', renderEmployeeTable);
   $('#searchInput').addEventListener('input', renderTodayTable);
   $('#statusFilter').addEventListener('change', renderTodayTable);
   $('#allSearchInput').addEventListener('input', () => {
