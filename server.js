@@ -21,6 +21,7 @@ const POSTGRES_TABLE = 'daymark_app_state';
 const SESSION_COOKIE = 'daymark_session';
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 const RESET_CODE_TTL_MS = 15 * 60 * 1000;
+const CHECKOUT_MINIMUM_DELAY_MS = 10 * 60 * 1000;
 const MAX_BODY_BYTES = 1_500_000;
 const PASSWORD_BYTES = 64;
 const SEED_LOCATIONS = [
@@ -56,7 +57,14 @@ let mutationQueue = Promise.resolve();
 let databaseRevision = 0;
 
 function emptyDatabase() {
-  return { users: [], records: [], customHolidays: [], passwordResetRequests: [], auditLog: [] };
+  return {
+    users: [],
+    records: [],
+    customHolidays: [],
+    passwordResetRequests: [],
+    auditLog: [],
+    employeeIdSequence: 0,
+  };
 }
 
 function validateDatabase(stored, source) {
@@ -67,6 +75,10 @@ function validateDatabase(stored, source) {
   for (const key of ['customHolidays', 'passwordResetRequests', 'auditLog']) {
     if (stored[key] === undefined) stored[key] = [];
     else if (!Array.isArray(stored[key])) throw new Error(`Database at ${source} has an invalid ${key} list.`);
+  }
+  if (stored.employeeIdSequence !== undefined
+    && (!Number.isSafeInteger(stored.employeeIdSequence) || stored.employeeIdSequence < 0)) {
+    throw new Error(`Database at ${source} has an invalid employee ID sequence.`);
   }
   return stored;
 }
@@ -177,6 +189,17 @@ function migrateDatabase() {
       changed = true;
     }
   }
+  const highestAssignedEmployeeId = [
+    ...database.users.filter((user) => user.role === 'employee').map((user) => user.id),
+    ...database.records.map((record) => record.employeeId),
+  ].reduce((max, id) => {
+    const match = /^YIT-ARA-(\d+)$/i.exec(String(id));
+    return match ? Math.max(max, Number(match[1])) : max;
+  }, 0);
+  if (!Number.isSafeInteger(database.employeeIdSequence) || database.employeeIdSequence < highestAssignedEmployeeId) {
+    database.employeeIdSequence = highestAssignedEmployeeId;
+    changed = true;
+  }
   return changed;
 }
 
@@ -266,6 +289,20 @@ function cleanText(value) {
   return value.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim();
 }
 
+function capitalizeFirstLetter(value) {
+  const firstCharacter = Array.from(value)[0] || '';
+  return firstCharacter.toLocaleUpperCase('en-IN') + value.slice(firstCharacter.length);
+}
+
+function normalizedEmployeeName(value) {
+  const name = cleanText(value).replace(/\s+/g, ' ');
+  return capitalizeFirstLetter(name);
+}
+
+function employeeFirstName(name) {
+  return capitalizeFirstLetter(name.trim().split(/\s+/)[0] || '');
+}
+
 function readRequestBody(request) {
   return new Promise((resolve, reject) => {
     let size = 0;
@@ -310,10 +347,16 @@ function sessionCookie(token, request, maxAge = SESSION_TTL_MS / 1000) {
 }
 
 function publicUser(user) {
-  return { id: user.id, name: user.name, username: user.username || null, role: user.role };
+  return {
+    id: user.id,
+    name: user.name,
+    username: user.username || null,
+    role: user.role,
+    mustChangePassword: user.role === 'employee' && user.mustChangePassword === true,
+  };
 }
 
-function requireRole(request, response, role) {
+function requireRole(request, response, role, { allowPasswordChange = false } = {}) {
   const auth = requestSession(request);
   if (!auth?.user) {
     sendJson(response, 401, { error: 'Please sign in again.' });
@@ -330,11 +373,34 @@ function requireRole(request, response, role) {
     sendJson(response, 403, { error: 'Administrator access is required for this action.' });
     return null;
   }
+  if (auth.user.role === 'employee' && auth.user.mustChangePassword && !allowPasswordChange) {
+    sendCodedError(response, 403, 'Update your temporary password before continuing.', 'PASSWORD_CHANGE_REQUIRED');
+    return null;
+  }
   return auth;
 }
 
 function cleanEmployee(user) {
-  return { id: user.id, name: user.name, active: user.active };
+  return {
+    id: user.id,
+    name: user.name,
+    phone: user.phone || '',
+    email: user.email || '',
+    address: user.address || '',
+    active: user.active,
+  };
+}
+
+function nextEmployeeId() {
+  const ids = [
+    ...database.users.filter((user) => user.role === 'employee').map((user) => user.id),
+    ...database.records.map((record) => record.employeeId),
+  ];
+  const highest = ids.reduce((max, id) => {
+    const match = /^YIT-ARA-(\d+)$/i.exec(String(id));
+    return match ? Math.max(max, Number(match[1])) : max;
+  }, database.employeeIdSequence || 0);
+  return `YIT-ARA-${String(highest + 1).padStart(3, '0')}`;
 }
 
 function allHolidays() {
@@ -430,6 +496,7 @@ function isStateMutationRequest(request, pathname) {
     '/api/setup',
     '/api/password-reset/request',
     '/api/password-reset/complete',
+    '/api/password/change',
     '/api/employees',
     '/api/holidays',
     '/api/attendance',
@@ -554,6 +621,30 @@ async function handleApiInternal(request, response, url) {
     return sendJson(response, 200, { message: 'Password changed. Sign in with the new password.' });
   }
 
+  if (request.method === 'POST' && pathname === '/api/password/change') {
+    const auth = requireRole(request, response, 'employee', { allowPasswordChange: true });
+    if (!auth) return;
+    const body = await readRequestBody(request);
+    if (!isObject(body) || Object.keys(body).some((key) => !['currentPassword', 'newPassword'].includes(key))
+      || typeof body.currentPassword !== 'string' || typeof body.newPassword !== 'string'
+      || body.newPassword.length < 8 || body.newPassword.length > 128) {
+      return sendCodedError(response, 400, 'Enter your current password and a new password with at least 8 characters.', 'INVALID_PASSWORD_CHANGE');
+    }
+    if (!(await verifyPassword(body.currentPassword, auth.user))) {
+      return sendCodedError(response, 400, 'Your current password is incorrect.', 'CURRENT_PASSWORD_INVALID');
+    }
+    if (body.currentPassword === body.newPassword) {
+      return sendCodedError(response, 400, 'Choose a new password that is different from your current password.', 'PASSWORD_UNCHANGED');
+    }
+    Object.assign(auth.user, await createPasswordRecord(body.newPassword));
+    auth.user.mustChangePassword = false;
+    for (const [token, session] of sessions) {
+      if (session.userId === auth.user.id && token !== auth.token) sessions.delete(token);
+    }
+    await saveDatabase();
+    return sendJson(response, 200, { user: publicUser(auth.user) });
+  }
+
   if (request.method === 'POST' && pathname === '/api/logout') {
     const auth = requestSession(request);
     if (auth) sessions.delete(auth.token);
@@ -561,7 +652,7 @@ async function handleApiInternal(request, response, url) {
   }
 
   if (request.method === 'GET' && pathname === '/api/me') {
-    const auth = requireRole(request, response);
+    const auth = requireRole(request, response, null, { allowPasswordChange: true });
     if (!auth) return;
     return sendJson(response, 200, { user: publicUser(auth.user) });
   }
@@ -926,18 +1017,52 @@ async function handleApiInternal(request, response, url) {
     const auth = requireRole(request, response, 'admin');
     if (!auth) return;
     const body = await readRequestBody(request);
-    const id = String(body.id || '').trim();
-    const name = String(body.name || '').trim();
-    const password = String(body.password || '');
-    if (!/^[A-Za-z0-9_-]{2,24}$/.test(id) || name.length < 2 || password.length < 8) {
-      return sendJson(response, 400, { error: 'Enter a name, an ID (2–24 letters or numbers), and a password of at least 8 characters.' });
+    if (!isObject(body) || Object.keys(body).some((key) => !['employeeId', 'name', 'phone', 'email', 'address'].includes(key))
+      || ['employeeId', 'name', 'phone', 'email', 'address'].some((key) => typeof body[key] !== 'string')) {
+      return sendCodedError(response, 400, 'Enter an employee name, phone, email, and address.', 'INVALID_EMPLOYEE');
     }
-    if (database.users.some((user) => user.id.toLowerCase() === id.toLowerCase())) return sendJson(response, 409, { error: 'That employee ID is already in use.' });
-    const passwordRecord = await createPasswordRecord(password);
-    const employee = { id, name, role: 'employee', active: true, ...passwordRecord, createdAt: new Date().toISOString() };
+    const name = normalizedEmployeeName(body.name);
+    const phone = cleanText(body.phone);
+    const email = cleanText(body.email).toLowerCase();
+    const address = cleanText(body.address);
+    const phoneDigits = phone.replace(/\D/g, '');
+    if (name.length < 2 || name.length > 80
+      || phone.length > 25 || !/^[+0-9\s().-]+$/.test(phone) || phoneDigits.length < 7 || phoneDigits.length > 15
+      || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+      || address.length < 3 || address.length > 250) {
+      return sendCodedError(response, 400, 'Enter a valid name, phone number, email address, and address.', 'INVALID_EMPLOYEE');
+    }
+    if (database.users.some((user) => user.role === 'employee' && user.email?.toLowerCase() === email)) {
+      return sendCodedError(response, 409, 'An employee already uses that email address.', 'DUPLICATE_EMAIL');
+    }
+    const id = nextEmployeeId();
+    if (body.employeeId !== id) {
+      return sendCodedError(response, 409, 'The next employee ID changed. Review the updated ID and submit again.', 'EMPLOYEE_ID_CHANGED', { employeeId: id });
+    }
+    const initialPassword = `${employeeFirstName(name)}@123`;
+    const passwordRecord = await createPasswordRecord(initialPassword);
+    const employee = {
+      id,
+      name,
+      phone,
+      email,
+      address,
+      role: 'employee',
+      active: true,
+      mustChangePassword: true,
+      ...passwordRecord,
+      createdAt: new Date().toISOString(),
+    };
+    database.employeeIdSequence = Number(id.slice('YIT-ARA-'.length));
     database.users.push(employee);
     await saveDatabase();
-    return sendJson(response, 201, { employee: cleanEmployee(employee) });
+    return sendJson(response, 201, { employee: cleanEmployee(employee), initialPassword });
+  }
+
+  if (request.method === 'GET' && pathname === '/api/employees/next-id') {
+    const auth = requireRole(request, response, 'admin');
+    if (!auth) return;
+    return sendJson(response, 200, { id: nextEmployeeId() });
   }
 
   const employeeMatch = pathname.match(/^\/api\/employees\/([^/]+)$/);
@@ -1017,7 +1142,8 @@ async function handleApiInternal(request, response, url) {
       return sendCodedError(response, 400, 'Location accuracy was not available. Try again.', 'ACCURACY_REQUIRED');
     }
 
-    const timestamp = kolkataTimestamp();
+    const now = Date.now();
+    const timestamp = kolkataTimestamp(new Date(now));
     const dayOfWeek = new Date(`${timestamp.date}T00:00:00Z`).getUTCDay();
     const holiday = allHolidays().find((item) => item.date === timestamp.date);
     const specialDayReviewReason = body.action === 'check-in'
@@ -1029,6 +1155,23 @@ async function handleApiInternal(request, response, url) {
     } else {
       if (!record?.checkIn) return sendJson(response, 409, { error: 'Check in before checking out.' });
       if (record.checkOut) return sendJson(response, 409, { error: 'You have already checked out today.' });
+      const checkInTime = Date.parse(record.checkIn.iso);
+      // Older punches may lack an ISO timestamp, so enforce the wait when it can be verified.
+      if (Number.isFinite(checkInTime)) {
+        const remainingMs = checkInTime + CHECKOUT_MINIMUM_DELAY_MS - now;
+        if (remainingMs > 0) {
+          return sendCodedError(
+            response,
+            409,
+            'You can sign out 10 minutes after signing in.',
+            'CHECKOUT_TOO_SOON',
+            {
+              checkOutAvailableAt: new Date(checkInTime + CHECKOUT_MINIMUM_DELAY_MS).toISOString(),
+              retryAfterSeconds: Math.ceil(remainingMs / 1000),
+            },
+          );
+        }
+      }
     }
 
     const boundary = findActiveLocation(latitude, longitude);

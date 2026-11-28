@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const net = require('node:net');
@@ -110,17 +111,30 @@ async function createAdmin(app) {
 }
 
 async function createEmployee(app, adminCookie, id = 'EMP-001') {
+  const { id: employeeId } = (await app.request('/api/employees/next-id', { cookie: adminCookie })).payload;
   const created = await app.request('/api/employees', {
     method: 'POST',
     cookie: adminCookie,
-    body: { id, name: `Employee ${id}`, password: 'employee-password-123' },
+    body: {
+      employeeId,
+      name: `Employee ${id}`,
+      phone: '+91 98765 43210',
+      email: `employee-${id.toLowerCase()}@example.test`,
+      address: 'Test address, Agartala',
+    },
   });
   assert.equal(created.status, 201);
   const login = await app.request('/api/login', {
     method: 'POST',
-    body: { username: id, password: 'employee-password-123', role: 'employee' },
+    body: { username: created.payload.employee.id, password: created.payload.initialPassword, role: 'employee' },
   });
   assert.equal(login.status, 200);
+  const passwordChange = await app.request('/api/password/change', {
+    method: 'POST',
+    cookie: login.cookie,
+    body: { currentPassword: created.payload.initialPassword, newPassword: 'employee-password-123' },
+  });
+  assert.equal(passwordChange.status, 200);
   return login.cookie;
 }
 
@@ -203,6 +217,7 @@ test('startup migration seeds once, assigns legacy record ids, preserves punches
 
   const adminCookie = await createAdmin(app);
   const pending = await app.request('/api/admin/attendance/pending', { cookie: adminCookie });
+
   assert.equal(pending.payload.count, 0);
   const deactivated = await app.request('/api/admin/locations/attendance-site-1', {
     method: 'PATCH',
@@ -219,6 +234,185 @@ test('startup migration seeds once, assigns legacy record ids, preserves punches
   assert.equal(afterRestart.locations.find((location) => location.id === 'attendance-site-1').active, false);
   assert.deepEqual(afterRestart.records[0].checkIn, oldPunch);
   assert.equal(afterRestart.auditLog.filter((entry) => entry.action === 'system.migrate_locations').length, 1);
+});
+
+test('employee creation assigns sequential IDs and forces a current-password change at first sign-in', async (t) => {
+  await withServer(t, async (app, dataDirectory) => {
+    const adminCookie = await createAdmin(app);
+    const firstId = (await app.request('/api/employees/next-id', { cookie: adminCookie })).payload.id;
+    assert.equal(firstId, 'YIT-ARA-001');
+    const created = await app.request('/api/employees', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: {
+        employeeId: firstId,
+        name: 'subradeep Das',
+        phone: '+91 98765 43210',
+        email: 'subradeep@example.test',
+        address: 'Agartala, Tripura',
+      },
+    });
+    assert.equal(created.status, 201);
+    assert.equal(created.payload.employee.id, 'YIT-ARA-001');
+    assert.equal(created.payload.employee.name, 'Subradeep Das');
+    assert.equal(created.payload.employee.phone, '+91 98765 43210');
+    assert.equal(created.payload.employee.email, 'subradeep@example.test');
+    assert.equal(created.payload.employee.address, 'Agartala, Tripura');
+    assert.equal(created.payload.initialPassword, 'Subradeep@123');
+
+    const staleId = await app.request('/api/employees', {
+      method: 'POST',
+      cookie: adminCookie,
+      body: {
+        employeeId: firstId,
+        name: 'Another Person',
+        phone: '9876543210',
+        email: 'another@example.test',
+        address: 'Agartala',
+      },
+    });
+    assert.equal(staleId.status, 409);
+    assert.equal(staleId.payload.code, 'EMPLOYEE_ID_CHANGED');
+    assert.equal(staleId.payload.employeeId, 'YIT-ARA-002');
+
+    for (const [name, email] of [['Rina Two', 'rina@example.test'], ['Bikash Three', 'bikash@example.test']]) {
+      const { id } = (await app.request('/api/employees/next-id', { cookie: adminCookie })).payload;
+      const next = await app.request('/api/employees', {
+        method: 'POST',
+        cookie: adminCookie,
+        body: { employeeId: id, name, phone: '9876543210', email, address: 'Agartala' },
+      });
+      assert.equal(next.status, 201);
+    }
+    const deletedUnusedAccount = await app.request('/api/employees/YIT-ARA-003', {
+      method: 'DELETE',
+      cookie: adminCookie,
+    });
+    assert.equal(deletedUnusedAccount.status, 200);
+    assert.deepEqual((await app.request('/api/employees/next-id', { cookie: adminCookie })).payload, { id: 'YIT-ARA-004' });
+
+    const login = await app.request('/api/login', {
+      method: 'POST',
+      body: { username: 'YIT-ARA-001', password: 'Subradeep@123', role: 'employee' },
+    });
+    assert.equal(login.status, 200);
+    assert.equal(login.payload.user.mustChangePassword, true);
+    assert.equal((await app.request('/api/bootstrap', { cookie: login.cookie })).payload.code, 'PASSWORD_CHANGE_REQUIRED');
+    assert.equal((await app.request('/api/employees/next-id', { cookie: login.cookie })).status, 403);
+
+    const wrongPassword = await app.request('/api/password/change', {
+      method: 'POST',
+      cookie: login.cookie,
+      body: { currentPassword: 'wrong-password', newPassword: 'new-secure-password' },
+    });
+    assert.equal(wrongPassword.status, 400);
+    assert.equal(wrongPassword.payload.code, 'CURRENT_PASSWORD_INVALID');
+    const changed = await app.request('/api/password/change', {
+      method: 'POST',
+      cookie: login.cookie,
+      body: { currentPassword: 'Subradeep@123', newPassword: 'new-secure-password' },
+    });
+    assert.equal(changed.status, 200);
+    assert.equal(changed.payload.user.mustChangePassword, false);
+    assert.equal((await app.request('/api/bootstrap', { cookie: login.cookie })).status, 200);
+    assert.equal((await app.request('/api/login', {
+      method: 'POST',
+      body: { username: 'YIT-ARA-001', password: 'Subradeep@123', role: 'employee' },
+    })).status, 401);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dataDirectory, 'attendance.json'), 'utf8')).employeeIdSequence, 3);
+  });
+});
+
+test('check-out is rejected by the server until ten minutes after check-in', async (t) => {
+  const password = 'existing-password';
+  const salt = crypto.randomBytes(16).toString('hex');
+  const passwordHash = crypto.scryptSync(password, salt, 64).toString('hex');
+  const checkInAt = new Date(Date.now() - 2 * 60 * 1000);
+  const employee = {
+    id: 'YIT-ARA-001',
+    name: 'Existing Employee',
+    role: 'employee',
+    active: true,
+    salt,
+    passwordHash,
+    createdAt: checkInAt.toISOString(),
+  };
+  await withServer(t, async (app) => {
+    const login = await app.request('/api/login', {
+      method: 'POST',
+      body: { username: employee.id, password, role: 'employee' },
+    });
+    assert.equal(login.status, 200);
+    const tooSoon = await app.request('/api/attendance', {
+      method: 'POST',
+      cookie: login.cookie,
+      body: attendanceBody('check-out'),
+    });
+    assert.equal(tooSoon.status, 409);
+    assert.equal(tooSoon.payload.code, 'CHECKOUT_TOO_SOON');
+    assert.equal(tooSoon.payload.checkOutAvailableAt, new Date(checkInAt.getTime() + 10 * 60 * 1000).toISOString());
+    assert.ok(tooSoon.payload.retryAfterSeconds > 0 && tooSoon.payload.retryAfterSeconds <= 600);
+  }, {
+    users: [employee],
+    records: [{
+      id: 'existing-record',
+      employeeId: employee.id,
+      employeeName: employee.name,
+      date: currentKolkataDate(),
+      status: 'On time',
+      checkIn: { time: '03:00 pm', iso: checkInAt.toISOString(), photo: PHOTO },
+      checkOut: null,
+    }],
+  });
+});
+
+test('check-out still applies field-boundary review after the minimum interval', async (t) => {
+  const password = 'existing-password';
+  const salt = crypto.randomBytes(16).toString('hex');
+  const passwordHash = crypto.scryptSync(password, salt, 64).toString('hex');
+  const checkInAt = new Date(Date.now() - 11 * 60 * 1000);
+  const employee = {
+    id: 'YIT-ARA-001',
+    name: 'Existing Employee',
+    role: 'employee',
+    active: true,
+    salt,
+    passwordHash,
+    createdAt: checkInAt.toISOString(),
+  };
+  await withServer(t, async (app) => {
+    const login = await app.request('/api/login', {
+      method: 'POST',
+      body: { username: employee.id, password, role: 'employee' },
+    });
+    const outside = await app.request('/api/attendance', {
+      method: 'POST',
+      cookie: login.cookie,
+      body: attendanceBody('check-out', OUTSIDE),
+    });
+    assert.equal(outside.status, 403);
+    assert.equal(outside.payload.code, 'OUTSIDE_BOUNDARY');
+    const field = await app.request('/api/attendance', {
+      method: 'POST',
+      cookie: login.cookie,
+      body: attendanceBody('check-out', OUTSIDE, { clientFieldRequest: true, fieldReason: 'Client site visit' }),
+    });
+    assert.equal(field.status, 201);
+    assert.equal(field.payload.record.checkOut.mode, 'field');
+    assert.equal(field.payload.record.checkOut.reviewStatus, 'pending');
+    assert.equal(field.payload.record.checkOut.fieldReason, 'Client site visit');
+  }, {
+    users: [employee],
+    records: [{
+      id: 'existing-record',
+      employeeId: employee.id,
+      employeeName: employee.name,
+      date: currentKolkataDate(),
+      status: 'On time',
+      checkIn: { time: '02:00 pm', iso: checkInAt.toISOString(), photo: PHOTO },
+      checkOut: null,
+    }],
+  });
 });
 
 test('location routes validate, serialize changes, audit changes, and enforce admin roles', async (t) => {
@@ -386,26 +580,10 @@ test('attendance uses active boundaries, validates field requests, and evaluates
       cookie: employeeCookie,
       body: attendanceBody('check-out', OUTSIDE),
     });
-    assert.equal(outsideCheckOut.status, 403);
-    assert.equal(outsideCheckOut.payload.code, 'OUTSIDE_BOUNDARY');
-    assert.equal(outsideCheckOut.payload.nearestLocation.name, 'Attendance site 1');
-    assert.equal(typeof outsideCheckOut.payload.nearestLocation.distanceMeters, 'number');
+    assert.equal(outsideCheckOut.status, 409);
+    assert.equal(outsideCheckOut.payload.code, 'CHECKOUT_TOO_SOON');
     const unchanged = await app.request('/api/bootstrap', { cookie: employeeCookie });
     assert.equal(unchanged.payload.records[0].checkOut, null);
-
-    const fieldCheckOut = await app.request('/api/attendance', {
-      method: 'POST',
-      cookie: employeeCookie,
-      body: attendanceBody('check-out', OUTSIDE, { fieldRequest: true, fieldReason: 'Client visit\n' }),
-    });
-    assert.equal(fieldCheckOut.status, 201);
-    const checkout = fieldCheckOut.payload.record.checkOut;
-    assert.equal(checkout.mode, 'field');
-    assert.equal(checkout.reviewStatus, 'pending');
-    assert.equal(checkout.fieldReason, 'Client visit');
-    assert.equal(checkout.nearestLocationId, 'attendance-site-1');
-    assert.equal(checkout.locationId, null);
-    assert.equal(checkout.review, null);
 
     const missingAccuracyEmployee = await createEmployee(app, adminCookie, 'EMP-NO-ACC');
     const missingAccuracy = await app.request('/api/attendance', {
@@ -476,6 +654,7 @@ test('field review is one-way, audited, and exposed with role-filtered bootstrap
   await withServer(t, async (app) => {
     const adminCookie = await createAdmin(app);
     const employeeCookie = await createEmployee(app, adminCookie, 'EMP-REVIEW');
+    const employeeId = (await app.request('/api/me', { cookie: employeeCookie })).payload.user.id;
     const created = await app.request('/api/attendance', {
       method: 'POST',
       cookie: employeeCookie,
@@ -534,7 +713,7 @@ test('field review is one-way, audited, and exposed with role-filtered bootstrap
     assert.deepEqual(employeeBootstrap.payload.employees, []);
     assert.deepEqual(employeeBootstrap.payload.passwordResetRequests, []);
     assert.equal(employeeBootstrap.payload.records.length, 1);
-    assert.ok(employeeBootstrap.payload.records.every((record) => record.employeeId === 'EMP-REVIEW'));
+    assert.ok(employeeBootstrap.payload.records.every((record) => record.employeeId === employeeId));
     assert.ok(employeeBootstrap.payload.locations.every((location) => !Object.hasOwn(location, 'latitude')
       && !Object.hasOwn(location, 'longitude')));
     const adminBootstrap = await app.request('/api/bootstrap', { cookie: adminCookie });
@@ -564,7 +743,7 @@ test('field review is one-way, audited, and exposed with role-filtered bootstrap
     assert.equal(audit.status, 200);
     assert.ok(audit.payload.entries.some((entry) => entry.action === 'attendance.approve'
       && entry.actorName === 'Phase Admin' && entry.actorId === adminBootstrap.payload.user.id
-      && entry.summary.includes('EMP-REVIEW')));
+      && entry.summary.includes(employeeId)));
     assert.equal((await app.request('/api/admin/audit?limit=501', { cookie: adminCookie })).status, 400);
     for (const method of ['DELETE', 'PUT', 'PATCH']) {
       assert.equal((await app.request('/api/admin/audit', { method, cookie: adminCookie })).status, 404);
@@ -603,8 +782,8 @@ test('Sunday and holiday check-ins require review and pending punches support at
       cookie: officeEmployee,
       body: attendanceBody('check-out'),
     });
-    assert.equal(checkOut.status, 201);
-    assert.equal(checkOut.payload.record.checkOut.reviewStatus, 'verified');
+    assert.equal(checkOut.status, 409);
+    assert.equal(checkOut.payload.code, 'CHECKOUT_TOO_SOON');
 
     const fieldEmployee = await createEmployee(app, adminCookie, 'EMP-BULK-FIELD');
     const fieldCheckIn = await app.request('/api/attendance', {
@@ -642,7 +821,7 @@ test('Sunday and holiday check-ins require review and pending punches support at
     assert.equal((await app.request('/api/admin/attendance/pending', { cookie: adminCookie })).payload.count, 0);
     const employeeBootstrap = await app.request('/api/bootstrap', { cookie: officeEmployee });
     assert.equal(employeeBootstrap.payload.records[0].checkIn.reviewStatus, 'approved');
-    assert.equal(employeeBootstrap.payload.records[0].checkOut.reviewStatus, 'verified');
+    assert.equal(employeeBootstrap.payload.records[0].checkOut, null);
   });
 });
 
@@ -779,6 +958,9 @@ test('local UI and Leaflet assets are served with the required CSP', async (t) =
     assert.equal(page.status, 200);
     const markup = await page.text();
     assert.match(markup, /id="toggleLoginPassword"/);
+    assert.match(markup, /id="passwordChangeForm"/);
+    assert.match(markup, /id="attendanceActionButton"/);
+    assert.doesNotMatch(markup, /id="checkInButton"|id="checkOutButton"/);
     assert.match(markup, /id="deleteSelectedRecordsButton"/);
     assert.match(markup, /id="applyEmployeeBulkAction"/);
     assert.match(markup, /id="bulkApproveReviews"/);

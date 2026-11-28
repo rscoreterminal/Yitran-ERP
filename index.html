@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#eef4f9">
     <link rel="icon" type="image/png" href="assets/yitran-logo-light.png">
-    <title>Yitran — Employee Attendance</title>
+    <title>Yitran ERP</title>
     <script src="theme-init.js"></script>
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800;900&family=Space+Grotesk:wght@500;600;700&display=swap">
     <link rel="stylesheet" href="styles.css">
@@ -82,6 +82,17 @@
             <button class="button primary auth-submit" type="submit">Sign in</button>
             <p class="form-error" id="loginError" role="alert"></p>
             <button class="text-button auth-link" id="forgotPasswordButton" type="button">Forgot your password?</button>
+          </form>
+          <form id="passwordChangeForm" class="auth-form" hidden>
+            <p class="setup-note" id="passwordChangeNotice">For your security, update the temporary password before continuing.</p>
+            <label class="field-label" for="currentPassword">Current password</label>
+            <input class="input" id="currentPassword" type="password" autocomplete="current-password" required>
+            <label class="field-label" for="newPassword">New password (at least 8 characters)</label>
+            <input class="input" id="newPassword" type="password" minlength="8" maxlength="128" autocomplete="new-password" required>
+            <label class="field-label" for="confirmNewPassword">Confirm new password</label>
+            <input class="input" id="confirmNewPassword" type="password" minlength="8" maxlength="128" autocomplete="new-password" required>
+            <button class="button primary auth-submit" type="submit">Update password</button>
+            <p class="form-error" id="passwordChangeError" role="alert"></p>
           </form>
           <form id="forgotPasswordForm" class="auth-form" hidden>
             <label class="field-label" for="resetEmployeeId">Employee ID</label>
@@ -170,9 +181,8 @@
                       <div><span>Check-out time</span><strong id="checkOutTime">Not checked out</strong></div>
                     </div>
 
-                    <div class="capture-buttons">
-                      <button class="button primary" id="checkInButton"><svg class="icon" aria-hidden="true"><use href="#i-camera"></use></svg> Check in with photo</button>
-                      <button class="button" id="checkOutButton"><svg class="icon" aria-hidden="true"><use href="#i-camera"></use></svg> Check out with photo</button>
+                    <div class="attendance-action-wrap">
+                      <button class="button primary attendance-action-button" id="attendanceActionButton" type="button"><svg class="icon" aria-hidden="true"><use href="#i-camera"></use></svg><span id="attendanceActionLabel">Sign in</span></button>
                     </div>
                     <p class="privacy-note">Your camera opens when you record attendance. Photos must be taken live; uploads are not accepted.</p>
                   </div>
@@ -194,7 +204,7 @@
 
           <section class="page" id="attendance"><div class="page-heading"><div><p class="eyebrow">ATTENDANCE RECORDS</p><h1>Attendance</h1><p class="subheading" id="attendancePageDescription">Review employee check-in and check-out records.</p></div><button class="button" id="exportAllButton"><svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg> Export report</button></div><section class="panel"><div class="panel-heading records-toolbar"><div><h2 id="allRecordsTitle">All attendance records</h2><span class="muted" id="allRecordCount"></span></div><div class="table-tools records-filters"><input class="input search-input admin-only" id="allSearchInput" placeholder="Search employees" aria-label="Search employees"><label class="date-filter"><span>From</span><input class="input" id="recordFromDate" type="date" aria-label="From date"></label><label class="date-filter"><span>To</span><input class="input" id="recordToDate" type="date" aria-label="To date"></label><button class="text-button" id="clearRecordFilters" type="button">Clear filters</button></div></div><div class="bulk-toolbar admin-only"><span id="attendanceSelectionSummary">0 records selected. Choose an inclusive date range before deleting.</span><div><button class="text-button" id="clearAttendanceSelection" type="button">Clear selection</button><button class="button danger-button" id="deleteSelectedRecordsButton" type="button" disabled>Delete selected</button></div></div><div class="table-scroll"><table><thead><tr><th class="admin-only"><input id="selectAllAttendanceRecords" type="checkbox" aria-label="Select all visible attendance records"></th><th>Date</th><th>Employee</th><th>Check-in</th><th>Check-out</th><th>Attendance status</th><th>Photos</th></tr></thead><tbody id="allRows"></tbody></table></div></section></section>
 
-          <section class="page admin-only" id="employees"><div class="page-heading"><div><p class="eyebrow">YOUR TEAM</p><h1>Employees</h1><p class="subheading">Manage employee accounts and view today’s attendance activity.</p></div><button class="button primary" id="addEmployeeButton"><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg> Add employee</button></div><section class="panel"><div class="panel-heading employee-toolbar"><div><h2>Employee directory</h2><span class="muted" id="employeeSummary"></span></div><div class="bulk-toolbar"><span id="employeeSelectionSummary">0 employees selected</span><button class="text-button" id="selectAllEmployees" type="button">Select all</button><button class="text-button" id="clearEmployeeSelection" type="button">Clear selection</button><select class="input" id="employeeBulkAction" aria-label="Action for selected employees"><option value="activate">Activate</option><option value="deactivate">Deactivate</option><option value="delete">Delete accounts</option></select><button class="button primary" id="applyEmployeeBulkAction" type="button" disabled>Apply</button></div></div><div class="table-scroll"><table><thead><tr><th><input id="selectAllEmployeesCheckbox" type="checkbox" aria-label="Select all employees"></th><th>Employee</th><th>Employee ID</th><th>Check-in</th><th>Check-out</th><th>Account status</th><th>Actions</th></tr></thead><tbody id="employeeRows"></tbody></table></div></section></section>
+          <section class="page admin-only" id="employees"><div class="page-heading"><div><p class="eyebrow">YOUR TEAM</p><h1>Employees</h1><p class="subheading">Manage employee accounts and view today’s attendance activity.</p></div><button class="button primary" id="addEmployeeButton"><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg> Add employee</button></div><section class="panel"><div class="panel-heading employee-toolbar"><div><h2>Employee directory</h2><span class="muted" id="employeeSummary"></span></div><div class="bulk-toolbar"><span id="employeeSelectionSummary">0 employees selected</span><button class="text-button" id="selectAllEmployees" type="button">Select all</button><button class="text-button" id="clearEmployeeSelection" type="button">Clear selection</button><select class="input" id="employeeBulkAction" aria-label="Action for selected employees"><option value="activate">Activate</option><option value="deactivate">Deactivate</option><option value="delete">Delete accounts</option></select><button class="button primary" id="applyEmployeeBulkAction" type="button" disabled>Apply</button></div></div><div class="table-scroll"><table><thead><tr><th><input id="selectAllEmployeesCheckbox" type="checkbox" aria-label="Select all employees"></th><th>Employee details</th><th>Employee ID</th><th>Check-in</th><th>Check-out</th><th>Account status</th><th>Actions</th></tr></thead><tbody id="employeeRows"></tbody></table></div></section></section>
 
           <section class="page admin-only" id="holidays"><div class="page-heading"><div><p class="eyebrow">PLAN AHEAD</p><h1>Holidays & Sundays</h1><p class="subheading">The 2026 Tripura State and Central Government holiday calendars are included. Holiday dates are highlighted below.</p></div><button class="button primary" id="addHolidayButton"><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg> Add holiday</button></div><div class="holiday-sources"><strong>Included calendars</strong><span>Tripura State public holidays</span><span>Central Government compulsory holidays for Tripura offices</span><small>Holidays on the same date are grouped together. Restricted Central holidays are optional and are not automatically treated as company days off.</small></div><div class="columns"><section class="panel"><div class="panel-heading"><h2>Holiday calendar</h2><span class="muted">Applies to all employees</span></div><div class="events-list holiday-list" id="holidayRows"></div></section><section class="panel sunday-panel"><div class="panel-heading"><h2>Weekly day off</h2></div><div class="panel-body"><div class="info-note"><strong>Sundays are standard weekly days off.</strong><br>They appear in the calendar and are excluded from the “not yet checked in” count.</div><p class="muted paragraph">Attendance can still be recorded on Sundays when employees are scheduled to work.</p></div></section></div></section>
 

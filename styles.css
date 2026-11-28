@@ -175,8 +175,12 @@ h1 { margin-bottom: 0; font: 700 32px var(--font-heading); letter-spacing: -1.3p
 .shift-times span, .shift-times strong { display: block; }
 .shift-times span { margin-bottom: 7px; color: var(--muted); font-size: 12px; }
 .shift-times strong { font-size: 14px; }
-.capture-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 11px; }
-.capture-buttons .button { min-height: 48px; padding-inline: 10px; font-size: 13px; }
+.attendance-action-wrap { margin-top: 6px; }
+.attendance-action-button { display: flex; width: 100%; min-height: 54px; align-items: center; justify-content: center; gap: 10px; border-radius: 12px; font-size: 14px; }
+.attendance-action-button .icon { width: 19px; height: 19px; }
+.employee-profile-details { display: grid; gap: 4px; min-width: 180px; }
+.employee-profile-details strong { color: var(--text); font-size: 12px; }
+.employee-profile-details small { color: var(--muted); font-size: 10px; font-weight: 400; line-height: 1.4; overflow-wrap: anywhere; }
 .privacy-note { margin: 12px 0 0; color: var(--muted); text-align: center; font-size: 12px; line-height: 1.55; }
 .table-tools { display: flex; align-items: center; gap: 9px; }
 .search-input { width: 190px; min-height: 42px; font-size: 13px; }
@@ -329,7 +333,6 @@ td.name { font-weight: 600; }
   .records-panel .panel-heading { align-items: flex-start; flex-wrap: wrap; }
   .table-tools { width: 100%; flex-wrap: wrap; }
   .search-input { width: auto; flex: 1 1 160px; }
-  .capture-buttons { grid-template-columns: 1fr; }
   .shift-times { gap: 8px; }
   .shift-times div { padding: 11px; }
   .records-toolbar > div:first-child { width: 100%; justify-content: space-between; }

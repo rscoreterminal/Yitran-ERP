@@ -14,11 +14,11 @@ Do not use VS Code’s generic **Run Code** button on `index.html` or `app.js`; 
 4. Or double-click `start.bat` from File Explorer; it starts the server and opens your browser.
 5. You can also run `node server.js` in the terminal, then open [http://localhost:3000](http://localhost:3000).
 6. On first use, create the administrator name, username (or email address), and password.
-7. Sign in as administrator and create each employee with a name, employee ID, and password.
+7. Sign in as administrator and add employees with their name, phone, email, and address. The system assigns the next `YIT-ARA-NNN` employee ID and generates an initial password in the form `Firstname@123`.
 
 Run the integration tests with `npm test`.
 
-Employees sign in with their employee ID and password. Admins sign in with their admin username or email address and password. Employee accounts cannot access employee management, holiday editing, location controls, field review, or audit history. The server also checks roles for those actions, even if someone changes the page in their browser.
+Employees sign in with their employee ID and password. Admins sign in with their admin username or email address and password. A new employee must change the initial password using that current password before the server allows access to attendance or other workspace data. Employee accounts cannot access employee management, holiday editing, location controls, field review, or audit history. The server also checks roles for those actions, even if someone changes the page in their browser.
 
 The sign-in page has separate employee and administrator options. Only administrators receive the employee register and all attendance records. Employees receive their own attendance history only. The administrator can activate or deactivate employee accounts, or delete an account while keeping its attendance history in reports.
 
@@ -28,7 +28,7 @@ On first startup, the two original 500 m Agartala sites are migrated into the pe
 
 Administrators can click the map to set a centre or type coordinates directly. Leaflet is served locally from `assets/leaflet/`; map imagery is provided by OpenStreetMap at `tile.openstreetmap.org`, so map tiles require an internet connection and are subject to [OpenStreetMap's tile usage policy](https://operations.osmfoundation.org/policies/tiles/).
 
-The employee signs in, starts check-in or check-out, grants camera and location access, then takes a selfie. The page has no file picker or gallery upload control. Each punch is checked independently against all active locations. Inside a boundary it is normally marked **Office / Verified**. A check-in on Sunday or a configured holiday is **Pending** administrator review, including when it is inside an office boundary; check-out is not automatically queued for those days. Outside every active boundary, the employee may submit a reason (10–300 characters) as **Field / Pending**. Administrators review the selfie, map pin, nearest office, distance, and reason where applicable, then approve or reject (with a required comment for rejection). The employee sees the punch's current status. Check-out is available only after check-in.
+The employee signs in, then uses one attendance button: it shows **Sign in** before the first punch and **Sign out** after check-in. After signing in, a visible countdown keeps sign-out disabled for 10 minutes; the server independently rejects early sign-out attempts. The employee grants camera and location access, then takes a selfie. The page has no file picker or gallery upload control. Each punch is checked independently against all active locations. Inside a boundary it is normally marked **Office / Verified**. A check-in on Sunday or a configured holiday is **Pending** administrator review, including when it is inside an office boundary; check-out is not automatically queued for those days. Outside every active boundary, the employee may submit a reason (10–300 characters) as **Field / Pending**. Administrators review the selfie, map pin, nearest office, distance, and reason where applicable, then approve or reject (with a required comment for rejection). The employee sees the punch's current status.
 
 Each punch stores its selfie, India Standard Time timestamp, coordinates, GPS accuracy, nearest location, distance, mode, and review status. Reports include mode, review status, reviewer, review time and comment, field reason, and accuracy.
 
@@ -38,7 +38,7 @@ Signed-in workspaces check for saved changes every 15 seconds and refresh when t
 
 An employee selects **Forgot employee password?**, enters their employee ID, and requests a reset code. The code appears only in the signed-in administrator's app under **Employee password reset requests**. The administrator shares the code privately with the employee; the employee enters it with a new password. Codes expire after 15 minutes and allow up to five attempts. The app does not send SMS or email; the administrator passes the code to the employee.
 
-Employee accounts receive only their own attendance records from the server. Employee lists, employee IDs, and reset codes are returned only to an administrator session. Passwords are never displayed in the employee list.
+Employee accounts receive only their own identity and attendance records from the server. The employee directory (including contact details) and reset codes are returned only to an administrator session. Passwords are never displayed in the employee list; an initial password is shown once when the account is created.
 
 Administrators also have a read-only audit activity list for location changes and field attendance decisions. New administrative routes are role-protected on the server, independently of navigation visibility.
 

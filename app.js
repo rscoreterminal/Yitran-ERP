@@ -6,6 +6,7 @@ const cameraDialog = $('#cameraDialog');
 const cameraVideo = $('#cameraVideo');
 const capturedImage = $('#capturedImage');
 const cameraPlaceholder = $('#cameraPlaceholder');
+const CHECKOUT_MINIMUM_DELAY_MS = 10 * 60 * 1000;
 
 let currentUser = null;
 let loginRole = 'employee';
@@ -120,6 +121,16 @@ function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, (character) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   })[character]);
+}
+
+function capitalizeFirstLetter(value) {
+  const firstCharacter = Array.from(value)[0] || '';
+  return firstCharacter.toLocaleUpperCase('en-IN') + value.slice(firstCharacter.length);
+}
+
+function employeeFirstName(name) {
+  const firstName = name.trim().replace(/\s+/g, ' ').split(' ')[0] || '';
+  return capitalizeFirstLetter(firstName);
 }
 
 function punchState(punch) {
@@ -275,6 +286,7 @@ function setAuthMode(needsSetup) {
   $('#appRoot').hidden = true;
   $('#setupForm').hidden = !needsSetup;
   $('#loginForm').hidden = needsSetup;
+  $('#passwordChangeForm').hidden = true;
   $('#loginRoleSwitch').hidden = needsSetup;
   $('#forgotPasswordForm').hidden = true;
   $('#forgotPasswordButton').hidden = needsSetup;
@@ -314,6 +326,23 @@ function setLoginPasswordVisibility(visible) {
   button.querySelector('use').setAttribute('href', visible ? '#i-eye-off' : '#i-eye');
 }
 
+function showPasswordChangeScreen() {
+  $('#authScreen').hidden = false;
+  $('#appRoot').hidden = true;
+  $('#setupForm').hidden = true;
+  $('#loginForm').hidden = true;
+  $('#forgotPasswordForm').hidden = true;
+  $('#loginRoleSwitch').hidden = true;
+  $('#forgotPasswordButton').hidden = true;
+  $('#passwordChangeForm').hidden = false;
+  $('#passwordChangeForm').reset();
+  $('#passwordChangeError').textContent = '';
+  $('#passwordChangeNotice').textContent = `${currentUser?.name || 'Welcome'} — update your temporary password before you can continue.`;
+  $('#authTitle').textContent = 'Update your temporary password';
+  $('#authDescription').textContent = 'Enter the password shared by your administrator, then choose a new password for your account.';
+  $('#currentPassword').focus();
+}
+
 async function bootstrap() {
   if (location.protocol === 'file:') {
     $('#authTitle').textContent = 'Start the attendance service';
@@ -326,6 +355,12 @@ async function bootstrap() {
   try {
     const response = await fetch('/api/me', { credentials: 'same-origin' });
     if (response.ok) {
+      const session = await response.json();
+      if (session.user?.mustChangePassword) {
+        currentUser = session.user;
+        showPasswordChangeScreen();
+        return;
+      }
       await openWorkspace();
       return;
     }
@@ -608,7 +643,8 @@ function renderEmployeeTable() {
     const toggle = employee.active
       ? `<button class="event-action deactivate-employee" data-id="${escapeHtml(employee.id)}" data-active="false">Deactivate</button>`
       : `<button class="event-action activate-employee" data-id="${escapeHtml(employee.id)}" data-active="true">Activate</button>`;
-    return `<tr><td class="checkbox-cell"><input class="employee-select-checkbox" type="checkbox" data-id="${escapeHtml(employee.id)}" aria-label="Select employee ${escapeHtml(employee.id)}" ${selectedEmployees.has(employee.id) ? 'checked' : ''}></td><td class="name">${escapeHtml(employee.name)}</td><td>${escapeHtml(employee.id)}</td><td>${escapeHtml(record?.checkIn?.time || '—')}</td><td>${escapeHtml(record?.checkOut?.time || '—')}</td><td>${status}</td><td class="employee-actions">${toggle}<button class="event-action delete-employee" data-id="${escapeHtml(employee.id)}">Delete</button></td></tr>`;
+    const contact = [employee.phone, employee.email].filter(Boolean).join(' · ');
+    return `<tr><td class="checkbox-cell"><input class="employee-select-checkbox" type="checkbox" data-id="${escapeHtml(employee.id)}" aria-label="Select employee ${escapeHtml(employee.id)}" ${selectedEmployees.has(employee.id) ? 'checked' : ''}></td><td class="name"><div class="employee-profile-details"><strong>${escapeHtml(employee.name)}</strong><small>${escapeHtml(contact || 'Contact details not provided')}</small>${employee.address ? `<small>${escapeHtml(employee.address)}</small>` : ''}</div></td><td>${escapeHtml(employee.id)}</td><td>${escapeHtml(record?.checkIn?.time || '—')}</td><td>${escapeHtml(record?.checkOut?.time || '—')}</td><td>${status}</td><td class="employee-actions">${toggle}<button class="event-action delete-employee" data-id="${escapeHtml(employee.id)}">Delete</button></td></tr>`;
   }).join('') || '<tr><td colspan="7" class="empty-state">No employee accounts yet. Add an employee to get started.</td></tr>';
   $$('.deactivate-employee, .activate-employee').forEach((button) => button.addEventListener('click', () => updateEmployeeStatus(button.dataset.id, button.dataset.active === 'true')));
   $$('.delete-employee').forEach((button) => button.addEventListener('click', () => deleteEmployee(button.dataset.id)));
@@ -682,18 +718,43 @@ async function applyBulkEmployeeAction() {
   }
 }
 
+function checkoutTimeRemaining(record) {
+  const checkInTime = Date.parse(record?.checkIn?.iso || '');
+  if (!Number.isFinite(checkInTime)) return 0;
+  return Math.max(0, checkInTime + CHECKOUT_MINIMUM_DELAY_MS - Date.now());
+}
+
+function currentAttendanceAction(record = employeeRecord()) {
+  if (!record?.checkIn) return 'check-in';
+  return record.checkOut ? null : 'check-out';
+}
+
 function updateAttendanceControls() {
   if (currentUser?.role !== 'employee') return;
   const record = employeeRecord();
+  const action = currentAttendanceAction(record);
+  const remainingMs = action === 'check-out' ? checkoutTimeRemaining(record) : 0;
   $('#checkInTime').textContent = record?.checkIn?.time || 'Not checked in';
   $('#checkOutTime').textContent = record?.checkOut?.time || 'Not checked out';
-  $('#shiftStatus').textContent = record?.checkOut
-    ? 'Your shift is complete for today.'
-    : record?.checkIn
-      ? 'You are checked in. Take a live photo when you are ready to check out.'
-      : 'You are ready to check in.';
-  $('#checkInButton').disabled = Boolean(record?.checkIn);
-  $('#checkOutButton').disabled = !record?.checkIn || Boolean(record?.checkOut);
+  const actionButton = $('#attendanceActionButton');
+  const actionLabel = action === 'check-in' ? 'Sign in' : action === 'check-out' ? 'Sign out' : 'Attendance complete';
+  $('#attendanceActionLabel').textContent = actionLabel;
+  actionButton.disabled = !action || remainingMs > 0;
+  actionButton.setAttribute('aria-label', action === 'check-in' ? 'Sign in with a live photo'
+    : action === 'check-out' ? 'Sign out with a live photo' : 'Attendance complete for today');
+
+  if (record?.checkOut) {
+    $('#shiftStatus').textContent = 'Your attendance is complete for today.';
+  } else if (record?.checkIn && remainingMs > 0) {
+    const seconds = Math.ceil(remainingMs / 1000);
+    const minutes = Math.floor(seconds / 60);
+    const remainingSeconds = String(seconds % 60).padStart(2, '0');
+    $('#shiftStatus').textContent = `You can sign out in ${String(minutes).padStart(2, '0')}:${remainingSeconds}.`;
+  } else if (record?.checkIn) {
+    $('#shiftStatus').textContent = 'You have completed the 10-minute minimum. You can now sign out.';
+  } else {
+    $('#shiftStatus').textContent = 'You are ready to sign in.';
+  }
 }
 
 function renderCalendar() {
@@ -1535,6 +1596,7 @@ async function takeLivePhoto() {
       openFieldAttendanceDialog(error.payload.nearestLocation);
       return;
     }
+    if (error.payload?.code === 'CHECKOUT_TOO_SOON') updateAttendanceControls();
     $('#cameraError').textContent = error.message;
     $('#cameraDescription').textContent = 'Your attendance was not recorded. Check your location and permissions, then try again.';
     $('#cameraStatus').textContent = 'Attendance was not saved. Retake your photo to try again.';
@@ -1615,7 +1677,20 @@ function reopenCamera() {
 function openFormDialog({ title, description, fields, submitText, onSubmit }) {
   const form = $('#formDialogContent');
   form.innerHTML = `<div class="dialog-title-row"><h2>${escapeHtml(title)}</h2><button class="icon-button dialog-close" type="submit" value="cancel" formnovalidate aria-label="Close dialog"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button></div><p class="dialog-description">${escapeHtml(description)}</p>
-    ${fields.map((field) => `<label class="field-label" for="dialog-${field.id}">${escapeHtml(field.label)}</label><input class="input" id="dialog-${field.id}" name="${escapeHtml(field.id)}" type="${escapeHtml(field.type || 'text')}" placeholder="${escapeHtml(field.placeholder || '')}" ${field.minlength ? `minlength="${field.minlength}"` : ''} ${field.required === false ? '' : 'required'}>`).join('')}
+    ${fields.map((field) => {
+    const id = `dialog-${escapeHtml(field.id)}`;
+    const name = escapeHtml(field.id);
+    const value = escapeHtml(field.value || '');
+    const placeholder = escapeHtml(field.placeholder || '');
+    const required = field.required === false ? '' : 'required';
+    const maxlength = field.maxlength ? `maxlength="${field.maxlength}"` : '';
+    const readonly = field.readOnly ? 'readonly' : '';
+    const autocomplete = field.autocomplete ? `autocomplete="${escapeHtml(field.autocomplete)}"` : '';
+    const input = field.multiline
+      ? `<textarea class="input reason-textarea" id="${id}" name="${name}" placeholder="${placeholder}" ${maxlength} ${required}>${value}</textarea>`
+      : `<input class="input" id="${id}" name="${name}" type="${escapeHtml(field.type || 'text')}" value="${value}" placeholder="${placeholder}" ${field.minlength ? `minlength="${field.minlength}"` : ''} ${maxlength} ${autocomplete} ${readonly} ${required}>`;
+    return `<label class="field-label" for="${id}">${escapeHtml(field.label)}</label>${input}`;
+  }).join('')}
     <p class="form-error" id="dialogError" role="alert"></p><div class="dialog-actions"><button class="button" type="submit" value="cancel" formnovalidate>Cancel</button><button class="button primary" type="submit">${escapeHtml(submitText)}</button></div>`;
   form.onsubmit = async (event) => {
     if (event.submitter?.value === 'cancel') return;
@@ -1633,24 +1708,90 @@ function openFormDialog({ title, description, fields, submitText, onSubmit }) {
   $('#formDialog').showModal();
 }
 
-function addEmployee() {
+async function addEmployee() {
+  const addButton = $('#addEmployeeButton');
+  addButton.disabled = true;
+  let employeeId;
+  try {
+    ({ id: employeeId } = await api('/api/employees/next-id'));
+  } catch (error) {
+    showToast(error.message);
+    return;
+  } finally {
+    addButton.disabled = false;
+  }
   openFormDialog({
     title: 'Add employee account',
-    description: 'The employee signs in with this ID and password. Share the password privately.',
+    description: 'The employee ID is assigned automatically. The initial password uses the employee’s first name and must be changed at first sign-in.',
     fields: [
-      { id: 'name', label: 'Employee name', placeholder: 'e.g. Samira Khan' },
-      { id: 'id', label: 'Employee ID', placeholder: 'e.g. EMP-005' },
-      { id: 'password', label: 'Temporary password (at least 8 characters)', type: 'password', minlength: 8 },
+      { id: 'name', label: 'Employee name', placeholder: 'e.g. Samira Khan', maxlength: 80 },
+      { id: 'employeeId', label: 'Employee ID', value: employeeId, readOnly: true },
+      { id: 'phone', label: 'Phone number', type: 'tel', placeholder: 'e.g. +91 98765 43210', maxlength: 25 },
+      { id: 'email', label: 'Email address', type: 'email', placeholder: 'name@example.com', maxlength: 254, autocomplete: 'email' },
+      { id: 'address', label: 'Address', multiline: true, maxlength: 250 },
+      { id: 'initialPassword', label: 'Initial password · share privately', value: 'FirstName@123', readOnly: true, required: false },
     ],
     submitText: 'Create employee',
     onSubmit: async (values) => {
-      const result = await api('/api/employees', requestOptions('POST', values));
+      let result;
+      try {
+        result = await api('/api/employees', requestOptions('POST', {
+          employeeId: values.employeeId,
+          name: values.name,
+          phone: values.phone,
+          email: values.email,
+          address: values.address,
+        }));
+      } catch (error) {
+        if (error.payload?.code !== 'EMPLOYEE_ID_CHANGED') throw error;
+        $('#dialog-employeeId').value = error.payload.employeeId;
+        $('#dialogError').textContent = `Another account was created. The next employee ID is now ${error.payload.employeeId}; submit again to confirm.`;
+        return false;
+      }
       employees.push(result.employee);
       render();
-      showToast(`${result.employee.name} can now sign in.`);
-      return true;
+      showEmployeeCreated(result);
+      return false;
     },
   });
+  const nameInput = $('#dialog-name');
+  const passwordPreview = $('#dialog-initialPassword');
+  nameInput.addEventListener('input', () => {
+    passwordPreview.value = `${employeeFirstName(nameInput.value) || 'FirstName'}@123`;
+  });
+}
+
+function showEmployeeCreated(result) {
+  const form = $('#formDialogContent');
+  form.innerHTML = `<div class="dialog-title-row"><h2>Employee created</h2><button class="icon-button dialog-close" type="submit" value="cancel" formnovalidate aria-label="Close dialog"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button></div>
+    <p class="dialog-description">${escapeHtml(result.employee.name)} can sign in with employee ID <strong>${escapeHtml(result.employee.id)}</strong>. Share this initial password privately; they will be required to change it at first sign-in.</p>
+    <label class="field-label" for="createdEmployeePassword">Initial password</label>
+    <input class="input" id="createdEmployeePassword" value="${escapeHtml(result.initialPassword)}" readonly>
+    <button class="text-button" id="copyEmployeePassword" type="button">Copy initial password</button>
+    <p class="form-success" id="copyEmployeePasswordStatus" role="status"></p>
+    <div class="dialog-actions"><button class="button primary" type="submit" value="cancel" formnovalidate>Done</button></div>`;
+  form.onsubmit = (event) => {
+    if (event.submitter?.value === 'cancel') return;
+    event.preventDefault();
+  };
+  $('#copyEmployeePassword').addEventListener('click', async () => {
+    const password = $('#createdEmployeePassword');
+    const status = $('#copyEmployeePasswordStatus');
+    if (!navigator.clipboard?.writeText) {
+      password.select();
+      status.textContent = 'Clipboard access is unavailable. The password is selected so you can copy it manually.';
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(password.value);
+      status.textContent = 'Initial password copied. Share it with the employee privately.';
+    } catch (error) {
+      console.error('Could not copy the temporary employee password.', error);
+      password.select();
+      status.textContent = 'Copy was blocked. The password is selected so you can copy it manually.';
+    }
+  });
+  showToast(`${result.employee.name} (${result.employee.id}) created.`);
 }
 
 async function updateEmployeeStatus(employeeId, active) {
@@ -1821,12 +1962,43 @@ function attachEvents() {
     const values = Object.fromEntries(new FormData(form).entries());
     await withFormBusy(form, submitButton, 'Signing in…', async () => {
       try {
-        await api('/api/login', requestOptions('POST', { ...values, role: loginRole }));
+        const result = await api('/api/login', requestOptions('POST', { ...values, role: loginRole }));
+        if (result.user.mustChangePassword) {
+          currentUser = result.user;
+          form.reset();
+          setLoginPasswordVisibility(false);
+          showPasswordChangeScreen();
+          return;
+        }
         await openWorkspace();
         form.reset();
         setLoginPasswordVisibility(false);
       } catch (error) {
         $('#loginError').textContent = error.message;
+      }
+    });
+  });
+  $('#passwordChangeForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const submitButton = event.submitter || form.querySelector('button[type="submit"]');
+    $('#passwordChangeError').textContent = '';
+    if ($('#newPassword').value !== $('#confirmNewPassword').value) {
+      $('#passwordChangeError').textContent = 'The new passwords do not match.';
+      return;
+    }
+    await withFormBusy(form, submitButton, 'Updating password…', async () => {
+      try {
+        const result = await api('/api/password/change', requestOptions('POST', {
+          currentPassword: $('#currentPassword').value,
+          newPassword: $('#newPassword').value,
+        }));
+        currentUser = result.user;
+        form.reset();
+        await openWorkspace();
+        showToast('Password updated. You can now record attendance.');
+      } catch (error) {
+        $('#passwordChangeError').textContent = error.message;
       }
     });
   });
@@ -1913,8 +2085,16 @@ function attachEvents() {
     event.preventDefault();
     setPage('overview');
   });
-  $('#checkInButton').addEventListener('click', () => beginCameraAction('check-in'));
-  $('#checkOutButton').addEventListener('click', () => beginCameraAction('check-out'));
+  $('#attendanceActionButton').addEventListener('click', () => {
+    const record = employeeRecord();
+    const action = currentAttendanceAction(record);
+    if (!action) return;
+    if (action === 'check-out' && checkoutTimeRemaining(record) > 0) {
+      updateAttendanceControls();
+      return;
+    }
+    beginCameraAction(action);
+  });
   $('#takePhotoButton').addEventListener('click', takeLivePhoto);
   $('#retakeButton').addEventListener('click', reopenCamera);
   $('#cameraDialog').addEventListener('close', resetCameraDialog);
@@ -2022,3 +2202,4 @@ window.setInterval(() => {
   updateDateLabels();
   if (!document.hidden) checkWorkspaceForUpdates();
 }, 15_000);
+window.setInterval(updateAttendanceControls, 1000);

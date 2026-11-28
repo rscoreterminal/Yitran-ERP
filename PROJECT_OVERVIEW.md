@@ -115,7 +115,7 @@ The stylesheet provides the application layout, navigation, tables, cards, authe
 An administrator can:
 
 - Complete the initial setup
-- Add employee accounts
+- Add employees with contact details, automatically assigned IDs, and a first-login password change
 - Activate or deactivate employees
 - Delete employees while preserving attendance history
 - View all attendance records
@@ -135,6 +135,7 @@ An administrator can:
 An employee can:
 
 - Sign in with an employee ID and password
+- Change the administrator-provided initial password before entering the workspace
 - Request a password reset
 - View only their own attendance history
 - Check in and check out with a live selfie
@@ -145,20 +146,21 @@ Employees cannot access administrator endpoints or administrator navigation. Ser
 ## Attendance workflow
 
 1. The employee signs in.
-2. The employee starts check-in or check-out.
-3. The browser requests camera and high-accuracy location permission.
-4. The application opens a live front-camera preview.
-5. The employee takes a selfie.
-6. The browser submits the JPEG image and coordinates to `/api/attendance`.
-7. The server validates:
+2. The attendance button shows **Sign in** before the first punch and **Sign out** after check-in.
+3. Sign-out remains disabled for 10 minutes after check-in; the server enforces the same limit.
+4. The browser requests camera and high-accuracy location permission.
+5. The application opens a live front-camera preview.
+6. The employee takes a selfie.
+7. The browser submits the JPEG image and coordinates to `/api/attendance`.
+8. The server validates:
    - Employee role and active account
    - Supported action
    - JPEG data URI format and size
    - Valid latitude and longitude
    - Distance from active office boundaries
    - Check-in/check-out state
-8. If outside all boundaries, the employee can submit a 10–300 character field reason; this creates a pending review entry. Office punches are verified immediately.
-9. The server stores each punch with:
+9. If outside all boundaries, the employee can submit a 10–300 character field reason; this creates a pending review entry. Office punches are verified immediately.
+10. The server stores each punch with:
    - Employee ID and name
    - India Standard Time date and time
    - Check-in or check-out selfie
@@ -166,7 +168,7 @@ Employees cannot access administrator endpoints or administrator navigation. Ser
    - Latitude, longitude, GPS accuracy, nearest location and measured distance
    - A field reason when submitted outside the boundaries
 
-A check-out requires a same-day check-in, and a second check-in or check-out is rejected.
+A check-out requires a same-day check-in and at least 10 minutes since that check-in. A second check-in or check-out is rejected.
 
 ## Office locations and field attendance
 
@@ -186,6 +188,7 @@ The map library is vendored under `assets/leaflet/`; map tiles are loaded from `
 - The first user must be created through the setup endpoint.
 - Administrators sign in with a username or email address.
 - Employees sign in with an employee ID.
+- New employee IDs are assigned sequentially as `YIT-ARA-NNN`. Their initial password is `Firstname@123`; first login is restricted to changing it with the current password.
 - Passwords are stored as salted scrypt hashes.
 - Sessions expire after eight hours.
 - Sessions use HttpOnly, SameSite=Strict cookies.
@@ -211,12 +214,14 @@ The application does not send SMS or email.
 | POST | `/api/login` | Start an employee or administrator session |
 | POST | `/api/logout` | End the current session |
 | GET | `/api/me` | Get the current user |
+| POST | `/api/password/change` | Change an employee password using the current password |
 | GET | `/api/updates` | Check whether saved workspace data changed |
 | GET | `/api/bootstrap` | Get role-filtered workspace data |
 | POST | `/api/password-reset/request` | Request an employee password reset |
 | POST | `/api/password-reset/complete` | Complete a password reset |
 | GET | `/api/admin/password-resets` | List pending reset requests |
-| POST | `/api/employees` | Create an employee |
+| GET | `/api/employees/next-id` | Preview the next employee ID (administrator only) |
+| POST | `/api/employees` | Create an employee with contact details and generated initial password |
 | PATCH | `/api/employees/:id` | Activate or deactivate an employee |
 | DELETE | `/api/employees/:id` | Delete an employee while preserving history |
 | POST | `/api/holidays` | Add a custom holiday |
@@ -242,8 +247,9 @@ The local `data/attendance.json` file, or the PostgreSQL JSONB record when `DATA
 - `passwordResetRequests`
 - `locations`
 - `auditLog`
+- `employeeIdSequence`
 
-Each user includes role, name or username, active status, password salt and hash, and creation metadata.
+Each user includes role, name or username, active status, password salt and hash, and creation metadata. Employee profiles also store phone, email, and address; newly created accounts have `mustChangePassword: true` until their first password change. `employeeIdSequence` prevents reuse of generated employee IDs.
 
 Attendance records contain employee identity, date, status, check-in details, and optional check-out details. Each punch includes time, ISO timestamp, base64 JPEG selfie, coordinates, GPS accuracy, nearest location and distance, mode, review status, and review metadata. Historical punches without mode/status display as office/verified.
 
