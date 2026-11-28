@@ -927,14 +927,10 @@ function renderEmployeeTable() {
   $('#employeeRows').innerHTML = visibleEmployees.map((employee) => {
     const statusLabel = employee.employmentStatus || (employee.active ? 'Active' : 'Inactive');
     const status = `<span class="account-status ${employee.active ? 'active-account' : 'inactive-account'}">${escapeHtml(statusLabel)}</span>`;
-    const toggle = employee.active
-      ? `<button class="event-action deactivate-employee" data-id="${escapeHtml(employee.id)}" data-active="false">Deactivate</button>`
-      : `<button class="event-action activate-employee" data-id="${escapeHtml(employee.id)}" data-active="true">Activate</button>`;
     const contact = [employee.phone, employee.email].filter(Boolean).join(' · ');
     const emergencyContact = [employee.emergencyContactRelation, employee.emergencyContactPhone].filter(Boolean).join(' · ');
-    return `<tr><td class="checkbox-cell"><input class="employee-select-checkbox" type="checkbox" data-id="${escapeHtml(employee.id)}" aria-label="Select employee ${escapeHtml(employee.id)}" ${selectedEmployees.has(employee.id) ? 'checked' : ''}></td><td class="name"><div class="employee-profile-details"><div class="employee-name-with-avatar">${avatarMarkup(employee)}<strong>${escapeHtml(employee.name)}</strong></div>${employee.designation ? `<small>${escapeHtml(employee.designation)}</small>` : ''}<small>${escapeHtml(contact || 'Contact details not provided')}</small>${employee.address ? `<small>${escapeHtml(employee.address)}</small>` : ''}${emergencyContact ? `<small>Emergency: ${escapeHtml(emergencyContact)}</small>` : ''}</div></td><td>${escapeHtml(employee.id)}</td><td>${status}</td><td class="employee-actions"><button class="event-action employee-history-button" data-id="${escapeHtml(employee.id)}">History</button><button class="event-action edit-employee" data-id="${escapeHtml(employee.id)}">Edit</button>${toggle}<button class="event-action delete-employee" data-id="${escapeHtml(employee.id)}">Delete</button></td></tr>`;
+    return `<tr><td class="checkbox-cell"><input class="employee-select-checkbox" type="checkbox" data-id="${escapeHtml(employee.id)}" aria-label="Select employee ${escapeHtml(employee.id)}" ${selectedEmployees.has(employee.id) ? 'checked' : ''}></td><td class="name"><div class="employee-profile-details"><div class="employee-name-with-avatar">${avatarMarkup(employee)}<strong>${escapeHtml(employee.name)}</strong></div>${employee.designation ? `<small>${escapeHtml(employee.designation)}</small>` : ''}<small>${escapeHtml(contact || 'Contact details not provided')}</small>${employee.address ? `<small>${escapeHtml(employee.address)}</small>` : ''}${emergencyContact ? `<small>Emergency: ${escapeHtml(emergencyContact)}</small>` : ''}</div></td><td>${escapeHtml(employee.id)}</td><td>${status}</td><td class="employee-actions"><button class="event-action employee-history-button" data-id="${escapeHtml(employee.id)}">History</button><button class="event-action edit-employee" data-id="${escapeHtml(employee.id)}">Edit</button><button class="event-action delete-employee" data-id="${escapeHtml(employee.id)}">Delete</button></td></tr>`;
   }).join('') || `<tr><td colspan="5" class="empty-state">${employees.length ? 'No employees match your search.' : 'No employee accounts yet. Add an employee to get started.'}</td></tr>`;
-  $$('.deactivate-employee, .activate-employee').forEach((button) => button.addEventListener('click', () => updateEmployeeStatus(button.dataset.id, button.dataset.active === 'true')));
   $$('.employee-history-button').forEach((button) => button.addEventListener('click', () => showEmployeeAttendanceHistory(button.dataset.id)));
   $$('.edit-employee').forEach((button) => button.addEventListener('click', () => editEmployee(button.dataset.id)));
   $$('.delete-employee').forEach((button) => button.addEventListener('click', () => deleteEmployee(button.dataset.id)));
@@ -1142,13 +1138,11 @@ async function applyBulkEmployeeAction() {
   const employeeIds = [...selectedEmployees].filter((id) => employees.some((employee) => employee.id === id));
   if (!employeeIds.length) return;
   const action = $('#employeeBulkAction').value;
-  if (!['activate', 'deactivate', 'delete'].includes(action)) {
+  if (action !== 'delete') {
     showToast('Choose a valid action for the selected employees.');
     return;
   }
-  const confirmation = action === 'delete'
-    ? `Delete ${employeeIds.length} selected employee account${employeeIds.length === 1 ? '' : 's'}? Their attendance history will remain in reports.`
-    : `${action === 'activate' ? 'Activate' : 'Deactivate'} ${employeeIds.length} selected employee account${employeeIds.length === 1 ? '' : 's'}?`;
+  const confirmation = `Delete ${employeeIds.length} selected employee account${employeeIds.length === 1 ? '' : 's'}? Their attendance history will remain in reports.`;
   if (!window.confirm(confirmation)) return;
   const results = await Promise.allSettled(employeeIds.map(async (id) => {
     if (action === 'delete') {
