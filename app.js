@@ -1920,10 +1920,12 @@ function openPasswordChangeDialog() {
   });
 }
 
-function openFormDialog({ title, description, fields, submitText, onSubmit }) {
+function openFormDialog({ title, description, fields, submitText, onSubmit, variant = '' }) {
   const form = $('#formDialogContent');
-  form.innerHTML = `<div class="dialog-title-row"><h2>${escapeHtml(title)}</h2><button class="icon-button dialog-close" type="button" value="cancel" aria-label="Close dialog"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button></div><p class="dialog-description">${escapeHtml(description)}</p>
-    ${fields.map((field) => {
+  const employeeCreate = variant === 'employee-create';
+  $('#formDialog').classList.toggle('employee-create-dialog', employeeCreate);
+  let currentSection = '';
+  const fieldsMarkup = fields.map((field) => {
     const id = `dialog-${escapeHtml(field.id)}`;
     const name = escapeHtml(field.id);
     const value = escapeHtml(field.value || '');
@@ -1939,9 +1941,22 @@ function openFormDialog({ title, description, fields, submitText, onSubmit }) {
       : field.multiline
         ? `<textarea class="input reason-textarea" id="${id}" name="${name}" placeholder="${placeholder}" ${maxlength} ${required}>${value}</textarea>`
         : `<input class="input" id="${id}" name="${name}" type="${escapeHtml(field.type || 'text')}" value="${value}" placeholder="${placeholder}" ${field.minlength ? `minlength="${field.minlength}"` : ''} ${maxlength} ${autocomplete} ${readonly} ${required}>`;
-    return `<label class="field-label" for="${id}">${escapeHtml(field.label)}</label>${input}`;
-  }).join('')}
-    <p class="form-error" id="dialogError" role="alert"></p><div class="dialog-actions"><button class="button" type="button" value="cancel">Cancel</button><button class="button primary" type="submit">${escapeHtml(submitText)}</button></div>`;
+    const fieldMarkup = employeeCreate
+      ? `<div class="employee-form-field${field.wide ? ' employee-form-field-wide' : ''}"><label class="field-label" for="${id}">${escapeHtml(field.label)}</label>${input}</div>`
+      : `<label class="field-label" for="${id}">${escapeHtml(field.label)}</label>${input}`;
+    const section = employeeCreate && field.section && field.section !== currentSection
+      ? `<h3 class="employee-form-section">${escapeHtml(field.section)}</h3>`
+      : '';
+    if (employeeCreate && field.section) currentSection = field.section;
+    return `${section}${fieldMarkup}`;
+  }).join('');
+  const intro = `<div class="${employeeCreate ? 'employee-create-header' : ''}"><div class="dialog-title-row"><h2>${escapeHtml(title)}</h2><button class="icon-button dialog-close" type="button" value="cancel" aria-label="Close dialog"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button></div><p class="dialog-description">${escapeHtml(description)}</p></div>`;
+  const body = employeeCreate ? `<div class="employee-create-fields">${fieldsMarkup}</div>` : fieldsMarkup;
+  const actions = `<div class="dialog-actions"><button class="button" type="button" value="cancel">Cancel</button><button class="button primary" type="submit">${escapeHtml(submitText)}</button></div>`;
+  const footer = employeeCreate
+    ? `<div class="employee-create-footer"><p class="form-error" id="dialogError" role="alert"></p>${actions}</div>`
+    : `<p class="form-error" id="dialogError" role="alert"></p>${actions}`;
+  form.innerHTML = `${intro}${body}${footer}`;
   form.onsubmit = async (event) => {
     if (event.submitter?.value === 'cancel') return;
     event.preventDefault();
@@ -1973,19 +1988,20 @@ async function addEmployee() {
   const statusOptions = ['Active', 'Probation', 'On leave', 'Resigned', 'Terminated', 'Inactive', 'Retired']
     .map((value) => ({ value, label: value }));
   openFormDialog({
+    variant: 'employee-create',
     title: 'Add employee account',
     description: 'Enter the employee register details. The employee ID is assigned automatically; the initial password must be changed at first sign-in.',
     fields: [
-      { id: 'employmentStatus', label: 'Employment status', value: 'Active', options: statusOptions },
-      { id: 'name', label: 'Employee name', placeholder: 'e.g. Samira Khan', maxlength: 80 },
-      { id: 'employeeId', label: 'Employee ID', value: employeeId, readOnly: true },
-      { id: 'designation', label: 'Designation', maxlength: 100, required: false },
-      { id: 'phone', label: 'Phone number', type: 'tel', placeholder: 'e.g. +91 98765 43210', maxlength: 25 },
-      { id: 'email', label: 'Email address', type: 'email', placeholder: 'name@example.com', maxlength: 254, autocomplete: 'email' },
-      { id: 'emergencyContactRelation', label: 'Emergency contact relation', maxlength: 80, required: false },
-      { id: 'emergencyContactPhone', label: 'Emergency contact phone', type: 'tel', maxlength: 25, required: false },
-      { id: 'address', label: 'Address', multiline: true, maxlength: 250 },
-      { id: 'initialPassword', label: 'Initial password · share privately', value: 'FirstName@123', readOnly: true, required: false },
+      { section: 'Employment details', id: 'employmentStatus', label: 'Employment status', value: 'Active', options: statusOptions },
+      { section: 'Employment details', id: 'name', label: 'Employee name', placeholder: 'e.g. Samira Khan', maxlength: 80 },
+      { section: 'Employment details', id: 'employeeId', label: 'Employee ID', value: employeeId, readOnly: true },
+      { section: 'Employment details', id: 'designation', label: 'Designation', maxlength: 100, required: false },
+      { section: 'Contact details', id: 'phone', label: 'Phone number', type: 'tel', placeholder: 'e.g. +91 98765 43210', maxlength: 25 },
+      { section: 'Contact details', id: 'email', label: 'Email address', type: 'email', placeholder: 'name@example.com', maxlength: 254, autocomplete: 'email' },
+      { section: 'Contact details', id: 'emergencyContactRelation', label: 'Emergency contact relation', maxlength: 80, required: false },
+      { section: 'Contact details', id: 'emergencyContactPhone', label: 'Emergency contact phone', type: 'tel', maxlength: 25, required: false },
+      { section: 'Address', id: 'address', label: 'Home address', multiline: true, maxlength: 250, wide: true },
+      { section: 'Initial access', id: 'initialPassword', label: 'Initial password · share privately', value: 'FirstName@123', readOnly: true, required: false, wide: true },
     ],
     submitText: 'Create employee',
     onSubmit: async (values) => {
@@ -2023,6 +2039,7 @@ async function addEmployee() {
 
 function showEmployeeCreated(result) {
   const form = $('#formDialogContent');
+  $('#formDialog').classList.remove('employee-create-dialog');
   const signInMessage = result.employee.active
     ? `${escapeHtml(result.employee.name)} can sign in with employee ID`
     : `${escapeHtml(result.employee.name)} has an inactive account and cannot sign in until it is activated. Employee ID:`;
@@ -2404,7 +2421,10 @@ function attachEvents() {
     event.preventDefault();
     $('#formDialog').close();
   });
-  $('#formDialog').addEventListener('close', () => { $('#formDialogContent').onsubmit = null; });
+  $('#formDialog').addEventListener('close', () => {
+    $('#formDialogContent').onsubmit = null;
+    $('#formDialog').classList.remove('employee-create-dialog');
+  });
   $('#signOutButton').addEventListener('click', signOut);
   $('#changePasswordButton').addEventListener('click', openPasswordChangeDialog);
   $('#editAdminProfileButton').addEventListener('click', editAdminProfile);
