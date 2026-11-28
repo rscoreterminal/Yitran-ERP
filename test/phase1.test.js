@@ -165,6 +165,16 @@ function currentKolkataDate() {
   return `${get('year')}-${get('month')}-${get('day')}`;
 }
 
+function profilePicture(width = 1, height = 1) {
+  const bytes = Buffer.from([
+    0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08,
+    (height >> 8) & 0xff, height & 0xff,
+    (width >> 8) & 0xff, width & 0xff,
+    0x01, 0x01, 0x11, 0x00, 0xff, 0xd9,
+  ]);
+  return `data:image/jpeg;base64,${bytes.toString('base64')}`;
+}
+
 test('startup migration seeds once, assigns legacy record ids, preserves punches, and keeps deactivated seeds', async (t) => {
   const dataDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'daymark-phase1-migration-'));
   let app;
@@ -333,6 +343,74 @@ test('employee creation assigns sequential IDs and forces a current-password cha
       body: { username: 'YIT-ARA-001', password: 'Subradeep@123', role: 'employee' },
     })).status, 401);
     assert.equal(JSON.parse(fs.readFileSync(path.join(dataDirectory, 'attendance.json'), 'utf8')).employeeIdSequence, 3);
+  });
+});
+
+test('employees and administrators can set non-empty profile pictures with role-scoped access', async (t) => {
+  await withServer(t, async (app) => {
+    const adminCookie = await createAdmin(app);
+    const employeeCookie = await createEmployee(app, adminCookie, 'PHOTO-001');
+    const employeeId = 'YIT-ARA-001';
+
+    const initial = await app.request('/api/bootstrap', { cookie: adminCookie });
+    assert.equal(initial.payload.employees[0].profilePicture, null);
+    const emptyPicture = await app.request('/api/profile/picture', {
+      method: 'PATCH',
+      cookie: employeeCookie,
+      body: { profilePicture: '' },
+    });
+    assert.equal(emptyPicture.status, 400);
+    assert.equal(emptyPicture.payload.code, 'INVALID_PROFILE_PICTURE');
+
+    const invalidDimensions = await app.request('/api/profile/picture', {
+      method: 'PATCH',
+      cookie: employeeCookie,
+      body: { profilePicture: profilePicture(513, 1) },
+    });
+    assert.equal(invalidDimensions.status, 400);
+
+    const employeePicture = profilePicture();
+    const savedByEmployee = await app.request('/api/profile/picture', {
+      method: 'PATCH',
+      cookie: employeeCookie,
+      body: { profilePicture: employeePicture },
+    });
+    assert.equal(savedByEmployee.status, 200);
+    assert.equal(savedByEmployee.payload.user.profilePicture, employeePicture);
+    assert.equal((await app.request('/api/bootstrap', { cookie: employeeCookie })).payload.user.profilePicture, employeePicture);
+
+    const clearPicture = await app.request('/api/profile/picture', {
+      method: 'PATCH',
+      cookie: employeeCookie,
+      body: { profilePicture: '' },
+    });
+    assert.equal(clearPicture.status, 400);
+    assert.equal((await app.request('/api/bootstrap', { cookie: employeeCookie })).payload.user.profilePicture, employeePicture);
+
+    const employeeCannotChangeAnotherPicture = await app.request(`/api/employees/${employeeId}/profile-picture`, {
+      method: 'PATCH',
+      cookie: employeeCookie,
+      body: { profilePicture: profilePicture() },
+    });
+    assert.equal(employeeCannotChangeAnotherPicture.status, 403);
+
+    const administratorPicture = profilePicture(2, 2);
+    const savedByAdmin = await app.request(`/api/employees/${employeeId}/profile-picture`, {
+      method: 'PATCH',
+      cookie: adminCookie,
+      body: { profilePicture: administratorPicture },
+    });
+    assert.equal(savedByAdmin.status, 200);
+    assert.equal(savedByAdmin.payload.employee.profilePicture, administratorPicture);
+    assert.equal((await app.request('/api/bootstrap', { cookie: adminCookie })).payload.employees[0].profilePicture, administratorPicture);
+
+    const adminSelfPicture = await app.request('/api/profile/picture', {
+      method: 'PATCH',
+      cookie: adminCookie,
+      body: { profilePicture: profilePicture() },
+    });
+    assert.equal(adminSelfPicture.status, 200);
+    assert.equal(adminSelfPicture.payload.user.profilePicture, profilePicture());
   });
 });
 

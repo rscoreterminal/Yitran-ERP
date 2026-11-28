@@ -26,6 +26,8 @@ The sign-in page has separate employee and administrator options. Only administr
 
 On the **Employees** page, administrators can search by partial employee name, ID, phone number, or email. Administrators can update their own display name and sign-in username from **Profile**; changing the username changes the value used at the next sign-in.
 
+Employee avatars appear in the directory and attendance tables. Employees can add or replace their own picture from **Profile**, and administrators can change an employee's picture using **Change photo** in the directory. Until the first picture is uploaded, the avatar shows the employee's initials. Pictures are cropped and resized by the browser before storage; a saved picture cannot be cleared, only replaced.
+
 ## Office locations and field attendance
 
 On first startup, the two original 500 m Agartala sites are migrated into the persisted location list while keeping their IDs so existing attendance history remains linked. Administrators can add, edit, deactivate, and reactivate circular office boundaries from **Locations**. Deactivation is reversible and does not erase historical records. An unused location can be permanently deleted; any location referenced by an attendance punch must be deactivated instead.
@@ -42,7 +44,7 @@ Signed-in workspaces check for saved changes every 15 seconds and refresh when t
 
 An employee selects **Forgot employee password?**, enters their employee ID, and requests a reset code. The code appears only in the signed-in administrator's app under **Employee password reset requests**. The administrator shares the code privately with the employee; the employee enters it with a new password. Codes expire after 15 minutes and allow up to five attempts. The app does not send SMS or email; the administrator passes the code to the employee.
 
-Employee accounts receive only their own identity and attendance records from the server. The employee directory (including contact details) and reset codes are returned only to an administrator session. Passwords are never displayed in the employee list; an initial password is shown once when the account is created.
+Employee accounts receive only their own identity and attendance records from the server. The employee directory (including contact details and profile pictures) and reset codes are returned only to an administrator session. Passwords are never displayed in the employee list; an initial password is shown once when the account is created.
 
 ## Importing employee rosters
 

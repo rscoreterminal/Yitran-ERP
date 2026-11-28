@@ -24,6 +24,7 @@ const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 const RESET_CODE_TTL_MS = 15 * 60 * 1000;
 const CHECKOUT_MINIMUM_DELAY_MS = 10 * 60 * 1000;
 const MAX_BODY_BYTES = 1_500_000;
+const MAX_PROFILE_PICTURE_LENGTH = 140_000;
 const MAX_IMPORT_FILE_BYTES = 1_000_000;
 const MAX_IMPORT_UNCOMPRESSED_BYTES = 20_000_000;
 const MAX_IMPORT_ROWS = 1000;
@@ -656,6 +657,7 @@ function publicUser(user) {
     ...(user.role === 'employee' ? cleanEmployee(user) : {}),
     id: user.id,
     name: user.name,
+    profilePicture: user.profilePicture || null,
     username: user.username || null,
     role: user.role,
     mustChangePassword: user.role === 'employee' && user.mustChangePassword === true,
@@ -690,6 +692,7 @@ function cleanEmployee(user) {
   return {
     id: user.id,
     name: user.name,
+    profilePicture: user.profilePicture || null,
     phone: user.phone || '',
     email: user.email || '',
     address: user.address || '',
@@ -699,6 +702,49 @@ function cleanEmployee(user) {
     employmentStatus: user.employmentStatus || (user.active ? 'Active' : 'Inactive'),
     active: user.active,
   };
+}
+
+function profilePictureDimensions(bytes) {
+  const startOfFrameMarkers = new Set([
+    0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf,
+  ]);
+  let offset = 2;
+  while (offset < bytes.length) {
+    if (bytes[offset] !== 0xff) return null;
+    while (bytes[offset] === 0xff) offset += 1;
+    const marker = bytes[offset];
+    offset += 1;
+    if (marker === 0xd9 || marker === 0xda) return null;
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) continue;
+    if (offset + 2 > bytes.length) return null;
+    const segmentLength = bytes.readUInt16BE(offset);
+    if (segmentLength < 2 || offset + segmentLength > bytes.length) return null;
+    if (startOfFrameMarkers.has(marker)) {
+      if (segmentLength < 8) return null;
+      const components = bytes[offset + 7];
+      const height = bytes.readUInt16BE(offset + 3);
+      const width = bytes.readUInt16BE(offset + 5);
+      return components > 0 && segmentLength >= 8 + components * 3
+        && width > 0 && height > 0 && width <= 512 && height <= 512
+        && width * height <= 262_144 ? { width, height } : null;
+    }
+    offset += segmentLength;
+  }
+  return null;
+}
+
+function validProfilePicture(value) {
+  if (typeof value !== 'string' || value.length > MAX_PROFILE_PICTURE_LENGTH
+    || !/^data:image\/jpeg;base64,(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) {
+    return false;
+  }
+  const encoded = value.slice('data:image/jpeg;base64,'.length);
+  const bytes = Buffer.from(encoded, 'base64');
+  if (bytes.toString('base64') !== encoded) return false;
+  return bytes.length >= 16
+    && bytes[0] === 0xff && bytes[1] === 0xd8
+    && bytes[bytes.length - 2] === 0xff && bytes[bytes.length - 1] === 0xd9
+    && profilePictureDimensions(bytes) !== null;
 }
 
 function nextEmployeeId() {
@@ -818,8 +864,10 @@ function isStateMutationRequest(request, pathname) {
   if (request.method === 'GET' && pathname === '/api/admin/password-resets') return true;
   if (request.method === 'PATCH' && (
     /^\/api\/employees\/[^/]+$/.test(pathname)
+    || /^\/api\/employees\/[^/]+\/profile-picture$/.test(pathname)
     || /^\/api\/admin\/locations\/[^/]+$/.test(pathname)
     || pathname === '/api/admin/profile'
+    || pathname === '/api/profile/picture'
   )) return true;
   if (request.method === 'DELETE' && (
     /^\/api\/employees\/[^/]+$/.test(pathname)
@@ -989,6 +1037,20 @@ async function handleApiInternal(request, response, url) {
     }
     auth.user.name = name;
     auth.user.username = username;
+    await saveDatabase();
+    return sendJson(response, 200, { user: publicUser(auth.user) });
+  }
+
+  if (request.method === 'PATCH' && pathname === '/api/profile/picture') {
+    const auth = requireRole(request, response, null);
+    if (!auth) return;
+    const body = await readRequestBody(request);
+    if (!isObject(body) || Object.keys(body).length !== 1
+      || Object.keys(body)[0] !== 'profilePicture' || !validProfilePicture(body.profilePicture)) {
+      return sendCodedError(response, 400, 'Choose a valid profile picture before saving.', 'INVALID_PROFILE_PICTURE');
+    }
+    auth.user.profilePicture = body.profilePicture;
+    auth.user.updatedAt = new Date().toISOString();
     await saveDatabase();
     return sendJson(response, 200, { user: publicUser(auth.user) });
   }
@@ -1511,6 +1573,24 @@ async function handleApiInternal(request, response, url) {
     const auth = requireRole(request, response, 'admin');
     if (!auth) return;
     return sendJson(response, 200, { id: nextEmployeeId() });
+  }
+
+  const employeePictureMatch = pathname.match(/^\/api\/employees\/([^/]+)\/profile-picture$/);
+  if (request.method === 'PATCH' && employeePictureMatch) {
+    const auth = requireRole(request, response, 'admin');
+    if (!auth) return;
+    const employeeId = decodeURIComponent(employeePictureMatch[1]);
+    const employee = database.users.find((user) => user.role === 'employee' && user.id === employeeId);
+    if (!employee) return sendJson(response, 404, { error: 'Employee not found.' });
+    const body = await readRequestBody(request);
+    if (!isObject(body) || Object.keys(body).length !== 1
+      || Object.keys(body)[0] !== 'profilePicture' || !validProfilePicture(body.profilePicture)) {
+      return sendCodedError(response, 400, 'Choose a valid profile picture before saving.', 'INVALID_PROFILE_PICTURE');
+    }
+    employee.profilePicture = body.profilePicture;
+    employee.updatedAt = new Date().toISOString();
+    await saveDatabase();
+    return sendJson(response, 200, { employee: cleanEmployee(employee) });
   }
 
   const employeeMatch = pathname.match(/^\/api\/employees\/([^/]+)$/);

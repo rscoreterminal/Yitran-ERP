@@ -71,6 +71,7 @@ The browser application handles:
 - Role-based page visibility
 - Employee, attendance, and holiday rendering
 - Employee directory search by partial name, ID, phone number, or email
+- Employee profile pictures, initials-based avatar fallback, and role-protected picture updates
 - Administrator profile editing for display name and sign-in username
 - Live camera capture
 - Browser geolocation
@@ -119,6 +120,7 @@ An administrator can:
 - Complete the initial setup
 - Add employees with contact details, automatically assigned IDs, and a first-login password change
 - Search employees by partial name, employee ID, phone number, or email
+- Change employee profile pictures from the Employees directory and update the administrator's own picture from Profile
 - Update the administrator's own display name and sign-in username from Profile
 - Activate or deactivate employees
 - Delete employees while preserving attendance history
@@ -144,6 +146,9 @@ An employee can:
 - View only their own attendance history
 - Check in and check out with a live selfie
 - View their check-in/check-out status
+- Add or replace their profile picture from Profile
+
+New or imported employees use an initials avatar until a picture is added. Profile pictures are cropped and resized in the browser, stored with account state, and cannot be cleared once set; users can replace them with another picture.
 
 Employees cannot access administrator endpoints or administrator navigation. Server-side role checks are also enforced independently of the browser UI.
 
@@ -219,6 +224,7 @@ The application does not send SMS or email.
 | POST | `/api/logout` | End the current session |
 | GET | `/api/me` | Get the current user |
 | PATCH | `/api/admin/profile` | Update the signed-in administrator's name and username |
+| PATCH | `/api/profile/picture` | Update the signed-in user's profile picture |
 | POST | `/api/password/change` | Change an employee password using the current password |
 | GET | `/api/updates` | Check whether saved workspace data changed |
 | GET | `/api/bootstrap` | Get role-filtered workspace data |
@@ -228,6 +234,7 @@ The application does not send SMS or email.
 | GET | `/api/employees/next-id` | Preview the next employee ID (administrator only) |
 | POST | `/api/employees` | Create an employee with contact details and generated initial password |
 | PATCH | `/api/employees/:id` | Activate or deactivate an employee |
+| PATCH | `/api/employees/:id/profile-picture` | Update an employee picture (administrator only) |
 | DELETE | `/api/employees/:id` | Delete an employee while preserving history |
 | POST | `/api/holidays` | Add a custom holiday |
 | DELETE | `/api/holidays/:date` | Remove a custom holiday |
@@ -254,7 +261,7 @@ The local `data/attendance.json` file, or the PostgreSQL JSONB record when `DATA
 - `auditLog`
 - `employeeIdSequence`
 
-Each user includes role, name or username, active status, password salt and hash, and creation metadata. Employee profiles also store phone, email, and address; newly created accounts have `mustChangePassword: true` until their first password change. `employeeIdSequence` prevents reuse of generated employee IDs.
+Each user includes role, name or username, optional JPEG profile picture, active status, password salt and hash, and creation metadata. Employee profiles also store phone, email, and address; newly created accounts have `mustChangePassword: true` until their first password change. `employeeIdSequence` prevents reuse of generated employee IDs.
 
 Attendance records contain employee identity, date, status, check-in details, and optional check-out details. Each punch includes time, ISO timestamp, base64 JPEG selfie, coordinates, GPS accuracy, nearest location and distance, mode, review status, and review metadata. Historical punches without mode/status display as office/verified.
 

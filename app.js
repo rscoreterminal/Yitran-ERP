@@ -500,6 +500,7 @@ function updateDateLabels() {
 }
 
 function render() {
+  renderAccount();
   renderStats();
   renderTodayTable();
   renderAllRecords();
@@ -512,9 +513,17 @@ function render() {
   updateAttendanceControls();
 }
 
+function renderAccount() {
+  if (!currentUser) return;
+  $('#accountName').textContent = currentUser.name;
+  $('#accountRole').textContent = currentUser.role === 'admin' ? 'Administrator' : `Employee · ${currentUser.id}`;
+  setAvatarContent($('#accountAvatar'), currentUser);
+}
+
 function renderProfile() {
   const profile = currentUser?.role === 'employee' ? currentUser : {};
   const display = (value) => value || 'Not provided';
+  setAvatarContent($('#profilePictureAvatar'), currentUser || {});
   $('#profileAdminName').textContent = currentUser?.role === 'admin' ? currentUser.name || '—' : '—';
   $('#profileAdminUsername').textContent = currentUser?.role === 'admin'
     ? currentUser.username || currentUser.id || '—'
@@ -532,6 +541,181 @@ function renderProfile() {
     profile.emergencyContactPhone,
   ].filter(Boolean).join(' · '));
   $('#profileEmployeeAddress').textContent = display(profile.address);
+}
+
+function avatarInitials(name, role) {
+  if (role === 'admin') return 'AD';
+  return String(name || '').split(/\s+/).filter(Boolean).map((part) => part[0]).join('').slice(0, 2).toUpperCase() || '—';
+}
+
+function isProfilePictureDataUrl(value) {
+  return typeof value === 'string' && value.length <= 140_000
+    && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(value);
+}
+
+function setAvatarContent(element, person) {
+  if (!element) return;
+  element.replaceChildren();
+  const picture = isProfilePictureDataUrl(person.profilePicture) ? person.profilePicture : '';
+  if (!picture) {
+    element.textContent = avatarInitials(person.name, person.role);
+    return;
+  }
+  const image = document.createElement('img');
+  image.src = picture;
+  image.alt = '';
+  image.className = 'avatar-image';
+  image.addEventListener('error', () => {
+    element.textContent = avatarInitials(person.name, person.role);
+  }, { once: true });
+  element.append(image);
+}
+
+function avatarMarkup(person, size = '') {
+  const picture = isProfilePictureDataUrl(person.profilePicture) ? person.profilePicture : '';
+  const content = picture
+    ? `<img src="${escapeHtml(picture)}" alt="">`
+    : `<span>${escapeHtml(avatarInitials(person.name, person.role))}</span>`;
+  return `<span class="person-avatar${size ? ` ${size}` : ''}" aria-hidden="true">${content}</span>`;
+}
+
+function employeeIdentityMarkup(employeeId, name) {
+  const person = employees.find((employee) => employee.id === employeeId)
+    || (currentUser?.id === employeeId ? currentUser : { name });
+  return `<span class="employee-identity">${avatarMarkup(person)}<span>${escapeHtml(name)}</span></span>`;
+}
+
+async function normalizeProfilePicture(file) {
+  const acceptedTypes = ['image/jpeg', 'image/png', 'image/webp'];
+  if (!(file instanceof File) || !acceptedTypes.includes(file.type.toLowerCase())) {
+    throw new Error('Choose a JPG, PNG, or WebP image.');
+  }
+  if (file.size < 1 || file.size > 10 * 1024 * 1024) {
+    throw new Error('Choose an image smaller than 10 MB.');
+  }
+  try {
+    const source = await readProfilePictureSource(file);
+    const image = new Image();
+    image.src = source;
+    await image.decode();
+    const width = image.naturalWidth;
+    const height = image.naturalHeight;
+    if (!width || !height || width * height > 40_000_000) {
+      throw new Error('The selected image dimensions are not supported.');
+    }
+    const side = Math.min(width, height);
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 256;
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('The selected image could not be processed.');
+    context.fillStyle = '#ffffff';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(image, (width - side) / 2, (height - side) / 2, side, side, 0, 0, 256, 256);
+    const picture = canvas.toDataURL('image/jpeg', 0.78);
+    if (picture.length > 140_000) throw new Error('Choose a simpler or smaller image.');
+    return picture;
+  } catch (error) {
+    if (error instanceof Error && (error.message.startsWith('Choose ')
+      || error.message.startsWith('The selected image'))) {
+      throw error;
+    }
+    throw new Error('The selected image could not be opened.');
+  }
+}
+
+function readProfilePictureSource(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.addEventListener('load', () => {
+      if (typeof reader.result !== 'string') {
+        reject(new Error('The selected image could not be read.'));
+        return;
+      }
+      resolve(reader.result);
+    }, { once: true });
+    reader.addEventListener('error', () => reject(new Error('The selected image could not be read.')), { once: true });
+    reader.readAsDataURL(file);
+  });
+}
+
+function openProfilePictureDialog(employeeId = null) {
+  const isAdminEditingEmployee = employeeId !== null;
+  if (isAdminEditingEmployee && currentUser?.role !== 'admin') return;
+  const employee = isAdminEditingEmployee
+    ? employees.find((item) => item.id === employeeId)
+    : currentUser;
+  if (!employee) {
+    showToast('This employee account is no longer available.');
+    return;
+  }
+  const form = $('#formDialogContent');
+  $('#formDialog').classList.remove('employee-create-dialog');
+  form.innerHTML = `<div class="dialog-title-row"><h2>${isAdminEditingEmployee ? `Update ${escapeHtml(employee.name)}’s profile picture` : 'Update your profile picture'}</h2><button class="icon-button dialog-close" type="button" value="cancel" aria-label="Close dialog"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button></div>
+    <p class="dialog-description">Choose a clear JPG, PNG, or WebP image. A picture is required to save; it cannot be removed.</p>
+    <div class="profile-picture-editor">${avatarMarkup(employee, 'profile-picture-preview')}<label class="field-label" for="profilePictureFile">Profile picture</label><input class="input" id="profilePictureFile" name="profilePictureFile" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" required><p class="muted">Images are cropped to a square and resized before saving.</p></div>
+    <p class="form-error" id="profilePictureError" role="alert"></p>
+    <div class="dialog-actions"><button class="button" type="button" value="cancel">Cancel</button><button class="button primary" type="submit">Save picture</button></div>`;
+
+  const input = $('#profilePictureFile');
+  const preview = $('.profile-picture-preview');
+  const errorMessage = $('#profilePictureError');
+  input.addEventListener('change', () => {
+    errorMessage.textContent = '';
+    const file = input.files[0];
+    if (!file) {
+      setAvatarContent(preview, employee);
+      return;
+    }
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type.toLowerCase())) {
+      setAvatarContent(preview, employee);
+      errorMessage.textContent = 'Choose a JPG, PNG, or WebP image.';
+      return;
+    }
+    if (file.size < 1 || file.size > 10 * 1024 * 1024) {
+      setAvatarContent(preview, employee);
+      errorMessage.textContent = 'Choose an image smaller than 10 MB.';
+      return;
+    }
+    readProfilePictureSource(file).then((source) => {
+      if (input.files[0] !== file) return;
+      const image = document.createElement('img');
+      image.src = source;
+      image.alt = '';
+      preview.replaceChildren(image);
+    }).catch((error) => {
+      errorMessage.textContent = error.message;
+      setAvatarContent(preview, employee);
+    });
+  });
+
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    errorMessage.textContent = '';
+    const submitButton = event.submitter || form.querySelector('button[type="submit"]');
+    await withFormBusy(form, submitButton, 'Saving…', async () => {
+      try {
+        const picture = await normalizeProfilePicture(input.files[0]);
+        const endpoint = isAdminEditingEmployee
+          ? `/api/employees/${encodeURIComponent(employee.id)}/profile-picture`
+          : '/api/profile/picture';
+        const result = await api(endpoint, requestOptions('PATCH', { profilePicture: picture }));
+        if (isAdminEditingEmployee) {
+          employees = employees.map((item) => item.id === employee.id ? result.employee : item);
+        } else {
+          currentUser = result.user;
+        }
+        render();
+        $('#formDialog').close();
+        showToast(isAdminEditingEmployee
+          ? `${employee.name}’s profile picture was updated.`
+          : 'Your profile picture was updated.');
+      } catch (error) {
+        errorMessage.textContent = error.message;
+      }
+    });
+  };
+  $('#formDialog').showModal();
 }
 
 function editAdminProfile() {
@@ -597,7 +781,7 @@ function renderTodayTable() {
   });
   $('#todayRows').innerHTML = filtered.map((record) => `
     <tr>
-      <td class="name">${escapeHtml(record.employeeName)}</td>
+      <td class="name">${employeeIdentityMarkup(record.employeeId, record.employeeName)}</td>
       <td>${punchCellHtml(record.checkIn)}</td>
       <td>${punchCellHtml(record.checkOut)}</td>
       <td>${dayStatusHtml(record)}</td>
@@ -615,7 +799,7 @@ function renderAllRecords() {
     <tr>
       ${isAdmin ? `<td class="checkbox-cell"><input class="attendance-record-checkbox" type="checkbox" data-record-id="${escapeHtml(record.id)}" aria-label="Select ${escapeHtml(record.employeeName)} attendance for ${escapeHtml(record.date)}" ${selectedAttendanceRecords.has(record.id) ? 'checked' : ''}></td>` : ''}
       <td>${displayDate(record.date)}</td>
-      <td class="name">${escapeHtml(record.employeeName)}</td>
+      <td class="name">${employeeIdentityMarkup(record.employeeId, record.employeeName)}</td>
       <td>${punchCellHtml(record.checkIn)}</td>
       <td>${punchCellHtml(record.checkOut)}</td>
       <td>${dayStatusHtml(record)}</td>
@@ -714,10 +898,11 @@ function renderEmployeeTable() {
       : `<button class="event-action activate-employee" data-id="${escapeHtml(employee.id)}" data-active="true">Activate</button>`;
     const contact = [employee.phone, employee.email].filter(Boolean).join(' · ');
     const emergencyContact = [employee.emergencyContactRelation, employee.emergencyContactPhone].filter(Boolean).join(' · ');
-    return `<tr><td class="checkbox-cell"><input class="employee-select-checkbox" type="checkbox" data-id="${escapeHtml(employee.id)}" aria-label="Select employee ${escapeHtml(employee.id)}" ${selectedEmployees.has(employee.id) ? 'checked' : ''}></td><td class="name"><div class="employee-profile-details"><strong>${escapeHtml(employee.name)}</strong>${employee.designation ? `<small>${escapeHtml(employee.designation)}</small>` : ''}<small>${escapeHtml(contact || 'Contact details not provided')}</small>${employee.address ? `<small>${escapeHtml(employee.address)}</small>` : ''}${emergencyContact ? `<small>Emergency: ${escapeHtml(emergencyContact)}</small>` : ''}</div></td><td>${escapeHtml(employee.id)}</td><td>${escapeHtml(record?.checkIn?.time || '—')}</td><td>${escapeHtml(record?.checkOut?.time || '—')}</td><td>${status}</td><td class="employee-actions"><button class="event-action edit-employee" data-id="${escapeHtml(employee.id)}">Edit</button>${toggle}<button class="event-action delete-employee" data-id="${escapeHtml(employee.id)}">Delete</button></td></tr>`;
+    return `<tr><td class="checkbox-cell"><input class="employee-select-checkbox" type="checkbox" data-id="${escapeHtml(employee.id)}" aria-label="Select employee ${escapeHtml(employee.id)}" ${selectedEmployees.has(employee.id) ? 'checked' : ''}></td><td class="name"><div class="employee-profile-details"><div class="employee-name-with-avatar">${avatarMarkup(employee)}<strong>${escapeHtml(employee.name)}</strong></div>${employee.designation ? `<small>${escapeHtml(employee.designation)}</small>` : ''}<small>${escapeHtml(contact || 'Contact details not provided')}</small>${employee.address ? `<small>${escapeHtml(employee.address)}</small>` : ''}${emergencyContact ? `<small>Emergency: ${escapeHtml(emergencyContact)}</small>` : ''}</div></td><td>${escapeHtml(employee.id)}</td><td>${escapeHtml(record?.checkIn?.time || '—')}</td><td>${escapeHtml(record?.checkOut?.time || '—')}</td><td>${status}</td><td class="employee-actions"><button class="event-action change-employee-picture" data-id="${escapeHtml(employee.id)}" aria-label="Change profile picture for ${escapeHtml(employee.name)}">Change photo</button><button class="event-action edit-employee" data-id="${escapeHtml(employee.id)}">Edit</button>${toggle}<button class="event-action delete-employee" data-id="${escapeHtml(employee.id)}">Delete</button></td></tr>`;
   }).join('') || `<tr><td colspan="7" class="empty-state">${employees.length ? 'No employees match your search.' : 'No employee accounts yet. Add an employee to get started.'}</td></tr>`;
   $$('.deactivate-employee, .activate-employee').forEach((button) => button.addEventListener('click', () => updateEmployeeStatus(button.dataset.id, button.dataset.active === 'true')));
   $$('.edit-employee').forEach((button) => button.addEventListener('click', () => editEmployee(button.dataset.id)));
+  $$('.change-employee-picture').forEach((button) => button.addEventListener('click', () => openProfilePictureDialog(button.dataset.id)));
   $$('.delete-employee').forEach((button) => button.addEventListener('click', () => deleteEmployee(button.dataset.id)));
   $$('.employee-select-checkbox').forEach((checkbox) => checkbox.addEventListener('change', () => {
     if (checkbox.checked) selectedEmployees.add(checkbox.dataset.id);
@@ -2428,6 +2613,7 @@ function attachEvents() {
   $('#signOutButton').addEventListener('click', signOut);
   $('#changePasswordButton').addEventListener('click', openPasswordChangeDialog);
   $('#editAdminProfileButton').addEventListener('click', editAdminProfile);
+  $('#updateProfilePictureButton').addEventListener('click', () => openProfilePictureDialog());
   $('#themeToggleButton').addEventListener('click', toggleTheme);
   $('#addEmployeeButton').addEventListener('click', addEmployee);
   $('#importEmployeeRegisterButton').addEventListener('click', () => $('#employeeImportFile').click());
