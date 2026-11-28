@@ -7,7 +7,7 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-echo Starting Yitran Attendance at http://localhost:4000
+echo Starting Yitran Attendance at http://localhost:3000
 echo Keep this window open while the website is in use.
 set DAYMARK_OPEN_BROWSER=1
 node server.js

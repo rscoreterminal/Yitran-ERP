@@ -23,11 +23,10 @@ const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 const RESET_CODE_TTL_MS = 15 * 60 * 1000;
 const MAX_BODY_BYTES = 1_500_000;
 const PASSWORD_BYTES = 64;
-const LOCATIONS = [
+const SEED_LOCATIONS = [
   {
     id: 'attendance-site-1',
     name: 'Attendance site 1',
-    address: 'Agartala, Tripura',
     latitude: 23.842863,
     longitude: 91.276013,
     radiusMeters: 500,
@@ -35,7 +34,6 @@ const LOCATIONS = [
   {
     id: 'attendance-site-2',
     name: 'Attendance site 2',
-    address: 'Agartala, Tripura',
     latitude: 23.840653,
     longitude: 91.284947,
     radiusMeters: 500,
@@ -49,13 +47,15 @@ const CONTENT_TYPES = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.svg': 'image/svg+xml',
+  '.txt': 'text/plain; charset=utf-8',
 };
 const sessions = new Map();
 let database;
 let postgresPool;
+let mutationQueue = Promise.resolve();
 
 function emptyDatabase() {
-  return { users: [], records: [], customHolidays: [], passwordResetRequests: [] };
+  return { users: [], records: [], customHolidays: [], passwordResetRequests: [], auditLog: [] };
 }
 
 function validateDatabase(stored, source) {
@@ -63,7 +63,7 @@ function validateDatabase(stored, source) {
     || !Array.isArray(stored.users) || !Array.isArray(stored.records)) {
     throw new Error(`Database at ${source} has an invalid structure.`);
   }
-  for (const key of ['customHolidays', 'passwordResetRequests']) {
+  for (const key of ['customHolidays', 'passwordResetRequests', 'auditLog']) {
     if (stored[key] === undefined) stored[key] = [];
     else if (!Array.isArray(stored[key])) throw new Error(`Database at ${source} has an invalid ${key} list.`);
   }
@@ -145,6 +145,61 @@ async function saveDatabase() {
   fs.renameSync(temporaryFile, DATABASE_FILE);
 }
 
+function migrateDatabase() {
+  let changed = false;
+  if (!Array.isArray(database.locations)) {
+    const now = new Date().toISOString();
+    database.locations = SEED_LOCATIONS.map((location) => ({
+      ...location,
+      type: 'circle',
+      active: true,
+      createdAt: now,
+      createdBy: 'system',
+      updatedAt: now,
+    }));
+    database.auditLog.push(createAuditEntry({
+      actorId: 'system',
+      actorName: 'System',
+      action: 'system.migrate_locations',
+      targetType: 'locations',
+      targetId: 'collection',
+      summary: 'Migrated the two hardcoded attendance locations into persisted state.',
+      at: now,
+    }));
+    changed = true;
+  }
+  for (const record of database.records) {
+    if (!record.id) {
+      record.id = crypto.randomUUID();
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+function runExclusive(action) {
+  const result = mutationQueue.then(action, action);
+  mutationQueue = result.then(() => undefined, () => undefined);
+  return result;
+}
+
+function createAuditEntry({ actorId, actorName, action, targetType, targetId, summary, at = new Date().toISOString() }) {
+  return {
+    id: crypto.randomUUID(),
+    at,
+    actorId,
+    actorName,
+    action,
+    targetType,
+    targetId,
+    summary,
+  };
+}
+
+function appendAuditEntry(entry) {
+  database.auditLog.push(createAuditEntry(entry));
+}
+
 function sendJson(response, statusCode, value, extraHeaders = {}) {
   response.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
@@ -153,6 +208,59 @@ function sendJson(response, statusCode, value, extraHeaders = {}) {
     ...extraHeaders,
   });
   response.end(JSON.stringify(value));
+}
+
+function sendCodedError(response, statusCode, error, code, extra = {}) {
+  return sendJson(response, statusCode, { error, code, ...extra });
+}
+
+function punchView(punch) {
+  if (!punch || typeof punch !== 'object') return { mode: 'office', reviewStatus: 'verified' };
+  return {
+    ...punch,
+    mode: punch.mode || 'office',
+    reviewStatus: punch.reviewStatus || 'verified',
+  };
+}
+
+function pendingAttendanceItems() {
+  const items = [];
+  for (const record of database.records) {
+    for (const punch of ['check-in', 'check-out']) {
+      const punchData = record[punch === 'check-in' ? 'checkIn' : 'checkOut'];
+      const view = punchView(punchData);
+      if (punchData && view.mode === 'field' && view.reviewStatus === 'pending') {
+        items.push({
+          recordId: record.id,
+          punch,
+          employeeId: record.employeeId,
+          employeeName: record.employeeName,
+          date: record.date,
+          punchData,
+        });
+      }
+    }
+  }
+  return items.sort((left, right) => String(left.punchData.iso || '').localeCompare(String(right.punchData.iso || '')));
+}
+
+function isObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function validatedLocationValues(values) {
+  if (typeof values.name !== 'string' || /[\u0000-\u001f\u007f-\u009f]/.test(values.name)) return null;
+  const name = values.name.trim();
+  if (name.length < 1 || name.length > 80
+    || typeof values.latitude !== 'number' || !Number.isFinite(values.latitude) || values.latitude < -90 || values.latitude > 90
+    || typeof values.longitude !== 'number' || !Number.isFinite(values.longitude) || values.longitude < -180 || values.longitude > 180
+    || typeof values.radiusMeters !== 'number' || !Number.isInteger(values.radiusMeters)
+    || values.radiusMeters < 20 || values.radiusMeters > 5000) return null;
+  return { name, latitude: values.latitude, longitude: values.longitude, radiusMeters: values.radiusMeters };
+}
+
+function cleanText(value) {
+  return value.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim();
 }
 
 function readRequestBody(request) {
@@ -268,12 +376,19 @@ function distanceMeters(latitude1, longitude1, latitude2, longitude2) {
   return 2 * earthRadius * Math.atan2(Math.sqrt(haversine), Math.sqrt(1 - haversine));
 }
 
-function findAllowedLocation(latitude, longitude) {
-  const measured = LOCATIONS.map((location) => ({
+function findActiveLocation(latitude, longitude) {
+  const measured = database.locations.filter((location) => location.active).map((location) => ({
     location,
-    distance: distanceMeters(latitude, longitude, location.latitude, location.longitude),
-  })).sort((left, right) => left.distance - right.distance);
-  return measured.find((item) => item.distance <= item.location.radiusMeters) || null;
+    distanceMeters: distanceMeters(latitude, longitude, location.latitude, location.longitude),
+  })).sort((left, right) => left.distanceMeters - right.distanceMeters);
+  const nearest = measured[0] || null;
+  const match = measured.find((item) => item.distanceMeters <= item.location.radiusMeters) || null;
+  return {
+    nearest: nearest?.location || null,
+    distanceMeters: nearest?.distanceMeters ?? null,
+    inside: Boolean(match),
+    match: match?.location || null,
+  };
 }
 
 async function createPasswordRecord(password) {
@@ -307,12 +422,41 @@ function validAdminUsername(value) {
     && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label));
 }
 
+function isStateMutationRequest(request, pathname) {
+  if (request.method === 'POST' && [
+    '/api/setup',
+    '/api/password-reset/request',
+    '/api/password-reset/complete',
+    '/api/employees',
+    '/api/holidays',
+    '/api/attendance',
+    '/api/admin/locations',
+    '/api/admin/attendance/review',
+  ].includes(pathname)) return true;
+  if (request.method === 'GET' && pathname === '/api/admin/password-resets') return true;
+  if (request.method === 'PATCH' && (
+    /^\/api\/employees\/[^/]+$/.test(pathname)
+    || /^\/api\/admin\/locations\/[^/]+$/.test(pathname)
+  )) return true;
+  if (request.method === 'DELETE' && (
+    /^\/api\/employees\/[^/]+$/.test(pathname)
+    || /^\/api\/holidays\/\d{4}-\d{2}-\d{2}$/.test(pathname)
+  )) return true;
+  return false;
+}
+
 async function handleApi(request, response, url) {
+  if (isStateMutationRequest(request, url.pathname)) {
+    return runExclusive(() => handleApiInternal(request, response, url));
+  }
+  return handleApiInternal(request, response, url);
+}
+
+async function handleApiInternal(request, response, url) {
   const { pathname } = url;
   if (request.method === 'GET' && pathname === '/api/config') {
     return sendJson(response, 200, {
       setupRequired: !database.users.some((user) => user.role === 'admin'),
-      locations: LOCATIONS.map(({ id, name, address, latitude, longitude, radiusMeters }) => ({ id, name, address, latitude, longitude, radiusMeters })),
     });
   }
 
@@ -421,7 +565,7 @@ async function handleApi(request, response, url) {
     if (!auth) return;
     const isAdmin = auth.user.role === 'admin';
     const ownRecords = database.records.filter((record) => isAdmin || record.employeeId === auth.user.id);
-    return sendJson(response, 200, {
+    const data = {
       user: publicUser(auth.user),
       employees: isAdmin ? database.users.filter((user) => user.role === 'employee').map(cleanEmployee) : [],
       passwordResetRequests: isAdmin ? database.passwordResetRequests
@@ -429,8 +573,205 @@ async function handleApi(request, response, url) {
         .map(({ employeeId, employeeName, code, expiresAt }) => ({ employeeId, employeeName, code, expiresAt })) : [],
       records: ownRecords,
       holidays: allHolidays(),
-      locations: LOCATIONS.map(({ id, name, address, latitude, longitude, radiusMeters }) => ({ id, name, address, latitude, longitude, radiusMeters })),
+      locations: isAdmin
+        ? database.locations
+        : database.locations.filter((location) => location.active).map(({ id, name, radiusMeters }) => ({ id, name, radiusMeters })),
+    };
+    if (isAdmin) {
+      data.pendingCount = pendingAttendanceItems().length;
+    }
+    return sendJson(response, 200, data);
+  }
+
+  if (request.method === 'GET' && pathname === '/api/admin/locations') {
+    const auth = requireRole(request, response, 'admin');
+    if (!auth) return;
+    return sendJson(response, 200, { locations: database.locations });
+  }
+
+  if (request.method === 'POST' && pathname === '/api/admin/locations') {
+    const auth = requireRole(request, response, 'admin');
+    if (!auth) return;
+    const body = await readRequestBody(request);
+    const fields = ['name', 'latitude', 'longitude', 'radiusMeters'];
+    if (!isObject(body) || Object.keys(body).some((key) => !fields.includes(key))
+      || fields.some((key) => !Object.hasOwn(body, key))) {
+      return sendCodedError(response, 400, 'Enter a name, valid coordinates, and a radius from 20 to 5000 metres.', 'INVALID_LOCATION');
+    }
+    const values = validatedLocationValues(body);
+    if (!values) return sendCodedError(response, 400, 'Enter a name, valid coordinates, and a radius from 20 to 5000 metres.', 'INVALID_LOCATION');
+    if (database.locations.some((location) => location.active && location.name.toLowerCase() === values.name.toLowerCase())) {
+      return sendCodedError(response, 409, 'An active location already uses that name.', 'DUPLICATE_NAME');
+    }
+    const now = new Date().toISOString();
+    const location = {
+      id: `loc-${crypto.randomBytes(5).toString('hex')}`,
+      ...values,
+      type: 'circle',
+      active: true,
+      createdAt: now,
+      createdBy: auth.user.id,
+      updatedAt: now,
+    };
+    database.locations.push(location);
+    appendAuditEntry({
+      actorId: auth.user.id,
+      actorName: auth.user.name,
+      action: 'location.create',
+      targetType: 'location',
+      targetId: location.id,
+      summary: `Created location "${location.name}".`,
     });
+    await saveDatabase();
+    return sendJson(response, 201, { location });
+  }
+
+  const locationMatch = pathname.match(/^\/api\/admin\/locations\/([^/]+)$/);
+  if (request.method === 'PATCH' && locationMatch) {
+    const auth = requireRole(request, response, 'admin');
+    if (!auth) return;
+    let locationId;
+    try {
+      locationId = decodeURIComponent(locationMatch[1]);
+    } catch {
+      return sendCodedError(response, 404, 'Location not found.', 'LOCATION_NOT_FOUND');
+    }
+    const location = database.locations.find((item) => item.id === locationId);
+    if (!location) return sendCodedError(response, 404, 'Location not found.', 'LOCATION_NOT_FOUND');
+    const body = await readRequestBody(request);
+    const fields = ['name', 'latitude', 'longitude', 'radiusMeters', 'active'];
+    const keys = isObject(body) ? Object.keys(body) : [];
+    if (!isObject(body) || keys.length === 0) return sendCodedError(response, 400, 'Provide at least one location change.', 'NO_CHANGES');
+    if (keys.some((key) => !fields.includes(key))) {
+      return sendCodedError(response, 400, 'Location fields are invalid.', 'INVALID_LOCATION');
+    }
+    const candidate = {
+      name: body.name === undefined ? location.name : body.name,
+      latitude: body.latitude === undefined ? location.latitude : body.latitude,
+      longitude: body.longitude === undefined ? location.longitude : body.longitude,
+      radiusMeters: body.radiusMeters === undefined ? location.radiusMeters : body.radiusMeters,
+    };
+    const values = validatedLocationValues(candidate);
+    if (!values || (body.active !== undefined && typeof body.active !== 'boolean')) {
+      return sendCodedError(response, 400, 'Enter a valid name, coordinates, radius, and active state.', 'INVALID_LOCATION');
+    }
+    const nextActive = body.active === undefined ? location.active : body.active;
+    if (nextActive && database.locations.some((item) => item.id !== location.id && item.active
+      && item.name.toLowerCase() === values.name.toLowerCase())) {
+      return sendCodedError(response, 409, 'An active location already uses that name.', 'DUPLICATE_NAME');
+    }
+    if (location.active && !nextActive && database.locations.filter((item) => item.active).length <= 1) {
+      return sendCodedError(response, 409, 'At least one active location must remain.', 'LAST_ACTIVE_LOCATION');
+    }
+
+    const previous = {
+      name: location.name,
+      latitude: location.latitude,
+      longitude: location.longitude,
+      radiusMeters: location.radiusMeters,
+      active: location.active,
+    };
+    const next = { ...values, active: nextActive };
+    const changedFields = fields.filter((field) => previous[field] !== next[field]);
+    if (!changedFields.length) return sendCodedError(response, 400, 'The requested values do not change this location.', 'NO_CHANGES');
+    Object.assign(location, next, { updatedAt: new Date().toISOString() });
+
+    if (previous.active !== next.active) {
+      const reactivated = next.active;
+      appendAuditEntry({
+        actorId: auth.user.id,
+        actorName: auth.user.name,
+        action: reactivated ? 'location.reactivate' : 'location.deactivate',
+        targetType: 'location',
+        targetId: location.id,
+        summary: `Location "${location.name}" ${reactivated ? 'reactivated' : 'deactivated'}.`,
+      });
+    }
+    const changedProperties = changedFields.filter((field) => field !== 'active');
+    if (changedProperties.length) {
+      appendAuditEntry({
+        actorId: auth.user.id,
+        actorName: auth.user.name,
+        action: 'location.update',
+        targetType: 'location',
+        targetId: location.id,
+        summary: changedProperties.map((field) => `${field}: ${previous[field]} -> ${next[field]}`).join('; '),
+      });
+    }
+    await saveDatabase();
+    return sendJson(response, 200, { location });
+  }
+
+  if (request.method === 'GET' && pathname === '/api/admin/attendance/pending') {
+    const auth = requireRole(request, response, 'admin');
+    if (!auth) return;
+    const items = pendingAttendanceItems();
+    if (url.searchParams.get('countOnly') === 'true') return sendJson(response, 200, { count: items.length });
+    return sendJson(response, 200, { count: items.length, items });
+  }
+
+  if (request.method === 'POST' && pathname === '/api/admin/attendance/review') {
+    const auth = requireRole(request, response, 'admin');
+    if (!auth) return;
+    const body = await readRequestBody(request);
+    if (!isObject(body) || typeof body.recordId !== 'string' || !body.recordId
+      || !['check-in', 'check-out'].includes(body.punch)
+      || !['approve', 'reject'].includes(body.decision)
+      || Object.keys(body).some((key) => !['recordId', 'punch', 'decision', 'comment'].includes(key))) {
+      return sendCodedError(response, 400, 'Provide a record, punch, and valid review decision.', 'INVALID_REQUEST');
+    }
+    const record = database.records.find((item) => item.id === body.recordId);
+    const punchKey = body.punch === 'check-in' ? 'checkIn' : 'checkOut';
+    const punch = record?.[punchKey];
+    if (!record || !punch || typeof punch !== 'object') {
+      return sendCodedError(response, 404, 'Attendance record or punch not found.', 'RECORD_NOT_FOUND');
+    }
+    const view = punchView(punch);
+    if (view.mode !== 'field' || view.reviewStatus !== 'pending') {
+      return sendCodedError(response, 409, 'This attendance punch is no longer pending review.', 'NOT_PENDING');
+    }
+    if (body.comment !== undefined && typeof body.comment !== 'string') {
+      return sendCodedError(response, 400, 'Review comment must be text.', 'INVALID_REQUEST');
+    }
+    const comment = cleanText(body.comment || '');
+    if (comment.length > 300) return sendCodedError(response, 400, 'Review comment must be at most 300 characters.', 'INVALID_REQUEST');
+    if (body.decision === 'reject' && !comment) {
+      return sendCodedError(response, 400, 'A comment is required when rejecting field attendance.', 'COMMENT_REQUIRED');
+    }
+    const reviewedAt = new Date().toISOString();
+    punch.reviewStatus = body.decision === 'approve' ? 'approved' : 'rejected';
+    punch.review = {
+      by: auth.user.id,
+      byName: auth.user.name,
+      at: reviewedAt,
+      comment,
+    };
+    appendAuditEntry({
+      actorId: auth.user.id,
+      actorName: auth.user.name,
+      action: body.decision === 'approve' ? 'attendance.approve' : 'attendance.reject',
+      targetType: 'attendance',
+      targetId: record.id,
+      summary: `${record.employeeId} · ${record.date} · ${body.punch}${comment ? ` · ${comment}` : ''}`,
+      at: reviewedAt,
+    });
+    await saveDatabase();
+    return sendJson(response, 200, { record });
+  }
+
+  if (request.method === 'GET' && pathname === '/api/admin/audit') {
+    const auth = requireRole(request, response, 'admin');
+    if (!auth) return;
+    const rawLimit = url.searchParams.get('limit');
+    let limit = 100;
+    if (rawLimit !== null) {
+      if (!/^\d+$/.test(rawLimit) || Number(rawLimit) < 1 || Number(rawLimit) > 500) {
+        return sendCodedError(response, 400, 'Audit limit must be an integer from 1 to 500.', 'INVALID_REQUEST');
+      }
+      limit = Number(rawLimit);
+    }
+    const entries = database.auditLog.slice().sort((left, right) => right.at.localeCompare(left.at)).slice(0, limit);
+    return sendJson(response, 200, { entries });
   }
 
   if (request.method === 'GET' && pathname === '/api/admin/password-resets') {
@@ -517,40 +858,93 @@ async function handleApi(request, response, url) {
     const auth = requireRole(request, response, 'employee');
     if (!auth) return;
     const body = await readRequestBody(request);
+    if (!isObject(body)) return sendJson(response, 400, { error: 'Choose check-in or check-out.' });
     if (!['check-in', 'check-out'].includes(body.action)) return sendJson(response, 400, { error: 'Choose check-in or check-out.' });
     if (typeof body.photo !== 'string' || !/^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(body.photo) || body.photo.length > 1_000_000) {
       return sendJson(response, 400, { error: 'Take a live camera selfie to continue.' });
     }
-    const latitude = Number(body.latitude);
-    const longitude = Number(body.longitude);
-    if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90 || !Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
+    const photoBytes = Buffer.from(body.photo.slice('data:image/jpeg;base64,'.length), 'base64');
+    if (photoBytes.length < 4 || photoBytes[0] !== 0xff || photoBytes[1] !== 0xd8 || photoBytes[2] !== 0xff
+      || photoBytes[photoBytes.length - 2] !== 0xff || photoBytes[photoBytes.length - 1] !== 0xd9) {
+      return sendJson(response, 400, { error: 'Take a live camera selfie to continue.' });
+    }
+    if (typeof body.latitude !== 'number' || typeof body.longitude !== 'number'
+      || !Number.isFinite(body.latitude) || body.latitude < -90 || body.latitude > 90
+      || !Number.isFinite(body.longitude) || body.longitude < -180 || body.longitude > 180) {
       return sendJson(response, 400, { error: 'Allow location access to record attendance.' });
     }
-    const allowed = findAllowedLocation(latitude, longitude);
-    if (!allowed) {
-      return sendJson(response, 403, {
-        error: 'You are outside the 500 m attendance area.',
-        nearestLocation: LOCATIONS.map((location) => ({ name: location.name, distanceMeters: Math.round(distanceMeters(latitude, longitude, location.latitude, location.longitude)) })).sort((left, right) => left.distanceMeters - right.distanceMeters)[0],
-      });
+    const latitude = body.latitude;
+    const longitude = body.longitude;
+    if (typeof body.accuracy !== 'number' || !Number.isFinite(body.accuracy) || body.accuracy < 0 || body.accuracy > 100_000) {
+      return sendCodedError(response, 400, 'Location accuracy was not available. Try again.', 'ACCURACY_REQUIRED');
     }
 
     const timestamp = kolkataTimestamp();
     let record = database.records.find((item) => item.employeeId === auth.user.id && item.date === timestamp.date);
     if (body.action === 'check-in') {
       if (record?.checkIn) return sendJson(response, 409, { error: 'You have already checked in today.' });
+    } else {
+      if (!record?.checkIn) return sendJson(response, 409, { error: 'Check in before checking out.' });
+      if (record.checkOut) return sendJson(response, 409, { error: 'You have already checked out today.' });
+    }
+
+    const boundary = findActiveLocation(latitude, longitude);
+    let mode;
+    let reviewStatus;
+    let fieldReason;
+    const fieldRequest = body.clientFieldRequest === true || body.fieldRequest === true;
+    if (boundary.inside) {
+      mode = 'office';
+      reviewStatus = 'verified';
+    } else {
+      if (!fieldRequest) {
+        const nearestLocation = boundary.nearest ? {
+          id: boundary.nearest.id,
+          name: boundary.nearest.name,
+          distanceMeters: Math.round(boundary.distanceMeters),
+        } : null;
+        return sendCodedError(response, 403, 'You are outside all attendance areas.', 'OUTSIDE_BOUNDARY', { nearestLocation });
+      }
+      fieldReason = typeof body.fieldReason === 'string' ? cleanText(body.fieldReason) : '';
+      if (fieldReason.length < 10 || fieldReason.length > 300) {
+        return sendCodedError(response, 400, 'Enter a field attendance reason between 10 and 300 characters.', 'FIELD_REASON_REQUIRED');
+      }
+      mode = 'field';
+      reviewStatus = 'pending';
+    }
+
+    const nearestLocation = boundary.nearest;
+    const punch = {
+      time: timestamp.time,
+      iso: timestamp.iso,
+      photo: body.photo,
+      mode,
+      reviewStatus,
+      latitude,
+      longitude,
+      accuracy: Math.round(body.accuracy * 10) / 10,
+      lowAccuracy: body.accuracy > 100,
+      nearestLocationId: nearestLocation?.id || null,
+      nearestLocationName: nearestLocation?.name || null,
+      distanceMeters: boundary.distanceMeters === null ? null : Math.round(boundary.distanceMeters),
+      locationId: mode === 'office' ? boundary.match.id : null,
+      locationName: mode === 'office' ? boundary.match.name : null,
+      ...(mode === 'field' ? { fieldReason } : {}),
+      review: null,
+    };
+    if (body.action === 'check-in') {
       record = {
+        id: crypto.randomUUID(),
         employeeId: auth.user.id,
         employeeName: auth.user.name,
         date: timestamp.date,
         status: 'On time',
-        checkIn: { time: timestamp.time, iso: timestamp.iso, photo: body.photo, locationId: allowed.location.id, locationName: allowed.location.name, distanceMeters: Math.round(allowed.distance) },
+        checkIn: punch,
         checkOut: null,
       };
       database.records.push(record);
     } else {
-      if (!record?.checkIn) return sendJson(response, 409, { error: 'Check in before checking out.' });
-      if (record.checkOut) return sendJson(response, 409, { error: 'You have already checked out today.' });
-      record.checkOut = { time: timestamp.time, iso: timestamp.iso, photo: body.photo, locationId: allowed.location.id, locationName: allowed.location.name, distanceMeters: Math.round(allowed.distance) };
+      record.checkOut = punch;
     }
     await saveDatabase();
     return sendJson(response, 201, { record });
@@ -562,8 +956,12 @@ async function handleApi(request, response, url) {
 function serveStatic(response, pathname) {
   const requested = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
   const allowedFiles = new Set([
-    'index.html', 'styles.css', 'app.js', 'holiday-lists.js',
+    'index.html', 'styles.css', 'app.js', 'theme-init.js', 'holiday-lists.js',
     'assets/company-mark.png', 'assets/yitran-logo.png',
+    'assets/leaflet/leaflet.js', 'assets/leaflet/leaflet.css', 'assets/leaflet/LICENSE.txt',
+    'assets/leaflet/images/marker-icon.png', 'assets/leaflet/images/marker-icon-2x.png',
+    'assets/leaflet/images/marker-shadow.png', 'assets/leaflet/images/layers.png',
+    'assets/leaflet/images/layers-2x.png',
   ]);
   if (!allowedFiles.has(requested)) {
     response.writeHead(404).end('File not found');
@@ -578,7 +976,7 @@ function serveStatic(response, pathname) {
       'Content-Type': CONTENT_TYPES[path.extname(requested)],
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
-      'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+      'Content-Security-Policy': "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; media-src 'self' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",
       'Referrer-Policy': 'same-origin',
     });
     response.end(contents);
@@ -620,6 +1018,7 @@ server.on('error', (error) => {
 
 async function startServer() {
   database = await readDatabase();
+  if (migrateDatabase()) await saveDatabase();
   server.listen(PORT, HOST, () => {
     console.log(`Daymark is listening on http://localhost:${PORT}`);
     console.log('For employee phones, publish this server behind HTTPS and use that secure address.');

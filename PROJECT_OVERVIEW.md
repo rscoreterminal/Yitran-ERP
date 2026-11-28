@@ -2,7 +2,7 @@
 
 ## Project summary
 
-Yitran ERP is a small, dependency-free Node.js employee attendance web application branded "Daymark" in the server and browser code. It provides separate administrator and employee experiences, live selfie check-in/check-out, geofence validation, holiday management, employee account management, password resets, attendance history, and CSV export.
+Yitran ERP is a small Node.js employee attendance web application branded "Daymark" in the server and browser code. It provides separate administrator and employee experiences, live selfie check-in/check-out, admin-managed geofences, field attendance review, holiday management, employee account management, password resets, attendance history, and CSV export.
 
 The application is intended to run locally or behind an HTTPS reverse proxy. Employee devices require HTTPS or localhost so that browser camera and geolocation APIs are available.
 
@@ -16,6 +16,7 @@ The application is intended to run locally or behind an HTTPS reverse proxy. Emp
 - **Sessions:** In-memory session map with HTTP-only cookies
 - **Geolocation:** Browser Geolocation API
 - **Camera:** Browser MediaDevices `getUserMedia` API
+- **Office map:** Self-hosted Leaflet 1.9.4 with OpenStreetMap tiles
 
 The server uses the `pg` npm package to connect to PostgreSQL when `DATABASE_URL` is configured.
 
@@ -53,7 +54,8 @@ Important server responsibilities include:
 - Employee password-reset requests and verification
 - Holiday storage and merging
 - Attendance record creation
-- Haversine geofence calculation
+- Haversine distance checks against active, persisted office locations
+- Field attendance review and append-only audit entries
 - Local JSON database reads and atomic writes, or PostgreSQL JSONB persistence
 - Static file serving with security headers
 
@@ -74,6 +76,7 @@ The browser application handles:
 - Employee password-reset flow
 - Employee account actions
 - Holiday calendar and upcoming day-off rendering
+- Office location map/editor, field review queue, and audit activity
 - CSV report export
 - Periodic session/reset-request refresh
 
@@ -89,6 +92,7 @@ The browser application handles:
 - Administrator setup form
 - Live camera dialog
 - General form dialog
+- Field attendance and review dialogs
 - Toast notifications
 
 ### `holiday-lists.js`
@@ -119,6 +123,8 @@ An administrator can:
 - Add and remove company holidays
 - View employee password-reset requests and codes
 - Export all attendance records to CSV
+- Create, edit, deactivate, and reactivate office boundaries
+- Review pending field check-in and check-out punches
 
 ### Employee
 
@@ -145,27 +151,31 @@ Employees cannot access administrator endpoints or administrator navigation. Ser
    - Supported action
    - JPEG data URI format and size
    - Valid latitude and longitude
-   - Distance from approved attendance locations
+   - Distance from active office boundaries
    - Check-in/check-out state
-8. The server stores the record with:
+8. If outside all boundaries, the employee can submit a 10–300 character field reason; this creates a pending review entry. Office punches are verified immediately.
+9. The server stores each punch with:
    - Employee ID and name
    - India Standard Time date and time
    - Check-in or check-out selfie
-   - Approved location name and coordinates context
-   - Measured distance from the approved location
+   - Office/field mode, review status, and review metadata
+   - Latitude, longitude, GPS accuracy, nearest location and measured distance
+   - A field reason when submitted outside the boundaries
 
 A check-out requires a same-day check-in, and a second check-in or check-out is rejected.
 
-## Approved attendance locations
+## Office locations and field attendance
 
-Both locations have a 500-metre geofence:
+On first startup, the two original locations are migrated once into persisted state, retaining their IDs:
 
 | Location | Latitude | Longitude | Radius |
 |---|---:|---:|---:|
 | Attendance site 1 | 23.842863 | 91.276013 | 500 m |
 | Attendance site 2 | 23.840653 | 91.284947 | 500 m |
 
-The server calculates geofence membership using the Haversine formula.
+Administrators manage circular boundaries from the Locations page. Deactivation is soft and preserves history. The server checks every active boundary with the Haversine formula. Each check-in and check-out independently resolves to `office` / `verified` when inside any boundary or can be explicitly submitted as `field` / `pending` when outside all of them. Administrators approve or reject each punch; rejection requires a comment. All location changes and review decisions append an audit entry.
+
+The map library is vendored under `assets/leaflet/`; map tiles are loaded from `https://tile.openstreetmap.org/{z}/{x}/{y}.png` and require internet access. The server allows this host only for map images in its Content-Security-Policy.
 
 ## Authentication and password reset
 
@@ -192,7 +202,7 @@ The application does not send SMS or email.
 
 | Method | Route | Purpose |
 |---|---|---|
-| GET | `/api/config` | Setup status and configured locations |
+| GET | `/api/config` | Setup status |
 | POST | `/api/setup` | Create the initial administrator |
 | POST | `/api/login` | Start an employee or administrator session |
 | POST | `/api/logout` | End the current session |
@@ -207,6 +217,12 @@ The application does not send SMS or email.
 | POST | `/api/holidays` | Add a custom holiday |
 | DELETE | `/api/holidays/:date` | Remove a custom holiday |
 | POST | `/api/attendance` | Record check-in or check-out |
+| GET | `/api/admin/locations` | List office locations |
+| POST | `/api/admin/locations` | Create an office location |
+| PATCH | `/api/admin/locations/:id` | Update or toggle an office location |
+| GET | `/api/admin/attendance/pending` | List pending field punches |
+| POST | `/api/admin/attendance/review` | Approve or reject a field punch |
+| GET | `/api/admin/audit` | List recent audit entries |
 
 ## Data model
 
@@ -216,10 +232,14 @@ The local `data/attendance.json` file, or the PostgreSQL JSONB record when `DATA
 - `records`
 - `customHolidays`
 - `passwordResetRequests`
+- `locations`
+- `auditLog`
 
 Each user includes role, name or username, active status, password salt and hash, and creation metadata.
 
-Attendance records contain employee identity, date, status, check-in details, and optional check-out details. Check-in and check-out details include time, ISO timestamp, base64 JPEG selfie, location ID/name, and distance.
+Attendance records contain employee identity, date, status, check-in details, and optional check-out details. Each punch includes time, ISO timestamp, base64 JPEG selfie, coordinates, GPS accuracy, nearest location and distance, mode, review status, and review metadata. Historical punches without mode/status display as office/verified.
+
+`locations` stores circular office boundaries and creator/update metadata. `auditLog` is append-only and records location changes and review decisions. The JSON file and PostgreSQL JSONB state use the same structure.
 
 The database contains sensitive account and selfie data. Local database files are ignored by Git; hosted database credentials must remain private, and the data should be backed up securely.
 
@@ -249,6 +269,8 @@ Then open `http://localhost:3000`.
 
 The VS Code launch configuration sets `DAYMARK_OPEN_BROWSER=1`. The server also accepts `PORT`, `HOST`, `DAYMARK_DATA_DIR`, and `DATABASE_URL` environment variables.
 
+Run the integration suite with `npm test`.
+
 ## Deployment considerations
 
 - Employee phones need HTTPS for camera and location access.
@@ -267,6 +289,6 @@ The VS Code launch configuration sets `DAYMARK_OPEN_BROWSER=1`. The server also 
 - The package name and server branding use "Daymark", while the visible product and project folder use "Yitran".
 - `server.js` defaults to port `3000`.
 - The VS Code launch configuration opens the server through the launch configuration.
-- `start.bat` currently prints `http://localhost:4000` while the server default is `3000`; unless `PORT` is changed elsewhere, the actual server URL is `http://localhost:3000`.
+- `start.bat` prints `http://localhost:3000`, matching the server default.
 - The package has a `npm start` script mapped to `node server.js`; after installing dependencies, the server can also be started with `node server.js`.
 - A missing database file or PostgreSQL state row means first-time setup; an unreadable or malformed database stops startup instead of silently appearing as a new installation.

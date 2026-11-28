@@ -14,11 +14,26 @@ let records = [];
 let holidays = [];
 let passwordResetRequests = [];
 let locations = [];
+let pendingReviewCount = 0;
+let pendingFieldAttendance = [];
+let recentAuditEntries = [];
 let cameraStream = null;
 let cameraAction = null;
 let pendingPhoto = '';
 let cameraLocationPromise = null;
 let cameraLocationReady = false;
+let pendingFieldSubmission = null;
+let fieldAttendanceSending = false;
+let reviewTarget = null;
+let reviewDecision = null;
+let reviewSending = false;
+let locationsMap = null;
+let locationCircleLayer = null;
+let locationPreviewMarker = null;
+let locationPreviewCircle = null;
+let editingLocationId = null;
+let originalLocationValues = null;
+let reviewMaps = [];
 let calendarMonth = new Date();
 let toastTimeout = null;
 
@@ -44,10 +59,21 @@ async function api(path, options = {}) {
     const message = `${payload.error || 'The request could not be completed.'}${nearest}`;
     if (response.status === 401 && currentUser && path !== '/api/logout') {
       stopCamera();
+      destroyLocationsMap();
+      destroyReviewMaps();
+      if ($('#fieldAttendanceDialog').open) $('#fieldAttendanceDialog').close();
+      if ($('#reviewDialog').open) $('#reviewDialog').close();
       currentUser = null;
       records = [];
       employees = [];
+      holidays = [];
       passwordResetRequests = [];
+      locations = [];
+      pendingFieldAttendance = [];
+      recentAuditEntries = [];
+      pendingFieldSubmission = null;
+      pendingPhoto = '';
+      updatePendingBadge(0);
       setAuthMode(false);
       $('#loginError').textContent = message;
     }
@@ -83,6 +109,118 @@ function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, (character) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   })[character]);
+}
+
+function punchState(punch) {
+  const mode = punch?.mode === 'field' ? 'field' : 'office';
+  const reviewStatus = ['pending', 'approved', 'rejected'].includes(punch?.reviewStatus)
+    ? punch.reviewStatus
+    : 'verified';
+  return { mode, reviewStatus, review: punch?.review || null };
+}
+
+function punchStatusText(punch) {
+  const state = punchState(punch);
+  const review = state.reviewStatus[0].toUpperCase() + state.reviewStatus.slice(1);
+  const mode = state.mode === 'field' ? 'Field' : 'Office';
+  return `${mode} / ${review}`;
+}
+
+function statusChipHtml(status, label = status[0].toUpperCase() + status.slice(1)) {
+  const classStatus = status === 'verified' ? 'office' : status;
+  return `<span class="attendance-chip status-${escapeHtml(classStatus)}">${escapeHtml(label)}</span>`;
+}
+
+function dayReviewStatus(record) {
+  const statuses = [record.checkIn, record.checkOut].filter(Boolean).map((punch) => punchState(punch).reviewStatus);
+  if (statuses.includes('pending')) return 'pending';
+  if (statuses.includes('rejected')) return 'rejected';
+  if (statuses.includes('approved')) return 'approved';
+  return 'verified';
+}
+
+function dayStatusHtml(record) {
+  const status = dayReviewStatus(record);
+  return statusChipHtml(status, status[0].toUpperCase() + status.slice(1));
+}
+
+function punchSite(punch) {
+  const state = punchState(punch);
+  if (state.mode === 'field') {
+    return punch.nearestLocationName ? `Field (near ${punch.nearestLocationName})` : 'Field attendance';
+  }
+  return punch.locationName || '';
+}
+
+function employeeReviewNote(punch) {
+  if (currentUser?.role !== 'employee') return '';
+  const state = punchState(punch);
+  if (state.reviewStatus === 'pending') return '<small class="employee-review-note">Waiting for admin review</small>';
+  if (state.reviewStatus === 'rejected' && state.review?.comment) {
+    return `<small class="employee-review-note rejected-note">Admin comment: ${escapeHtml(state.review.comment)}</small>`;
+  }
+  return '';
+}
+
+function punchCellHtml(punch) {
+  if (!punch) return '—';
+  const state = punchState(punch);
+  return `<div class="attendance-cell">
+    <span>${escapeHtml(punch.time || '—')}</span>
+    ${statusChipHtml(state.reviewStatus === 'verified' ? 'office' : state.reviewStatus, punchStatusText(punch))}
+    <small class="attendance-site">${escapeHtml(punchSite(punch))}</small>
+    ${employeeReviewNote(punch)}
+  </div>`;
+}
+
+function formatOfficeAreas(items) {
+  if (!items.length) return 'No active office areas are configured. You can submit field attendance for admin review.';
+  const areaNames = items.map((item) => `${item.name} (${item.radiusMeters} m)`).join(', ');
+  return `Office areas: ${areaNames}. Outside these areas you can submit field attendance for admin review.`;
+}
+
+function updatePendingBadge(count = pendingReviewCount) {
+  pendingReviewCount = count;
+  const badge = $('#pendingReviewBadge');
+  badge.textContent = String(count);
+  badge.hidden = count < 1;
+}
+
+function syncThemeControl() {
+  const isDark = document.documentElement.dataset.theme === 'dark';
+  const button = $('#themeToggleButton');
+  button.querySelector('use').setAttribute('href', isDark ? '#i-sun' : '#i-moon');
+  button.setAttribute('aria-label', `Switch to ${isDark ? 'light' : 'dark'} theme`);
+  button.title = `Switch to ${isDark ? 'light' : 'dark'} theme`;
+}
+
+function setTheme(theme) {
+  const nextTheme = theme === 'dark' ? 'dark' : 'light';
+  const update = () => {
+    document.documentElement.dataset.theme = nextTheme;
+    $('meta[name="theme-color"]').content = nextTheme === 'dark' ? '#0a1422' : '#e8eff5';
+    syncThemeControl();
+  };
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (typeof document.startViewTransition === 'function' && !reducedMotion) {
+    document.startViewTransition(update);
+  } else {
+    update();
+  }
+  try {
+    window.localStorage.setItem('yitran-theme', nextTheme);
+  } catch (error) {
+    console.warn('Theme changed, but the preference could not be saved.', error);
+    showToast('Theme changed, but this browser could not save your preference.');
+  }
+}
+
+function toggleTheme() {
+  const nextTheme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  const button = $('#themeToggleButton');
+  button.classList.add('theme-icon-turn');
+  window.setTimeout(() => button.classList.remove('theme-icon-turn'), 520);
+  setTheme(nextTheme);
 }
 
 function dateKey(date = new Date()) {
@@ -197,6 +335,7 @@ async function openWorkspace() {
   holidays = data.holidays || [];
   passwordResetRequests = data.passwordResetRequests || [];
   locations = data.locations || [];
+  updatePendingBadge(data.pendingCount || 0);
 
   $('#authScreen').hidden = true;
   $('#appRoot').hidden = false;
@@ -224,8 +363,7 @@ async function openWorkspace() {
     ? 'Monitor today’s team attendance and account activity.'
     : 'Check in securely and keep track of your workday.';
   $('#signedInEmployee').textContent = currentUser.name;
-  const locationNames = locations.map((location) => location.name).join(' or ');
-  $('#locationStatus').textContent = `Within 500 m of ${locationNames}. Location permission is required.`;
+  $('#locationStatus').textContent = `${formatOfficeAreas(locations)} Location permission is required.`;
   updateDateLabels();
   render();
   setPage('overview');
@@ -296,9 +434,9 @@ function renderTodayTable() {
   $('#todayRows').innerHTML = filtered.map((record) => `
     <tr>
       <td class="name">${escapeHtml(record.employeeName)}</td>
-      <td>${escapeHtml(record.checkIn?.time || '—')}</td>
-      <td>${escapeHtml(record.checkOut?.time || '—')}</td>
-      <td><span class="status-pill">${record.checkOut ? 'Shift complete' : 'Working'}</span></td>
+      <td>${punchCellHtml(record.checkIn)}</td>
+      <td>${punchCellHtml(record.checkOut)}</td>
+      <td>${dayStatusHtml(record)}</td>
     </tr>`).join('');
   $('#emptyToday').hidden = filtered.length > 0;
   $('#recordSummary').textContent = `${todayRecords().length} record${todayRecords().length === 1 ? '' : 's'}`;
@@ -312,9 +450,9 @@ function renderAllRecords() {
     <tr>
       <td>${displayDate(record.date)}</td>
       <td class="name">${escapeHtml(record.employeeName)}</td>
-      <td>${escapeHtml(record.checkIn?.time || '—')}</td>
-      <td>${escapeHtml(record.checkOut?.time || '—')}</td>
-      <td><span class="status-pill">${record.checkOut ? 'Shift complete' : 'Checked in'}</span></td>
+      <td>${punchCellHtml(record.checkIn)}</td>
+      <td>${punchCellHtml(record.checkOut)}</td>
+      <td>${dayStatusHtml(record)}</td>
       <td><button class="text-button selfie-view" type="button">View</button></td>
     </tr>`).join('') || '<tr><td colspan="6" class="empty-state">No attendance records yet.</td></tr>';
   if (!filtered.length && records.length) $('#allRows').innerHTML = '<tr><td colspan="6" class="empty-state">No attendance records match these filters.</td></tr>';
@@ -334,9 +472,9 @@ function filteredRecords() {
 
 function showRecordSelfies(record) {
   const checkInImage = record.checkIn?.photo
-    ? `<figure><img src="${record.checkIn.photo}" alt="Check-in selfie"><figcaption>Check-in · ${escapeHtml(record.checkIn.time)} · ${escapeHtml(record.checkIn.locationName || '')}</figcaption></figure>` : '';
+    ? `<figure><img src="${escapeHtml(record.checkIn.photo)}" alt="Check-in selfie"><figcaption>Check-in · ${escapeHtml(record.checkIn.time)} · ${escapeHtml(punchSite(record.checkIn))}</figcaption></figure>` : '';
   const checkOutImage = record.checkOut?.photo
-    ? `<figure><img src="${record.checkOut.photo}" alt="Check-out selfie"><figcaption>Check-out · ${escapeHtml(record.checkOut.time)} · ${escapeHtml(record.checkOut.locationName || '')}</figcaption></figure>` : '<p class="muted">No check-out selfie recorded.</p>';
+    ? `<figure><img src="${escapeHtml(record.checkOut.photo)}" alt="Check-out selfie"><figcaption>Check-out · ${escapeHtml(record.checkOut.time)} · ${escapeHtml(punchSite(record.checkOut))}</figcaption></figure>` : '<p class="muted">No check-out selfie recorded.</p>';
   $('#formDialogContent').innerHTML = `<h2>${escapeHtml(record.employeeName)} · ${displayDate(record.date)}</h2><div class="selfie-gallery">${checkInImage}${checkOutImage}</div><div class="dialog-actions"><button class="button" value="cancel">Close</button></div>`;
   $('#formDialogContent').onsubmit = null;
   $('#formDialog').showModal();
@@ -427,7 +565,15 @@ function renderHolidayList() {
 }
 
 function setPage(pageId) {
-  if (['employees', 'holidays'].includes(pageId) && currentUser?.role !== 'admin') return;
+  if (['employees', 'holidays', 'locations', 'fieldReview'].includes(pageId) && currentUser?.role !== 'admin') return;
+  const previousPage = $('.page.active')?.id;
+  if (previousPage !== pageId) {
+    if (previousPage === 'locations') {
+      hideLocationEditor();
+      destroyLocationsMap();
+    }
+    if (previousPage === 'fieldReview') destroyReviewMaps();
+  }
   $$('.page').forEach((page) => page.classList.toggle('active', page.id === pageId));
   $$('.nav-button').forEach((button) => {
     const active = button.dataset.page === pageId;
@@ -435,9 +581,506 @@ function setPage(pageId) {
     if (active) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
   });
-  $('#breadcrumbPage').textContent = ({ overview: 'Overview', attendance: 'Attendance', employees: 'Employees', holidays: 'Holidays & Sundays' })[pageId];
+  $('#breadcrumbPage').textContent = ({
+    overview: 'Overview',
+    attendance: 'Attendance',
+    employees: 'Employees',
+    holidays: 'Holidays & Sundays',
+    locations: 'Locations',
+    fieldReview: 'Field review',
+  })[pageId] || 'Workspace';
   setSidebarOpen(false);
   window.scrollTo({ top: 0, behavior: 'smooth' });
+  if (pageId === 'locations') openLocationsPage();
+  if (pageId === 'fieldReview') refreshFieldReview();
+}
+
+function addTileLayer(map, container) {
+  container.parentElement?.querySelector('.map-tile-warning')?.remove();
+  const tiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '© OpenStreetMap contributors',
+    referrerPolicy: 'strict-origin-when-cross-origin',
+  }).addTo(map);
+  let warningShown = false;
+  tiles.on('tileerror', () => {
+    if (warningShown) return;
+    warningShown = true;
+    const warning = document.createElement('p');
+    warning.className = 'map-tile-warning';
+    warning.textContent = 'Map tiles could not be loaded. You can still enter coordinates manually.';
+    container.parentElement?.append(warning);
+  });
+  return tiles;
+}
+
+function createMapTooltip(text) {
+  const tooltip = document.createElement('span');
+  tooltip.textContent = text;
+  return tooltip;
+}
+
+function initLocationsMap() {
+  if (locationsMap || !$('#locationsMap') || !$('#locations').classList.contains('active')) return;
+  const container = $('#locationsMap');
+  if (typeof L === 'undefined') {
+    container.textContent = 'The map library could not be loaded. Enter coordinates manually.';
+    return;
+  }
+  const initialLocation = locations.find((location) => location.active) || locations[0];
+  const initialCenter = initialLocation
+    ? [initialLocation.latitude, initialLocation.longitude]
+    : [23.841758, 91.28048];
+  locationsMap = L.map(container).setView(initialCenter, initialLocation ? 13 : 14);
+  addTileLayer(locationsMap, container);
+  locationsMap.on('click', (event) => {
+    if ($('#locationEditorPanel').hidden) openLocationEditor(null, event.latlng);
+    else setLocationCenter(event.latlng);
+  });
+  renderLocationCircles();
+  if (locationCircleLayer?.getLayers().length) {
+    locationsMap.fitBounds(locationCircleLayer.getBounds(), { maxZoom: 15, padding: [24, 24] });
+  }
+  window.requestAnimationFrame(() => locationsMap?.invalidateSize());
+}
+
+function renderLocationCircles() {
+  if (!locationsMap) return;
+  if (locationCircleLayer) locationsMap.removeLayer(locationCircleLayer);
+  locationCircleLayer = L.featureGroup();
+  locations.forEach((location) => {
+    const active = location.active !== false;
+    const circle = L.circle([location.latitude, location.longitude], {
+      radius: location.radiusMeters,
+      color: active ? '#176b4d' : '#737d76',
+      fillColor: active ? '#3d9b6b' : '#909a93',
+      fillOpacity: active ? 0.13 : 0.04,
+      weight: 2,
+      dashArray: active ? null : '7 6',
+    });
+    circle.bindTooltip(createMapTooltip(location.name));
+    circle.on('click', () => focusLocation(location.id));
+    circle.addTo(locationCircleLayer);
+  });
+  locationCircleLayer.addTo(locationsMap);
+}
+
+function initLocationPreview() {
+  if (!locationsMap || locationPreviewMarker) return;
+  locationPreviewMarker = L.marker(locationsMap.getCenter(), { draggable: true, opacity: 0.85 }).addTo(locationsMap);
+  locationPreviewMarker.on('dragend', () => setLocationCenter(locationPreviewMarker.getLatLng()));
+}
+
+function setLocationCenter(position) {
+  if ($('#locationEditorPanel').hidden) openLocationEditor(null, position);
+  $('#locationLatitude').value = String(position.lat);
+  $('#locationLongitude').value = String(position.lng);
+  updateLocationPreview();
+}
+
+function updateLocationPreview() {
+  if (!locationsMap || $('#locationEditorPanel').hidden) return;
+  const latitude = Number($('#locationLatitude').value);
+  const longitude = Number($('#locationLongitude').value);
+  const radiusMeters = Number($('#locationRadius').value);
+  if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90
+    || !Number.isFinite(longitude) || longitude < -180 || longitude > 180) return;
+  initLocationPreview();
+  const center = [latitude, longitude];
+  locationPreviewMarker.setLatLng(center);
+  if (Number.isInteger(radiusMeters) && radiusMeters >= 20 && radiusMeters <= 5000) {
+    if (!locationPreviewCircle) {
+      locationPreviewCircle = L.circle(center, {
+        radius: radiusMeters,
+        color: '#b57c22',
+        fillColor: '#e3b454',
+        fillOpacity: 0.14,
+        dashArray: '5 5',
+      }).addTo(locationsMap);
+    } else {
+      locationPreviewCircle.setLatLng(center);
+      locationPreviewCircle.setRadius(radiusMeters);
+    }
+  } else if (locationPreviewCircle) {
+    locationsMap.removeLayer(locationPreviewCircle);
+    locationPreviewCircle = null;
+  }
+}
+
+function openLocationEditor(location = null, center = null) {
+  editingLocationId = location?.id || null;
+  originalLocationValues = location ? {
+    name: location.name,
+    latitude: location.latitude,
+    longitude: location.longitude,
+    radiusMeters: location.radiusMeters,
+  } : null;
+  const mapCenter = center || location && { lat: location.latitude, lng: location.longitude }
+    || locationsMap?.getCenter() || { lat: 23.842863, lng: 91.276013 };
+  $('#locationEditorPanel').hidden = false;
+  $('#locationEditorTitle').textContent = location ? 'Edit office area' : 'Add office area';
+  $('#saveLocationButton').textContent = location ? 'Save changes' : 'Create location';
+  $('#locationName').value = location?.name || '';
+  $('#locationLatitude').value = String(location?.latitude ?? mapCenter.lat);
+  $('#locationLongitude').value = String(location?.longitude ?? mapCenter.lng);
+  $('#locationRadius').value = String(location?.radiusMeters ?? 500);
+  $('#locationFormError').textContent = '';
+  initLocationPreview();
+  updateLocationPreview();
+  if (locationsMap) locationsMap.panTo(mapCenter);
+  window.requestAnimationFrame(() => $('#locationEditorPanel').scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
+}
+
+function hideLocationEditor() {
+  $('#locationEditorPanel').hidden = true;
+  $('#locationForm').reset();
+  $('#locationFormError').textContent = '';
+  editingLocationId = null;
+  originalLocationValues = null;
+  if (locationsMap && locationPreviewMarker) locationsMap.removeLayer(locationPreviewMarker);
+  if (locationsMap && locationPreviewCircle) locationsMap.removeLayer(locationPreviewCircle);
+  locationPreviewMarker = null;
+  locationPreviewCircle = null;
+}
+
+function validateLocationForm() {
+  const name = $('#locationName').value.trim();
+  const latitudeText = $('#locationLatitude').value.trim();
+  const longitudeText = $('#locationLongitude').value.trim();
+  const radiusText = $('#locationRadius').value.trim();
+  const latitude = Number(latitudeText);
+  const longitude = Number(longitudeText);
+  const radiusMeters = Number(radiusText);
+  if (!name || name.length > 80 || /[\u0000-\u001f\u007f-\u009f]/.test(name)
+    || !latitudeText || !longitudeText || !radiusText
+    || !Number.isFinite(latitude) || latitude < -90 || latitude > 90
+    || !Number.isFinite(longitude) || longitude < -180 || longitude > 180
+    || !Number.isInteger(radiusMeters) || radiusMeters < 20 || radiusMeters > 5000) {
+    throw new Error('Enter a name (1–80 characters), valid coordinates, and a whole-number radius from 20 to 5000 metres.');
+  }
+  return { name, latitude, longitude, radiusMeters };
+}
+
+function locationErrorMessage(error) {
+  const messages = {
+    DUPLICATE_NAME: 'An active office area already uses that name.',
+    LAST_ACTIVE_LOCATION: 'At least one office area must remain active.',
+    NO_CHANGES: 'No location details changed.',
+    INVALID_LOCATION: 'Check the location name, coordinates, and radius.',
+    LOCATION_NOT_FOUND: 'This location no longer exists. Refresh and try again.',
+  };
+  return messages[error.payload?.code] || error.message;
+}
+
+async function reloadLocations() {
+  const result = await api('/api/admin/locations');
+  locations = result.locations || [];
+  renderLocationsPage();
+}
+
+async function openLocationsPage() {
+  try {
+    await reloadLocations();
+  } catch (error) {
+    showToast(error.message);
+  }
+}
+
+function renderLocationsPage() {
+  const ordered = locations.slice().sort((left, right) => Number(right.active) - Number(left.active)
+    || left.name.localeCompare(right.name));
+  const activeCount = locations.filter((location) => location.active).length;
+  $('#locationSummary').textContent = `${activeCount} active · ${locations.length} total`;
+  $('#locationRows').innerHTML = ordered.map((location) => `
+    <article class="location-row ${location.active ? '' : 'location-inactive'}">
+      <button class="location-focus" type="button" data-location-id="${escapeHtml(location.id)}">
+        <strong>${escapeHtml(location.name)}${location.active ? '' : '<span class="inactive-chip">Inactive</span>'}</strong>
+        <small>${escapeHtml(location.radiusMeters)} m radius · ${escapeHtml(location.latitude)}, ${escapeHtml(location.longitude)}</small>
+      </button>
+      <div class="location-actions">
+        <button class="event-action edit-location" type="button" data-location-id="${escapeHtml(location.id)}">Edit</button>
+        <button class="event-action toggle-location" type="button" data-location-id="${escapeHtml(location.id)}" data-active="${location.active ? 'false' : 'true'}">${location.active ? 'Deactivate' : 'Reactivate'}</button>
+      </div>
+    </article>`).join('') || '<p class="empty-state">No office areas configured.</p>';
+  $$('.location-focus').forEach((button) => button.addEventListener('click', () => focusLocation(button.dataset.locationId)));
+  $$('.edit-location').forEach((button) => button.addEventListener('click', () => {
+    const location = locations.find((item) => item.id === button.dataset.locationId);
+    if (location) openLocationEditor(location);
+  }));
+  $$('.toggle-location').forEach((button) => button.addEventListener('click', () => {
+    updateLocationActive(button.dataset.locationId, button.dataset.active === 'true');
+  }));
+  if ($('#locations').classList.contains('active')) {
+    if (!locationsMap) initLocationsMap();
+    else renderLocationCircles();
+  }
+}
+
+function focusLocation(locationId) {
+  const location = locations.find((item) => item.id === locationId);
+  if (!location || !locationsMap) return;
+  locationsMap.setView([location.latitude, location.longitude], Math.max(locationsMap.getZoom(), 16));
+}
+
+function hideTileWarning(container) {
+  container.parentElement?.querySelector('.map-tile-warning')?.remove();
+}
+
+function destroyLocationsMap() {
+  if (locationsMap) locationsMap.remove();
+  locationsMap = null;
+  locationCircleLayer = null;
+  locationPreviewMarker = null;
+  locationPreviewCircle = null;
+  hideTileWarning($('#locationsMap'));
+}
+
+async function updateLocationActive(locationId, active) {
+  if (!active && !window.confirm('Deactivate this office area? Existing attendance records will keep their saved site details.')) return;
+  try {
+    await api(`/api/admin/locations/${encodeURIComponent(locationId)}`, requestOptions('PATCH', { active }));
+    await reloadLocations();
+    showToast(active ? 'Office area reactivated.' : 'Office area deactivated.');
+  } catch (error) {
+    showToast(locationErrorMessage(error));
+  }
+}
+
+async function saveLocation(event) {
+  event.preventDefault();
+  $('#locationFormError').textContent = '';
+  let values;
+  try {
+    values = validateLocationForm();
+  } catch (error) {
+    $('#locationFormError').textContent = error.message;
+    return;
+  }
+  const isEdit = Boolean(editingLocationId);
+  const fields = ['name', 'latitude', 'longitude', 'radiusMeters'];
+  const body = isEdit
+    ? Object.fromEntries(fields.filter((field) => values[field] !== originalLocationValues[field]).map((field) => [field, values[field]]))
+    : values;
+  if (isEdit && !Object.keys(body).length) {
+    $('#locationFormError').textContent = 'No location details changed.';
+    return;
+  }
+  const button = $('#saveLocationButton');
+  button.disabled = true;
+  const originalText = button.textContent;
+  button.textContent = 'Saving…';
+  try {
+    const route = isEdit ? `/api/admin/locations/${encodeURIComponent(editingLocationId)}` : '/api/admin/locations';
+    await api(route, requestOptions(isEdit ? 'PATCH' : 'POST', body));
+    hideLocationEditor();
+    await reloadLocations();
+    showToast(isEdit ? 'Office area updated.' : 'Office area created.');
+  } catch (error) {
+    $('#locationFormError').textContent = locationErrorMessage(error);
+  } finally {
+    button.disabled = false;
+    button.textContent = originalText;
+  }
+}
+
+async function useCurrentLocationForOffice() {
+  $('#locationFormError').textContent = '';
+  try {
+    const position = await currentLocation();
+    setLocationCenter({ lat: position.latitude, lng: position.longitude });
+    locationsMap?.panTo([position.latitude, position.longitude]);
+  } catch (error) {
+    $('#locationFormError').textContent = error.message;
+  }
+}
+
+function destroyReviewMaps() {
+  reviewMaps.forEach(({ map, container }) => {
+    map.remove();
+    hideTileWarning(container);
+  });
+  reviewMaps = [];
+}
+
+function reviewCardHtml(item, index) {
+  const punch = item.punchData || {};
+  const nearest = punch.nearestLocationName
+    ? `${punch.nearestLocationName} · ${Number.isFinite(punch.distanceMeters) ? `${punch.distanceMeters} m` : 'distance unavailable'}`
+    : 'No active office area nearby';
+  const accuracy = Number.isFinite(punch.accuracy) ? `${punch.accuracy} m` : 'Unavailable';
+  const photo = punch.photo
+    ? `<img class="review-selfie-thumbnail" src="${escapeHtml(punch.photo)}" alt="Attendance selfie" data-review-index="${index}">`
+    : '<div class="review-selfie-thumbnail">Selfie unavailable</div>';
+  return `<article class="review-card">
+    <div class="review-card-heading"><div><strong>${escapeHtml(item.employeeName)}</strong><small>${escapeHtml(item.employeeId)} · ${escapeHtml(displayDate(item.date))} · ${escapeHtml(punch.time || 'Time unavailable')}</small></div><span class="review-punch-kind">${item.punch === 'check-in' ? 'Check-in' : 'Check-out'}</span></div>
+    <div class="review-card-content">
+      <div class="review-selfie">${photo}<small>${statusChipHtml('pending', 'Field / Pending')}</small></div>
+      <div class="review-details">
+        <div><strong>Reason</strong><br>${escapeHtml(punch.fieldReason || 'No reason provided')}</div>
+        <div><strong>Nearest office</strong><br>${escapeHtml(nearest)}</div>
+        <div><strong>GPS accuracy</strong><br>${escapeHtml(accuracy)}${punch.lowAccuracy ? ' <span class="low-accuracy-chip">Low GPS accuracy</span>' : ''}</div>
+      </div>
+    </div>
+    <div class="review-map-shell"><div class="review-map" id="reviewMap${index}" aria-label="Attendance location map"></div></div>
+    <div class="review-card-actions"><button class="event-action reject-review" type="button" data-review-index="${index}">Reject</button><button class="button primary approve-review" type="button" data-review-index="${index}">Approve</button></div>
+  </article>`;
+}
+
+function createReviewMap(item, index) {
+  const container = $(`#reviewMap${index}`);
+  if (!container || typeof L === 'undefined') return;
+  const punch = item.punchData || {};
+  const hasCoordinates = Number.isFinite(punch.latitude) && Number.isFinite(punch.longitude);
+  const center = hasCoordinates ? [punch.latitude, punch.longitude] : [20, 0];
+  const map = L.map(container).setView(center, hasCoordinates ? 16 : 2);
+  addTileLayer(map, container);
+  const bounds = L.latLngBounds();
+  if (hasCoordinates) {
+    L.marker(center).addTo(map);
+    bounds.extend(center);
+  }
+  const nearest = locations.find((location) => location.id === punch.nearestLocationId);
+  if (nearest) {
+    const circle = L.circle([nearest.latitude, nearest.longitude], {
+      radius: nearest.radiusMeters,
+      color: nearest.active ? '#176b4d' : '#737d76',
+      fillColor: nearest.active ? '#3d9b6b' : '#909a93',
+      fillOpacity: 0.1,
+      dashArray: nearest.active ? null : '7 6',
+    }).addTo(map);
+    circle.bindTooltip(createMapTooltip(nearest.name));
+    bounds.extend(circle.getBounds());
+  }
+  if (bounds.isValid()) map.fitBounds(bounds, { maxZoom: 16, padding: [20, 20] });
+  reviewMaps.push({ map, container });
+}
+
+function renderRecentActivity() {
+  $('#recentActivity').innerHTML = recentAuditEntries.map((entry) => {
+    const at = new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    }).format(new Date(entry.at));
+    return `<article class="activity-row"><span class="activity-time">${escapeHtml(at)}</span><span class="activity-actor">${escapeHtml(entry.actorName)} · ${escapeHtml(entry.action)}</span><span>${escapeHtml(entry.summary)}</span></article>`;
+  }).join('') || '<p class="empty-state">No recent activity.</p>';
+}
+
+function renderFieldReview() {
+  destroyReviewMaps();
+  const queue = $('#fieldReviewQueue');
+  queue.innerHTML = pendingFieldAttendance.map((item, index) => reviewCardHtml(item, index)).join('')
+    || '<p class="empty-state">No field attendance is waiting for review.</p>';
+  pendingFieldAttendance.forEach((item, index) => createReviewMap(item, index));
+  $$('.review-selfie-thumbnail[data-review-index]').forEach((image) => image.addEventListener('click', () => {
+    const item = pendingFieldAttendance[Number(image.dataset.reviewIndex)];
+    if (!item) return;
+    showRecordSelfies({
+      employeeName: item.employeeName,
+      date: item.date,
+      checkIn: item.punch === 'check-in' ? item.punchData : null,
+      checkOut: item.punch === 'check-out' ? item.punchData : null,
+    });
+  }));
+  $$('.approve-review').forEach((button) => button.addEventListener('click', () => {
+    openReviewDialog(pendingFieldAttendance[Number(button.dataset.reviewIndex)], 'approve');
+  }));
+  $$('.reject-review').forEach((button) => button.addEventListener('click', () => {
+    openReviewDialog(pendingFieldAttendance[Number(button.dataset.reviewIndex)], 'reject');
+  }));
+  renderRecentActivity();
+}
+
+async function refreshFieldReview() {
+  if (currentUser?.role !== 'admin') return;
+  try {
+    const [pending, audit] = await Promise.all([
+      api('/api/admin/attendance/pending'),
+      api('/api/admin/audit?limit=50'),
+    ]);
+    pendingFieldAttendance = pending.items || [];
+    recentAuditEntries = audit.entries || [];
+    updatePendingBadge(pending.count || 0);
+    if ($('#fieldReview').classList.contains('active')) renderFieldReview();
+  } catch (error) {
+    showToast(error.message);
+  }
+}
+
+async function refreshPendingCount() {
+  if (currentUser?.role !== 'admin') return;
+  try {
+    const data = await api('/api/admin/attendance/pending?countOnly=true');
+    updatePendingBadge(data.count || 0);
+  } catch (error) {
+    showToast(error.message);
+  }
+}
+
+function openReviewDialog(item, decision) {
+  if (!item) return;
+  reviewTarget = item;
+  reviewDecision = decision;
+  const isReject = decision === 'reject';
+  $('#reviewDialogTitle').textContent = isReject ? 'Reject field attendance?' : 'Approve field attendance?';
+  $('#reviewDialogDescription').textContent = `${item.employeeName} (${item.employeeId}) · ${item.punch} · ${displayDate(item.date)}`;
+  $('#reviewComment').value = '';
+  $('#reviewComment').required = isReject;
+  $('#reviewCommentRequirement').textContent = isReject ? '(required)' : '(optional)';
+  $('#reviewDialogError').textContent = '';
+  updateReasonCounter($('#reviewComment'), $('#reviewCommentCounter'));
+  $('#confirmReviewButton').textContent = isReject ? 'Reject attendance' : 'Approve attendance';
+  $('#reviewDialog').showModal();
+}
+
+async function submitReviewDecision(event) {
+  event.preventDefault();
+  if (!reviewTarget || !reviewDecision || reviewSending) return;
+  const comment = $('#reviewComment').value.trim();
+  if (reviewDecision === 'reject' && !comment) {
+    $('#reviewDialogError').textContent = 'Add a comment before rejecting this entry.';
+    return;
+  }
+  if (comment.length > 300) {
+    $('#reviewDialogError').textContent = 'Comments can be up to 300 characters.';
+    return;
+  }
+  const button = $('#confirmReviewButton');
+  const originalText = button.textContent;
+  reviewSending = true;
+  button.disabled = true;
+  button.textContent = 'Saving…';
+  $('#cancelReviewButton').disabled = true;
+  $('#closeReviewDialogButton').disabled = true;
+  $('#reviewDialogError').textContent = '';
+  const target = reviewTarget;
+  const decision = reviewDecision;
+  try {
+    const result = await api('/api/admin/attendance/review', requestOptions('POST', {
+      recordId: target.recordId,
+      punch: target.punch,
+      decision,
+      comment,
+    }));
+    records = records.map((record) => record.id === result.record.id ? result.record : record);
+    $('#reviewDialog').close();
+    await Promise.all([refreshFieldReview(), refreshPendingCount()]);
+    showToast(decision === 'approve' ? 'Field attendance approved.' : 'Field attendance rejected.');
+  } catch (error) {
+    if (error.payload?.code === 'NOT_PENDING') {
+      $('#reviewDialogError').textContent = 'Someone already reviewed this entry.';
+      await Promise.all([refreshFieldReview(), refreshPendingCount()]);
+    } else if (error.payload?.code === 'COMMENT_REQUIRED') {
+      $('#reviewDialogError').textContent = 'Add a comment before rejecting this entry.';
+    } else {
+      $('#reviewDialogError').textContent = error.message;
+    }
+  } finally {
+    button.disabled = false;
+    button.textContent = originalText;
+    $('#cancelReviewButton').disabled = false;
+    $('#closeReviewDialogButton').disabled = false;
+  }
 }
 
 function setSidebarOpen(isOpen) {
@@ -451,7 +1094,11 @@ function currentLocation() {
   return new Promise((resolve, reject) => {
     if (!navigator.geolocation) return reject(new Error('This browser does not provide location access.'));
     navigator.geolocation.getCurrentPosition(
-      (position) => resolve({ latitude: position.coords.latitude, longitude: position.coords.longitude }),
+      (position) => resolve({
+        latitude: position.coords.latitude,
+        longitude: position.coords.longitude,
+        accuracy: position.coords.accuracy,
+      }),
       (error) => reject(new Error(error.code === error.PERMISSION_DENIED
         ? 'Allow location access in your browser to record attendance.'
         : 'Could not read your location. Check that location services are on and try again.')),
@@ -559,12 +1206,13 @@ async function takeLivePhoto() {
   $('#cameraStatus').textContent = 'Saving attendance…';
   stopCamera();
 
+  let capturedLocation;
   try {
-    const position = await cameraLocationPromise;
+    capturedLocation = await cameraLocationPromise;
     const result = await api('/api/attendance', requestOptions('POST', {
       action: cameraAction,
       photo: pendingPhoto,
-      ...position,
+      ...capturedLocation,
     }));
     records = records.filter((record) => !(record.employeeId === result.record.employeeId && record.date === result.record.date));
     records.push(result.record);
@@ -572,12 +1220,76 @@ async function takeLivePhoto() {
     render();
     showToast(`${cameraAction === 'check-in' ? 'Check-in' : 'Check-out'} saved at ${result.record[cameraAction === 'check-in' ? 'checkIn' : 'checkOut'].time}.`);
   } catch (error) {
+    if (error.payload?.code === 'OUTSIDE_BOUNDARY' && capturedLocation) {
+      pendingFieldSubmission = {
+        action: cameraAction,
+        photo: pendingPhoto,
+        position: capturedLocation,
+      };
+      cameraDialog.close();
+      openFieldAttendanceDialog(error.payload.nearestLocation);
+      return;
+    }
     $('#cameraError').textContent = error.message;
     $('#cameraDescription').textContent = 'Your photo was not recorded. Retake it after checking your location and permissions.';
     $('#cameraStatus').textContent = 'Attendance was not saved. Retake your selfie to try again.';
     $('#takePhotoButton').textContent = 'Retake live selfie';
     $('#takePhotoButton').disabled = true;
     $('#retakeButton').hidden = false;
+  }
+}
+
+function updateReasonCounter(input, counter) {
+  counter.textContent = `${input.value.length} / 300`;
+}
+
+function openFieldAttendanceDialog(nearestLocation) {
+  $('#fieldAttendanceForm').reset();
+  $('#fieldAttendanceError').textContent = '';
+  $('#fieldNearestOffice').textContent = nearestLocation
+    ? `Nearest office: ${nearestLocation.name}, ${nearestLocation.distanceMeters} m away.`
+    : 'No active office areas are available.';
+  updateReasonCounter($('#fieldReason'), $('#fieldReasonCounter'));
+  $('#fieldAttendanceDialog').showModal();
+}
+
+async function submitFieldAttendance(event) {
+  event.preventDefault();
+  if (!pendingFieldSubmission || fieldAttendanceSending) return;
+  const fieldReason = $('#fieldReason').value.trim();
+  if (fieldReason.length < 10 || fieldReason.length > 300) {
+    $('#fieldAttendanceError').textContent = 'Enter a reason between 10 and 300 characters.';
+    return;
+  }
+  fieldAttendanceSending = true;
+  $('#fieldAttendanceError').textContent = '';
+  $('#submitFieldAttendanceButton').disabled = true;
+  $('#cancelFieldAttendanceButton').disabled = true;
+  $('#closeFieldAttendanceButton').disabled = true;
+  const originalText = $('#submitFieldAttendanceButton').textContent;
+  $('#submitFieldAttendanceButton').textContent = 'Submitting…';
+  try {
+    const submission = pendingFieldSubmission;
+    const result = await api('/api/attendance', requestOptions('POST', {
+      action: submission.action,
+      photo: submission.photo,
+      ...submission.position,
+      clientFieldRequest: true,
+      fieldReason,
+    }));
+    records = records.filter((record) => !(record.employeeId === result.record.employeeId && record.date === result.record.date));
+    records.push(result.record);
+    $('#fieldAttendanceDialog').close();
+    render();
+    showToast('Submitted for admin review.');
+  } catch (error) {
+    $('#fieldAttendanceError').textContent = error.message;
+  } finally {
+    fieldAttendanceSending = false;
+    $('#submitFieldAttendanceButton').disabled = false;
+    $('#cancelFieldAttendanceButton').disabled = false;
+    $('#closeFieldAttendanceButton').disabled = false;
+    $('#submitFieldAttendanceButton').textContent = originalText;
   }
 }
 
@@ -597,7 +1309,7 @@ function reopenCamera() {
 
 function openFormDialog({ title, description, fields, submitText, onSubmit }) {
   const form = $('#formDialogContent');
-  form.innerHTML = `<div class="dialog-title-row"><h2>${escapeHtml(title)}</h2><button class="icon-button dialog-close" type="submit" value="cancel" formnovalidate aria-label="Close dialog">×</button></div><p class="dialog-description">${escapeHtml(description)}</p>
+  form.innerHTML = `<div class="dialog-title-row"><h2>${escapeHtml(title)}</h2><button class="icon-button dialog-close" type="submit" value="cancel" formnovalidate aria-label="Close dialog"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button></div><p class="dialog-description">${escapeHtml(description)}</p>
     ${fields.map((field) => `<label class="field-label" for="dialog-${field.id}">${escapeHtml(field.label)}</label><input class="input" id="dialog-${field.id}" name="${escapeHtml(field.id)}" type="${escapeHtml(field.type || 'text')}" placeholder="${escapeHtml(field.placeholder || '')}" ${field.minlength ? `minlength="${field.minlength}"` : ''} ${field.required === false ? '' : 'required'}>`).join('')}
     <p class="form-error" id="dialogError" role="alert"></p><div class="dialog-actions"><button class="button" type="submit" value="cancel" formnovalidate>Cancel</button><button class="button primary" type="submit">${escapeHtml(submitText)}</button></div>`;
   form.onsubmit = async (event) => {
@@ -691,19 +1403,72 @@ async function removeHoliday(date) {
   }
 }
 
+function csvText(value) {
+  const text = String(value ?? '');
+  return /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+}
+
+function csvCell(value, isText = true) {
+  const text = isText ? csvText(value) : String(value ?? '');
+  return `"${text.replaceAll('"', '""')}"`;
+}
+
+const PUNCH_CSV_COLUMNS = [
+  'Time', 'Mode', 'Review status', 'Site', 'Field reason', 'Latitude',
+  'Longitude', 'Accuracy (m)', 'Reviewed by', 'Reviewed at', 'Review comment',
+];
+
+function punchCsvHeaders(label) {
+  return PUNCH_CSV_COLUMNS.map((column) => `${label} ${column}`);
+}
+
+function punchCsvCells(punch) {
+  if (!punch) return PUNCH_CSV_COLUMNS.map(() => ({ value: '' }));
+  const state = punchState(punch);
+  const review = state.review;
+  const numeric = (value) => typeof value === 'number' && Number.isFinite(value) ? value : '';
+  return [
+    { value: punch?.time || '' },
+    { value: state.mode === 'field' ? 'Field' : 'Office' },
+    { value: state.reviewStatus[0].toUpperCase() + state.reviewStatus.slice(1) },
+    { value: punch ? punchSite(punch) : '' },
+    { value: state.mode === 'field' ? punch?.fieldReason || '' : '' },
+    { value: numeric(punch?.latitude), isText: false },
+    { value: numeric(punch?.longitude), isText: false },
+    { value: numeric(punch?.accuracy), isText: false },
+    { value: review?.byName || review?.by || '' },
+    { value: review?.at || '' },
+    { value: review?.comment || '' },
+  ];
+}
+
 function exportCsv() {
   const exportRecords = $('#attendance').classList.contains('active') ? filteredRecords() : records;
   if (!exportRecords.length) {
     showToast('No attendance records to export.');
     return;
   }
-  const rows = [
-    ['Date', 'Employee ID', 'Employee', 'Check-in', 'Check-in site', 'Check-out', 'Check-out site'],
-    ...exportRecords.map((record) => [record.date, record.employeeId, record.employeeName,
-      record.checkIn?.time || '', record.checkIn?.locationName || '',
-      record.checkOut?.time || '', record.checkOut?.locationName || '']),
-  ];
-  const csv = rows.map((row) => row.map((cell) => `"${String(cell).replaceAll('"', '""')}"`).join(',')).join('\r\n');
+  const checkInHeaders = punchCsvHeaders('Check-in');
+  const checkOutHeaders = punchCsvHeaders('Check-out');
+  const rows = [[
+    { value: 'Date' },
+    { value: 'Employee ID' },
+    { value: 'Employee' },
+    { value: 'Day status' },
+    ...checkInHeaders.map((value) => ({ value })),
+    ...checkOutHeaders.map((value) => ({ value })),
+  ]];
+  exportRecords.forEach((record) => {
+    rows.push([
+      { value: record.date },
+      { value: record.employeeId },
+      { value: record.employeeName },
+      { value: dayReviewStatus(record)[0].toUpperCase() + dayReviewStatus(record).slice(1) },
+      ...punchCsvCells(record.checkIn),
+      ...punchCsvCells(record.checkOut),
+    ]);
+  });
+  const csv = rows.map((row) => row.map((cell) => csvCell(cell.value, cell.isText !== false)).join(',')).join('\r\n');
   const link = document.createElement('a');
   link.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
   link.download = 'daymark-attendance.csv';
@@ -715,9 +1480,19 @@ function exportCsv() {
 async function signOut() {
   stopCamera();
   try { await api('/api/logout', requestOptions('POST', {})); } catch (error) { console.warn(error); }
+  destroyLocationsMap();
+  destroyReviewMaps();
   currentUser = null;
   records = [];
   employees = [];
+  holidays = [];
+  passwordResetRequests = [];
+  locations = [];
+  pendingFieldAttendance = [];
+  recentAuditEntries = [];
+  pendingFieldSubmission = null;
+  pendingPhoto = '';
+  updatePendingBadge(0);
   setAuthMode(false);
   $('#loginError').textContent = '';
 }
@@ -825,8 +1600,44 @@ function attachEvents() {
   cameraVideo.addEventListener('loadedmetadata', updateTakePhotoAvailability);
   $('#formDialog').addEventListener('close', () => { $('#formDialogContent').onsubmit = null; });
   $('#signOutButton').addEventListener('click', signOut);
+  $('#themeToggleButton').addEventListener('click', toggleTheme);
   $('#addEmployeeButton').addEventListener('click', addEmployee);
   $('#addHolidayButton').addEventListener('click', addHoliday);
+  $('#addLocationButton').addEventListener('click', () => openLocationEditor());
+  $('#locationForm').addEventListener('submit', saveLocation);
+  $('#cancelLocationEditButton').addEventListener('click', hideLocationEditor);
+  $('#useCurrentLocationButton').addEventListener('click', useCurrentLocationForOffice);
+  ['locationLatitude', 'locationLongitude', 'locationRadius'].forEach((id) => {
+    $(`#${id}`).addEventListener('input', updateLocationPreview);
+  });
+  $('#refreshFieldReviewButton').addEventListener('click', refreshFieldReview);
+  $('#fieldAttendanceForm').addEventListener('submit', submitFieldAttendance);
+  $('#fieldReason').addEventListener('input', () => updateReasonCounter($('#fieldReason'), $('#fieldReasonCounter')));
+  $('#cancelFieldAttendanceButton').addEventListener('click', () => $('#fieldAttendanceDialog').close());
+  $('#closeFieldAttendanceButton').addEventListener('click', () => $('#fieldAttendanceDialog').close());
+  $('#fieldAttendanceDialog').addEventListener('cancel', (event) => {
+    if (fieldAttendanceSending) event.preventDefault();
+  });
+  $('#fieldAttendanceDialog').addEventListener('close', () => {
+    pendingFieldSubmission = null;
+    pendingPhoto = '';
+    cameraAction = null;
+    $('#fieldAttendanceForm').reset();
+    $('#fieldAttendanceError').textContent = '';
+  });
+  $('#reviewForm').addEventListener('submit', submitReviewDecision);
+  $('#reviewComment').addEventListener('input', () => updateReasonCounter($('#reviewComment'), $('#reviewCommentCounter')));
+  $('#cancelReviewButton').addEventListener('click', () => $('#reviewDialog').close());
+  $('#closeReviewDialogButton').addEventListener('click', () => $('#reviewDialog').close());
+  $('#reviewDialog').addEventListener('cancel', (event) => {
+    if (reviewSending) event.preventDefault();
+  });
+  $('#reviewDialog').addEventListener('close', () => {
+    reviewTarget = null;
+    reviewDecision = null;
+    $('#reviewForm').reset();
+    $('#reviewDialogError').textContent = '';
+  });
   $('#refreshResetRequestsButton').addEventListener('click', refreshPasswordResetRequests);
   $('#searchInput').addEventListener('input', renderTodayTable);
   $('#statusFilter').addEventListener('change', renderTodayTable);
@@ -858,9 +1669,14 @@ function attachEvents() {
 }
 
 attachEvents();
+syncThemeControl();
 bootstrap();
 window.setInterval(() => {
   updateDateLabels();
-  if (currentUser?.role === 'admin') refreshPasswordResetRequests();
+  if (currentUser?.role === 'admin') {
+    refreshPasswordResetRequests();
+    refreshPendingCount();
+    if ($('#fieldReview').classList.contains('active')) refreshFieldReview();
+  }
   if (currentUser?.role === 'employee') api('/api/me').catch(() => {});
 }, 30_000);

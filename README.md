@@ -1,6 +1,6 @@
 # Daymark employee attendance
 
-Daymark is a small Node.js attendance website with administrator and employee accounts, live selfie check-in and check-out, and two 500 m attendance zones in Agartala.
+Daymark is a Node.js attendance website with administrator-managed office boundaries, employee and administrator accounts, live selfie check-in and check-out, and field attendance review.
 
 ## Run on your computer
 
@@ -16,24 +16,29 @@ Do not use VS Code’s generic **Run Code** button on `index.html` or `app.js`; 
 6. On first use, create the administrator name, username (or email address), and password.
 7. Sign in as administrator and create each employee with a name, employee ID, and password.
 
-Employees sign in with their employee ID and password. Admins sign in with their admin username or email address and password. Employee accounts cannot access employee management or holiday editing. The server also checks roles for those actions, even if someone changes the page in their browser.
+Run the integration tests with `npm test`.
+
+Employees sign in with their employee ID and password. Admins sign in with their admin username or email address and password. Employee accounts cannot access employee management, holiday editing, location controls, field review, or audit history. The server also checks roles for those actions, even if someone changes the page in their browser.
 
 The sign-in page has separate employee and administrator options. Only administrators receive the employee register and all attendance records. Employees receive their own attendance history only. The administrator can activate or deactivate employee accounts, or delete an account while keeping its attendance history in reports.
 
-## Attendance areas
+## Office locations and field attendance
 
-The server allows check-in and check-out within 500 metres of either location:
+On first startup, the two original 500 m Agartala sites are migrated into the persisted location list while keeping their IDs so existing attendance history remains linked. Administrators can add, edit, deactivate, and reactivate circular office boundaries from **Locations**. Deactivation is reversible and does not erase historical records.
 
-1. **Attendance site 1** — 23.842863, 91.276013
-2. **Attendance site 2** — 23.840653, 91.284947
+Administrators can click the map to set a centre or type coordinates directly. Leaflet is served locally from `assets/leaflet/`; map imagery is provided by OpenStreetMap at `tile.openstreetmap.org`, so map tiles require an internet connection and are subject to [OpenStreetMap's tile usage policy](https://operations.osmfoundation.org/policies/tiles/).
 
-The employee signs in, starts check-in or check-out, grants camera and location access, then takes a selfie. The page has no file picker or gallery upload control. The server records the date and time in India Standard Time when it receives the live camera capture, and checks the reported location against both 500 m circles. Check-out is available only after check-in. Attendance records include the selfie, location, and time.
+The employee signs in, starts check-in or check-out, grants camera and location access, then takes a selfie. The page has no file picker or gallery upload control. Each punch is checked independently against all active locations. Inside a boundary it is marked **Office / Verified**. Outside every active boundary, the employee may submit a reason (10–300 characters) as **Field / Pending**. Administrators review the selfie, map pin, nearest office, distance, and reason, then approve or reject (with a required comment for rejection). The employee sees the punch's current status. Check-out is available only after check-in.
+
+Each punch stores its selfie, India Standard Time timestamp, coordinates, GPS accuracy, nearest location, distance, mode, and review status. Reports include mode, review status, reviewer, review time and comment, field reason, and accuracy.
 
 ## Employee password reset
 
 An employee selects **Forgot employee password?**, enters their employee ID, and requests a reset code. The code appears only in the signed-in administrator's app under **Employee password reset requests**. The administrator shares the code privately with the employee; the employee enters it with a new password. Codes expire after 15 minutes and allow up to five attempts. The app does not send SMS or email; the administrator passes the code to the employee.
 
 Employee accounts receive only their own attendance records from the server. Employee lists, employee IDs, and reset codes are returned only to an administrator session. Passwords are never displayed in the employee list.
+
+Administrators also have a read-only audit activity list for location changes and field attendance decisions. New administrative routes are role-protected on the server, independently of navigation visibility.
 
 ## Using employee phones at the office
 
@@ -48,7 +53,7 @@ Configure Neon **before creating the administrator account**:
 1. Create a Neon free project and copy its pooled PostgreSQL connection string from the **Connect** dialog.
 2. In Render, open the web service's environment settings and add `DATABASE_URL` with the full connection string. Remove `DAYMARK_DATA_DIR` if it is set.
 3. Save and deploy. The server creates its PostgreSQL table automatically. On first initialization, it imports `data/attendance.json` if that file is still available; otherwise, the database starts empty.
-4. Open the app and create the administrator once. Admin and employee accounts, attendance, and holidays will then be stored in Neon and remain available after Render redeploys.
+4. Open the app and create the administrator once. Accounts, attendance, holidays, locations, and audit history will then be stored in Neon and remain available after Render redeploys.
 
 Keep the Render service at one instance. This app maintains its current state in one process and is not designed for multiple instances. Protect the Neon connection string as a secret, and back up your data. If a previous Render deploy already lost its temporary JSON file, Neon cannot recover those accounts or attendance records.
 
@@ -66,7 +71,7 @@ daymark-vscode/
 ├── server.js         Accounts, attendance, geofence checks, and web server
 ├── start.bat         Starts the server on Windows without npm
 ├── styles.css        Page layout and responsive styling
-└── assets/           Yitran and company logos shown at sign-in
+└── assets/           Logos and locally served Leaflet map library
 ```
 
 Locally, the server stores its database in `data/attendance.json` by default. On Render, set `DATABASE_URL` to use Neon Postgres; `DAYMARK_DATA_DIR` remains available for local file storage or a mounted persistent disk. The database contains password hashes, attendance records, and selfie images, so protect credentials and back up the data.
@@ -75,7 +80,7 @@ The server treats a missing database file or PostgreSQL state row as a fresh ins
 
 ## Security limits
 
-Passwords are stored as salted scrypt hashes. Sessions use HttpOnly, SameSite cookies; use HTTPS for employee devices. The server enforces account roles and validates the coordinates and 500 m boundary. A regular website cannot prove that a device's GPS coordinates were not spoofed, or that a live camera image was not manipulated by a modified browser. Strong device attestation requires a managed mobile app or trusted attendance hardware.
+Passwords are stored as salted scrypt hashes. Sessions use HttpOnly, SameSite cookies; use HTTPS for employee devices. The server enforces account roles and validates coordinates against active, configured office boundaries. A regular website cannot prove that a device's GPS coordinates were not spoofed, or that a live camera image was not manipulated by a modified browser. Strong device attestation requires a managed mobile app or trusted attendance hardware.
 
 The holiday page includes 2026 Tripura State public holidays and compulsory Central Government holidays for offices in Tripura. Dates are maintained in `holiday-lists.js`; update that file for future years. Sources:
 
