@@ -10,6 +10,7 @@ const CHECKOUT_MINIMUM_DELAY_MS = 10 * 60 * 1000;
 
 let currentUser = null;
 let loginRole = 'employee';
+let passwordResetMode = 'employee';
 let employees = [];
 let selectedRosterFile = null;
 let employeeImportPreviewValid = false;
@@ -336,7 +337,10 @@ function setLoginRole(role) {
   $('#authDescription').textContent = admin
     ? 'Sign in to manage employee accounts, attendance, and workspace settings.'
     : 'Sign in with your employee ID and password to record attendance.';
-  $('#forgotPasswordButton').hidden = admin;
+  $('#forgotPasswordButton').hidden = false;
+  $('#forgotPasswordButton').textContent = admin
+    ? 'Forgot administrator password?'
+    : 'Forgot your password?';
   setLoginPasswordVisibility(false);
   loadRememberedLogin(role);
 }
@@ -2668,10 +2672,33 @@ function attachEvents() {
   });
   $$('.auth-role-button').forEach((button) => button.addEventListener('click', () => setLoginRole(button.dataset.loginRole)));
   $('#forgotPasswordButton').addEventListener('click', () => {
+    passwordResetMode = loginRole === 'admin' ? 'admin' : 'employee';
     $('#loginForm').hidden = true;
     $('#forgotPasswordForm').hidden = false;
-    $('#authTitle').textContent = 'Reset employee password';
-    $('#authDescription').textContent = 'Request a code from your administrator, then use it to set a new password.';
+    if (passwordResetMode === 'admin') {
+      $('#authTitle').textContent = 'Reset administrator password';
+      $('#authDescription').textContent = 'Request a one-time recovery code. It will be issued to the server operator and expire after 15 minutes.';
+      $('#resetEmployeeId').type = 'text';
+      $('#resetEmployeeId').autocomplete = 'username';
+      $('#resetEmployeeId').placeholder = 'Enter administrator username or email';
+      $('label[for="resetEmployeeId"]').textContent = 'Administrator username or email';
+      $('#resetNewPassword').minLength = 10;
+      $('#resetNewPassword').placeholder = 'At least 10 characters';
+      $('label[for="resetNewPassword"]').textContent = 'New administrator password';
+      $('#forgotPasswordForm').querySelector('#resetCodeFields .setup-note').textContent =
+        'Enter the 6-digit recovery code shown by the server operator. It expires after 15 minutes.';
+    } else {
+      $('#authTitle').textContent = 'Reset employee password';
+      $('#authDescription').textContent = 'Request a code from your administrator, then use it to set a new password.';
+      $('#resetEmployeeId').type = 'text';
+      $('#resetEmployeeId').placeholder = 'Enter employee ID';
+      $('label[for="resetEmployeeId"]').textContent = 'Employee ID';
+      $('#resetNewPassword').minLength = 8;
+      $('#resetNewPassword').placeholder = 'At least 8 characters';
+      $('label[for="resetNewPassword"]').textContent = 'New password';
+      $('#forgotPasswordForm').querySelector('#resetCodeFields .setup-note').textContent =
+        'Request the reset code from your administrator. It expires after 15 minutes.';
+    }
     $('#resetError').textContent = '';
     $('#resetRequestMessage').textContent = '';
     $('#resetCodeFields').hidden = true;
@@ -2690,12 +2717,14 @@ function attachEvents() {
       ? $('#sendResetCodeButton')
       : form.querySelector('#resetCodeFields button[type="submit"]'));
     $('#resetError').textContent = '';
-    const employeeId = $('#resetEmployeeId').value.trim();
+    const resetIdentity = $('#resetEmployeeId').value.trim();
     $('#resetRequestMessage').textContent = '';
     await withFormBusy(form, submitButton, requestCode ? 'Sending…' : 'Changing password…', async () => {
       try {
         if (requestCode) {
-          const result = await api('/api/password-reset/request', requestOptions('POST', { employeeId }));
+          const result = passwordResetMode === 'admin'
+            ? await api('/api/admin/password-reset/request', requestOptions('POST', { username: resetIdentity }))
+            : await api('/api/password-reset/request', requestOptions('POST', { employeeId: resetIdentity }));
           $('#resetRequestMessage').textContent = result.message;
           $('#resetCodeFields').hidden = false;
           $('#resetCode').required = true;
@@ -2703,19 +2732,25 @@ function attachEvents() {
           $('#resetCode').focus();
           return;
         }
-        const result = await api('/api/password-reset/complete', requestOptions('POST', {
-          employeeId,
-          code: $('#resetCode').value.trim(),
-          password: $('#resetNewPassword').value,
-        }));
-        updateRememberedPassword('employee', $('#resetNewPassword').value);
+        const result = passwordResetMode === 'admin'
+          ? await api('/api/admin/password-reset/complete', requestOptions('POST', {
+              username: resetIdentity,
+              code: $('#resetCode').value.trim(),
+              password: $('#resetNewPassword').value,
+            }))
+          : await api('/api/password-reset/complete', requestOptions('POST', {
+              employeeId: resetIdentity,
+              code: $('#resetCode').value.trim(),
+              password: $('#resetNewPassword').value,
+            }));
+        updateRememberedPassword(passwordResetMode, $('#resetNewPassword').value);
         form.reset();
         $('#resetCodeFields').hidden = true;
         form.hidden = true;
         $('#loginForm').hidden = false;
         $('#authTitle').textContent = 'Sign in';
         $('#authDescription').textContent = 'Employees sign in with their employee ID. Admins sign in with their username or email.';
-        $('#loginId').value = employeeId;
+        $('#loginId').value = resetIdentity;
         $('#loginError').textContent = result.message;
       } catch (error) {
         $('#resetError').textContent = error.message;

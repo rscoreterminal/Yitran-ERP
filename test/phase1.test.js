@@ -457,7 +457,7 @@ test('employees and administrators can set non-empty profile pictures with role-
 });
 
 test('administrator can change their password from an authenticated session', async (t) => {
-  await withServer(t, async (app) => {
+  await withServer(t, async (app, dataDirectory) => {
     const adminCookie = await createAdmin(app);
     const unauthenticated = await app.request('/api/password/change', {
       method: 'POST',
@@ -489,6 +489,22 @@ test('administrator can change their password from an authenticated session', as
       method: 'POST',
       body: { username: 'phaseadmin', password: 'new-admin-password-123', role: 'admin' },
     })).status, 200);
+
+    const recoveryRequest = await app.request('/api/admin/password-reset/request', {
+      method: 'POST',
+      body: { username: 'phaseadmin' },
+    });
+    assert.equal(recoveryRequest.status, 200);
+    const recoveryState = JSON.parse(fs.readFileSync(path.join(dataDirectory, 'attendance.json'), 'utf8'));
+    assert.equal(recoveryState.adminPasswordResetRequests.length, 1);
+    assert.equal(Object.hasOwn(recoveryState.adminPasswordResetRequests[0], 'code'), false);
+
+    const wrongRecoveryCode = await app.request('/api/admin/password-reset/complete', {
+      method: 'POST',
+      body: { username: 'phaseadmin', code: '000000', password: 'recovered-admin-password-123' },
+    });
+    assert.equal(wrongRecoveryCode.status, 400);
+    assert.equal(wrongRecoveryCode.payload.code, 'INVALID_ADMIN_RESET');
   });
 });
 

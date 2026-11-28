@@ -44,6 +44,10 @@ Signed-in workspaces check for saved changes every 15 seconds and refresh when t
 
 An employee selects **Forgot employee password?**, enters their employee ID, and requests a reset code. The code appears only in the signed-in administrator's app under **Employee password reset requests**. The administrator shares the code privately with the employee; the employee enters it with a new password. Codes expire after 15 minutes and allow up to five attempts. The app does not send SMS or email; the administrator passes the code to the employee.
 
+## Administrator password recovery
+
+If an administrator forgets their password, select **Administrator** on the sign-in screen, then choose **Forgot administrator password?** and enter the administrator username or email. The app creates a one-time 6-digit recovery code and prints it only to the server console/terminal. The server operator or person managing the Yitran server retrieves the code from that console, gives it to the administrator privately, and the administrator enters it with a new password of at least 10 characters. The code expires after 15 minutes and allows up to five attempts. On success, all existing administrator sessions are signed out. This recovery method requires no external email or SMS service.
+
 Employee accounts receive only their own identity and attendance records from the server. The employee directory (including contact details and profile pictures) and reset codes are returned only to an administrator session. Passwords are never displayed in the employee list; an initial password is shown once when the account is created.
 
 ## Importing employee rosters

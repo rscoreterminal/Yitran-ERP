@@ -67,6 +67,7 @@ function emptyDatabase() {
     records: [],
     customHolidays: [],
     passwordResetRequests: [],
+    adminPasswordResetRequests: [],
     auditLog: [],
     employeeIdSequence: 0,
   };
@@ -77,7 +78,7 @@ function validateDatabase(stored, source) {
     || !Array.isArray(stored.users) || !Array.isArray(stored.records)) {
     throw new Error(`Database at ${source} has an invalid structure.`);
   }
-  for (const key of ['customHolidays', 'passwordResetRequests', 'auditLog']) {
+  for (const key of ['customHolidays', 'passwordResetRequests', 'adminPasswordResetRequests', 'auditLog']) {
     if (stored[key] === undefined) stored[key] = [];
     else if (!Array.isArray(stored[key])) throw new Error(`Database at ${source} has an invalid ${key} list.`);
   }
@@ -855,6 +856,8 @@ function isStateMutationRequest(request, pathname) {
     '/api/setup',
     '/api/password-reset/request',
     '/api/password-reset/complete',
+    '/api/admin/password-reset/request',
+    '/api/admin/password-reset/complete',
     '/api/password/change',
     '/api/password/reminder-seen',
     '/api/employees',
@@ -1024,6 +1027,66 @@ async function handleApiInternal(request, response, url) {
     database.passwordResetRequests = database.passwordResetRequests.filter((item) => item !== reset);
     await saveDatabase();
     return sendJson(response, 200, { message: 'Password changed. Sign in with the new password.' });
+  }
+
+  if (request.method === 'POST' && pathname === '/api/admin/password-reset/request') {
+    const body = await readRequestBody(request);
+    const username = String(body.username || '').trim().toLowerCase();
+    const admin = database.users.find((user) => user.role === 'admin' && user.active
+      && String(user.username || '').toLowerCase() === username);
+    if (admin) {
+      const pending = database.adminPasswordResetRequests.find((item) => item.adminId === admin.id && item.expiresAt > Date.now());
+      if (!pending) {
+        const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
+        database.adminPasswordResetRequests = database.adminPasswordResetRequests.filter((item) => item.adminId !== admin.id);
+        database.adminPasswordResetRequests.push({
+          adminId: admin.id,
+          adminName: admin.name,
+          codeHash: crypto.createHash('sha256').update(code).digest('hex'),
+          expiresAt: Date.now() + RESET_CODE_TTL_MS,
+          attempts: 0,
+        });
+        await saveDatabase();
+        console.log(`[Yitran recovery] Administrator "${admin.name}" reset code: ${code} (expires in 15 minutes).`);
+      }
+    }
+    return sendJson(response, 200, {
+      message: 'If this administrator account exists, a one-time recovery code was issued to the server operator. Check the server console or ask your system administrator.',
+    });
+  }
+
+  if (request.method === 'POST' && pathname === '/api/admin/password-reset/complete') {
+    const body = await readRequestBody(request);
+    const username = String(body.username || '').trim().toLowerCase();
+    const code = String(body.code || '').trim();
+    const password = String(body.password || '');
+    if (password.length < 10 || password.length > 128) {
+      return sendCodedError(response, 400, 'Choose a new administrator password with at least 10 characters.', 'INVALID_ADMIN_PASSWORD');
+    }
+    const admin = database.users.find((user) => user.role === 'admin' && user.active
+      && String(user.username || '').toLowerCase() === username);
+    if (!admin) return sendCodedError(response, 400, 'That reset code is invalid or expired. Request a new recovery code.', 'INVALID_ADMIN_RESET');
+    const reset = database.adminPasswordResetRequests.find((item) => item.adminId === admin.id);
+    if (!reset || reset.expiresAt <= Date.now() || reset.attempts >= 5) {
+      database.adminPasswordResetRequests = database.adminPasswordResetRequests.filter((item) => item !== reset);
+      await saveDatabase();
+      return sendCodedError(response, 400, 'That reset code is invalid or expired. Request a new recovery code.', 'INVALID_ADMIN_RESET');
+    }
+    reset.attempts += 1;
+    const submittedHash = crypto.createHash('sha256').update(code).digest();
+    const storedHash = Buffer.from(reset.codeHash, 'hex');
+    const matches = /^\d{6}$/.test(code) && storedHash.length === submittedHash.length
+      && crypto.timingSafeEqual(storedHash, submittedHash);
+    if (!matches) {
+      if (reset.attempts >= 5) database.adminPasswordResetRequests = database.adminPasswordResetRequests.filter((item) => item !== reset);
+      await saveDatabase();
+      return sendCodedError(response, 400, 'That reset code is incorrect or expired. Request a new recovery code if needed.', 'INVALID_ADMIN_RESET');
+    }
+    Object.assign(admin, await createPasswordRecord(password));
+    database.adminPasswordResetRequests = database.adminPasswordResetRequests.filter((item) => item !== reset);
+    for (const [token, session] of sessions) if (session.userId === admin.id) sessions.delete(token);
+    await saveDatabase();
+    return sendJson(response, 200, { message: 'Administrator password changed. Sign in with the new password.' });
   }
 
   if (request.method === 'POST' && pathname === '/api/password/change') {
