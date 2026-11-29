@@ -1112,6 +1112,7 @@ test('field attendance requires a valid activity and a description for other act
   await withServer(t, async (app) => {
     const adminCookie = await createAdmin(app);
     const employeeCookie = await createEmployee(app, adminCookie, 'EMP-ACTIVITY');
+    const employeeId = (await app.request('/api/me', { cookie: employeeCookie })).payload.user.id;
     const submit = (cookie, body) => app.request('/api/attendance', {
       method: 'POST',
       cookie,
@@ -1136,6 +1137,7 @@ test('field attendance requires a valid activity and a description for other act
     assert.equal(survey.payload.record.checkIn.fieldActivity, 'consumer_survey');
     assert.equal(survey.payload.record.checkIn.fieldReason, undefined);
     const otherEmployeeCookie = await createEmployee(app, adminCookie, 'EMP-OTHER-ACTIVITY');
+    const otherEmployeeId = (await app.request('/api/me', { cookie: otherEmployeeCookie })).payload.user.id;
     const other = await submit(otherEmployeeCookie, {
       fieldActivity: 'other',
       fieldReason: 'Client equipment inspection',
@@ -1143,6 +1145,15 @@ test('field attendance requires a valid activity and a description for other act
     assert.equal(other.status, 201);
     assert.equal(other.payload.record.checkIn.fieldActivity, 'other');
     assert.equal(other.payload.record.checkIn.fieldReason, 'Client equipment inspection');
+
+    const pending = await app.request('/api/admin/attendance/pending', { cookie: adminCookie });
+    const surveyReview = pending.payload.items.find((item) => item.employeeId === employeeId);
+    assert.equal(surveyReview.punchData.fieldActivity, 'consumer_survey');
+    const otherReview = pending.payload.items.find((item) => item.employeeId === otherEmployeeId);
+    assert.equal(otherReview.punchData.fieldActivity, 'other');
+    assert.equal(otherReview.punchData.fieldReason, 'Client equipment inspection');
+    const employeeBootstrap = await app.request('/api/bootstrap', { cookie: employeeCookie });
+    assert.equal(employeeBootstrap.payload.records[0].checkIn.fieldActivity, 'consumer_survey');
   });
 });
 
@@ -1216,6 +1227,8 @@ test('field review is one-way, audited, and exposed with role-filtered bootstrap
     assert.deepEqual(employeeBootstrap.payload.employees, []);
     assert.deepEqual(employeeBootstrap.payload.passwordResetRequests, []);
     assert.equal(employeeBootstrap.payload.records.length, 1);
+    assert.equal(employeeBootstrap.payload.records[0].checkIn.fieldActivity, 'other');
+    assert.equal(employeeBootstrap.payload.records[0].checkIn.fieldReason, 'Working at a client site');
     assert.ok(employeeBootstrap.payload.records.every((record) => record.employeeId === employeeId));
     assert.ok(employeeBootstrap.payload.locations.every((location) => !Object.hasOwn(location, 'latitude')
       && !Object.hasOwn(location, 'longitude')));

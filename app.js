@@ -254,10 +254,18 @@ function employeeReviewNote(punch) {
 function punchCellHtml(punch) {
   if (!punch) return '—';
   const state = punchState(punch);
+  const fieldActivityLabel = state.mode === 'field' ? fieldActivityShortLabel(punch) : '';
+  const fieldActivity = fieldActivityLabel
+    ? `<small class="attendance-site">Field activity: ${escapeHtml(fieldActivityLabel)}</small>`
+    : '';
+  const fieldActivityDetails = state.mode === 'field' && punch.fieldActivity === 'other' && punch.fieldReason
+    ? `<small class="attendance-site">Activity details: ${escapeHtml(punch.fieldReason)}</small>`
+    : '';
   return `<div class="attendance-cell">
     <span>${escapeHtml(punch.time || '—')}</span>
     ${statusChipHtml(state.reviewStatus === 'verified' ? 'office' : state.reviewStatus, punchStatusText(punch))}
     <small class="attendance-site">${escapeHtml(punchSite(punch))}</small>
+    ${fieldActivity}${fieldActivityDetails}
     ${employeeReviewNote(punch)}
   </div>`;
 }
