@@ -23,9 +23,14 @@
   </head>
   <body>
     <section class="boot-screen" id="bootScreen" aria-label="Loading Yitran ERP">
-      <img src="{{assets/yitran-logo-light.png}}" width="210" height="58" decoding="async" alt="Yitran ERP">
-      <div class="boot-progress"><span></span></div>
-      <p id="bootStatus" class="boot-status" role="status" aria-live="polite"></p>
+      <div class="boot-loader">
+        <div class="boot-brand">
+          <span class="boot-brand-glow" aria-hidden="true"></span>
+          <img class="yitran-logo" src="{{assets/yitran-logo-light.png}}" data-light-src="{{assets/yitran-logo-light.png}}" data-dark-src="{{assets/yitran-logo-dark.png}}" width="210" height="101" decoding="async" fetchpriority="high" alt="Yitran ERP">
+        </div>
+        <div class="boot-progress" aria-hidden="true"><span></span></div>
+        <p id="bootStatus" class="boot-status" role="status" aria-live="polite">Preparing your workspace…</p>
+      </div>
     </section>
     <section class="boot-skeleton app-shell" id="appSkeleton" hidden aria-label="Loading workspace">
       <aside class="skeleton-sidebar"></aside>

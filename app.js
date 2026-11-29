@@ -654,6 +654,28 @@ function loginErrorMessage(error) {
   return error?.message || 'Sign-in could not be completed. Please try again or contact the administrator.';
 }
 
+function hideBootScreen() {
+  const screen = $('#bootScreen');
+  if (!screen || screen.hidden || screen.dataset.hiding === 'true') return;
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const minimumVisibleMs = reducedMotion ? 0 : 380;
+  const fadeDurationMs = reducedMotion ? 0 : 220;
+  const startedAt = Number(window.__yitranBootStartedAt) || window.performance.now();
+  screen.dataset.hiding = 'true';
+  const hide = () => {
+    if (fadeDurationMs === 0) {
+      screen.hidden = true;
+      return;
+    }
+    screen.classList.add('boot-screen-leaving');
+    window.setTimeout(() => {
+      screen.hidden = true;
+      screen.classList.remove('boot-screen-leaving');
+    }, fadeDurationMs);
+  };
+  window.setTimeout(hide, Math.max(0, minimumVisibleMs - (window.performance.now() - startedAt)));
+}
+
 function showSignedOut() {
   $('#serverUnavailable').hidden = true;
   $('#appRoot').hidden = true;
@@ -691,7 +713,7 @@ async function bootstrap() {
         $('#appSkeleton').hidden = true;
         $('#appRoot').hidden = true;
         $('#authScreen').hidden = true;
-        $('#bootScreen').hidden = true;
+        hideBootScreen();
         await showPasswordReminderIfDue(true);
         return;
       }
@@ -712,8 +734,8 @@ async function bootstrap() {
   try {
     const configResult = await (window.__yitranConfigPromise || api('/api/config'));
     const config = configResult.payload || configResult;
-    $('#bootScreen').hidden = true;
     setAuthMode(config.setupRequired);
+    hideBootScreen();
   } catch (error) {
     $('#bootScreen').hidden = true;
     showServerUnavailable();
@@ -740,7 +762,7 @@ async function openWorkspace() {
     $('#appSkeleton').hidden = true;
     $('#appRoot').hidden = true;
     $('#authScreen').hidden = true;
-    $('#bootScreen').hidden = true;
+    hideBootScreen();
     await showPasswordReminderIfDue(true);
     return;
   }
@@ -750,7 +772,7 @@ async function openWorkspace() {
 async function openWorkspaceShell() {
   $('#authScreen').hidden = true;
   $('#appSkeleton').hidden = true;
-  $('#bootScreen').hidden = true;
+  hideBootScreen();
   $('#appRoot').hidden = false;
   $('#accountName').textContent = currentUser.name;
   $('#accountRole').textContent = currentUser.role === 'admin' ? 'Administrator' : `Employee · ${currentUser.id}`;

@@ -34,9 +34,9 @@
   const bootStatus = document.getElementById('bootStatus');
   const appSkeleton = document.getElementById('appSkeleton');
   const authScreen = document.getElementById('authScreen');
+  window.__yitranBootStartedAt = window.performance.now();
 
   if (window.__yitranBootHint) {
-    if (bootScreen) bootScreen.hidden = true;
     if (appSkeleton) appSkeleton.hidden = false;
     window.__yitranBootstrapPromise = fetch('/api/bootstrap', { credentials: 'same-origin', cache: 'no-store' })
       .then(async (response) => {
@@ -45,19 +45,23 @@
       });
   } else {
     if (authScreen) authScreen.hidden = false;
-    if (bootScreen) bootScreen.hidden = true;
     window.__yitranConfigPromise = fetch('/api/config', { credentials: 'same-origin', cache: 'no-store' })
       .then(async (response) => ({ ok: response.ok, payload: await response.json().catch(() => ({})) }))
       .catch(() => ({ ok: false, payload: {} }));
   }
 
-  if (window.__yitranBootstrapPromise) {
-    const status = document.getElementById('appBootStatus') || bootStatus;
+  const startupPromise = window.__yitranBootstrapPromise || window.__yitranConfigPromise;
+  if (startupPromise) {
     Promise.race([
-      window.__yitranBootstrapPromise,
+      startupPromise,
       new Promise((resolve) => window.setTimeout(() => resolve({ slow: true }), 3000)),
     ]).then((result) => {
-      if (result && result.slow) status.textContent = 'Starting the service, this can take up to a minute...';
+      if (result && result.slow) {
+        const message = 'Starting the service, this can take up to a minute...';
+        const skeletonStatus = document.getElementById('appBootStatus');
+        if (bootStatus) bootStatus.textContent = message;
+        if (skeletonStatus) skeletonStatus.textContent = message;
+      }
     });
   }
 })();
