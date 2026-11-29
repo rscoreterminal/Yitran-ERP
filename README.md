@@ -1,6 +1,6 @@
-# Daymark employee attendance
+# Yitran ERP
 
-Daymark is a Node.js attendance website with administrator-managed office boundaries, employee and administrator accounts, live selfie check-in and check-out, and field attendance review.
+Yitran ERP is a Node.js attendance website with administrator-managed office boundaries, employee and administrator accounts, live selfie check-in and check-out, and field attendance review.
 
 ## Run on your computer
 
@@ -10,7 +10,7 @@ Do not use VS Code’s generic **Run Code** button on `index.html` or `app.js`; 
 
 1. Open this folder in Visual Studio Code.
 2. Select **Terminal → New Terminal** and run `npm install` once to install the server dependency.
-3. For the simplest start, open **Run and Debug** (Ctrl+Shift+D), choose **Run Yitran Attendance**, and press **F5**. VS Code starts the server and opens the website.
+3. For the simplest start, open **Run and Debug** (Ctrl+Shift+D), choose **Run Yitran ERP**, and press **F5**. VS Code starts the server and opens the website.
 4. Or double-click `start.bat` from File Explorer; it starts the server and opens your browser.
 5. You can also run `node server.js` in the terminal, then open [http://localhost:3000](http://localhost:3000).
 6. On first use, create the administrator name, username (or email address), and password.
@@ -58,8 +58,8 @@ The **Import register** button opens a row-by-row preview and does not change an
 
 Administrators also have a read-only audit activity list for location changes and field attendance decisions. New administrative routes are role-protected on the server, independently of navigation visibility.
 
-## Install on your phone
-Android: Open the secure Yitran address in Chrome, sign in, then tap **Install** on the home page.
+## Install Yitran ERP on your phone
+Android: Open the secure Yitran ERP address in Chrome, sign in, then tap **Install** on the home page.
 iPhone: Open the secure address in Safari, sign in, tap **Share → Add to Home Screen → Add**.
 The installed iPhone app keeps its own login; each employee signs in once inside it.
 Attendance recording still requires an internet connection.

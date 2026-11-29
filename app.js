@@ -7,6 +7,10 @@ const cameraVideo = $('#cameraVideo');
 const capturedImage = $('#capturedImage');
 const cameraPlaceholder = $('#cameraPlaceholder');
 const CHECKOUT_MINIMUM_DELAY_MS = 10 * 60 * 1000;
+const INSTALL_BENEFIT_STAYS_SIGNED_IN = false;
+const INSTALL_ALREADY_INSTALLED_KEY = 'yitran-erp-install-installed-at';
+const INSTALL_ALREADY_INSTALLED_PERIOD = 30 * 24 * 60 * 60 * 1000;
+const LEGACY_INSTALL_DISMISSAL_KEY = 'yitran-install-dismissal';
 const FIELD_ACTIVITY_SHORT_LABELS = Object.freeze({
   consumer_survey: 'Consumer survey',
   nic_installation: 'NIC installation',
@@ -64,9 +68,8 @@ let passwordReminderShownKey = '';
 let leafletPromise = null;
 let serverRetryTimer = null;
 let deferredInstallPrompt = null;
-let installCardDismissedAt = 0;
-let installDismissalTimer = null;
-let pwaInstallationComplete = false;
+let freshSignInPending = false;
+let installPromptWaitTimer = null;
 
 function loadLeaflet() {
   if (typeof window.L !== 'undefined') return Promise.resolve(window.L);
@@ -366,8 +369,7 @@ function showToast(message) {
 }
 
 function isPwaInstalled() {
-  return pwaInstallationComplete || navigator.standalone === true
-    || window.matchMedia('(display-mode: standalone)').matches;
+  return navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
 }
 
 function isIosDevice() {
@@ -380,106 +382,169 @@ function isInAppBrowser() {
     .test(navigator.userAgent);
 }
 
-function getInstallDismissedAt() {
-  let storedAt = 0;
+function isChromiumInstallBrowser() {
+  return /Chrome|Chromium|SamsungBrowser|Edg|OPR/i.test(navigator.userAgent);
+}
+
+function isInstructionInstallBrowser() {
+  return isIosDevice() || isInAppBrowser() || !isChromiumInstallBrowser();
+}
+
+function hasRecentInstallConfirmation() {
   try {
-    const preference = JSON.parse(window.localStorage.getItem('yitran-install-dismissal') || 'null');
-    if (preference?.dismissed === true && typeof preference.date === 'string') {
-      storedAt = Date.parse(preference.date) || 0;
-    }
+    const confirmedAt = Number(window.localStorage.getItem(INSTALL_ALREADY_INSTALLED_KEY));
+    const age = Date.now() - confirmedAt;
+    return Number.isFinite(confirmedAt) && confirmedAt > 0 && age >= 0
+      && age < INSTALL_ALREADY_INSTALLED_PERIOD;
   } catch (error) {
-    console.warn('Could not read the install reminder preference.', error);
+    console.warn('Could not read the install confirmation preference.', error);
+    return false;
   }
-  return Math.max(storedAt, installCardDismissedAt);
 }
 
 function installInstructions() {
-  if (isInAppBrowser()) return 'Open this page in Chrome or Safari to install.';
-  if (isIosDevice()) return '1. Tap the Share icon.\n2. Choose Add to Home Screen.\n3. Tap Add.';
-  if (!deferredInstallPrompt || !/Android/i.test(navigator.userAgent)) {
-    return 'Open your browser menu and choose Install app or Add to Home screen.';
-  }
+  if (isInAppBrowser()) return 'Open this page in Chrome or Safari to install Yitran ERP.';
+  if (isIosDevice()) return '';
+  if (!deferredInstallPrompt) return 'Open your browser menu and choose Install app or Add to Home Screen.';
   return '';
 }
 
 function updateInstallExperience() {
   const installed = isPwaInstalled();
-  const signedIn = Boolean(currentUser);
-  const dismissedAt = getInstallDismissedAt();
-  const dismissalPeriod = 14 * 24 * 60 * 60 * 1000;
-  const timeSinceDismissal = Date.now() - dismissedAt;
-  const dismissed = dismissedAt > 0 && timeSinceDismissal >= 0 && timeSinceDismissal < dismissalPeriod;
-  const dismissalRemaining = dismissed ? dismissalPeriod - timeSinceDismissal : 0;
-  const canPrompt = Boolean(deferredInstallPrompt) && /Android/i.test(navigator.userAgent)
-    && !isInAppBrowser();
+  const signedIn = Boolean(currentUser) && $('#authScreen').hidden;
+  const ios = isIosDevice() && !isInAppBrowser();
+  const canPrompt = Boolean(deferredInstallPrompt) && !ios && !isInAppBrowser();
   const instructions = installInstructions();
-  if (installDismissalTimer) window.clearTimeout(installDismissalTimer);
-  installDismissalTimer = null;
-  if (signedIn && dismissed && !installed) {
-    installDismissalTimer = window.setTimeout(updateInstallExperience, dismissalRemaining);
-  }
-  $('#installPromptCard').hidden = !signedIn || installed || dismissed;
   $('#installAppPanel').hidden = !signedIn || installed;
-  $('#installPromptInstructions').textContent = instructions;
-  $('#installPromptInstructions').hidden = !instructions;
-  $('#installPromptAction').hidden = !canPrompt;
   $('#installSheetInstructions').textContent = instructions;
   $('#installSheetInstructions').hidden = !instructions;
+  $('#installSheetIosSteps').hidden = !ios;
+  $('#installSheetIosSignIn').hidden = !ios;
+  $('#installSheetStaysSignedIn').hidden = !INSTALL_BENEFIT_STAYS_SIGNED_IN;
+  $('#installAlreadyInstalled').hidden = !isInstructionInstallBrowser();
   $('#installSheetAction').hidden = !canPrompt;
-  if ((!signedIn || installed) && $('#installInstructionsSheet').open) $('#installInstructionsSheet').close();
+  $('#dismissInstallPrompt').textContent = 'Not now';
+  if ((!signedIn || installed) && $('#installInstructionsSheet').open) {
+    $('#installInstructionsSheet').close();
+  }
 }
 
-function dismissInstallPrompt() {
-  installCardDismissedAt = Date.now();
-  try {
-    window.localStorage.setItem('yitran-install-dismissal', JSON.stringify({
-      dismissed: true,
-      date: new Date(installCardDismissedAt).toISOString(),
-    }));
-  } catch (error) {
-    console.warn('Could not save the install reminder preference.', error);
+function clearFreshSignIn() {
+  freshSignInPending = false;
+  if (installPromptWaitTimer) window.clearTimeout(installPromptWaitTimer);
+  installPromptWaitTimer = null;
+}
+
+function maybeShowFreshInstallDialog() {
+  if (!freshSignInPending) return;
+  if (!currentUser || !$('#authScreen').hidden || isPwaInstalled()) {
+    clearFreshSignIn();
+    return;
   }
-  updateInstallExperience();
+  const dialog = $('#installInstructionsSheet');
+  if (dialog.open || $('#formDialog').open) return;
+  if (isInstructionInstallBrowser()) {
+    if (hasRecentInstallConfirmation()) {
+      clearFreshSignIn();
+      return;
+    }
+    if (installPromptWaitTimer) window.clearTimeout(installPromptWaitTimer);
+    installPromptWaitTimer = null;
+    updateInstallExperience();
+    dialog.showModal();
+    return;
+  }
+  if (deferredInstallPrompt) {
+    if (installPromptWaitTimer) window.clearTimeout(installPromptWaitTimer);
+    installPromptWaitTimer = null;
+    updateInstallExperience();
+    dialog.showModal();
+    return;
+  }
+  if (!installPromptWaitTimer) {
+    installPromptWaitTimer = window.setTimeout(() => {
+      installPromptWaitTimer = null;
+      if (deferredInstallPrompt) maybeShowFreshInstallDialog();
+      else clearFreshSignIn();
+    }, 3000);
+  }
+}
+
+function dismissInstallAsAlreadyInstalled() {
+  try {
+    window.localStorage.setItem(INSTALL_ALREADY_INSTALLED_KEY, String(Date.now()));
+  } catch (error) {
+    console.warn('Could not save the install confirmation preference.', error);
+  }
+  $('#installInstructionsSheet').close();
+}
+
+function removeLegacyInstallDismissal() {
+  try {
+    window.localStorage.removeItem(LEGACY_INSTALL_DISMISSAL_KEY);
+  } catch (error) {
+    console.warn('Could not remove the old install reminder preference.', error);
+  }
+}
+
+function closeInstallDialog() {
+  const dialog = $('#installInstructionsSheet');
+  if (dialog.open) dialog.close();
+  else clearFreshSignIn();
 }
 
 async function triggerInstallPrompt() {
   if (!deferredInstallPrompt) return;
   const promptEvent = deferredInstallPrompt;
   deferredInstallPrompt = null;
-  updateInstallExperience();
   try {
     await promptEvent.prompt();
     const choice = await promptEvent.userChoice;
+    closeInstallDialog();
     if (choice?.outcome === 'dismissed') {
-      showToast('Installation was cancelled. You can try again from your browser menu.');
+      showToast('Yitran ERP installation was cancelled. You can try again from your browser menu.');
     }
   } catch (error) {
     console.warn('The browser install prompt could not be opened.', error);
-    showToast('The install prompt could not be opened. Use your browser menu to install Yitran.');
+    closeInstallDialog();
+    showToast('The install prompt could not be opened. Use your browser menu to install Yitran ERP.');
   }
+  updateInstallExperience();
 }
 
 function attachInstallEvents() {
+  removeLegacyInstallDismissal();
+  $('#installInstructionsSheet').addEventListener('close', clearFreshSignIn);
+  $('#installInstructionsSheet').addEventListener('cancel', (event) => {
+    event.preventDefault();
+    closeInstallDialog();
+  });
+  $('#installInstructionsSheet').addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    closeInstallDialog();
+  });
+  $('#formDialog').addEventListener('close', () => window.setTimeout(maybeShowFreshInstallDialog, 0));
   window.addEventListener('beforeinstallprompt', (event) => {
     event.preventDefault();
     deferredInstallPrompt = event;
     updateInstallExperience();
+    maybeShowFreshInstallDialog();
   });
   window.addEventListener('appinstalled', () => {
-    pwaInstallationComplete = true;
     deferredInstallPrompt = null;
+    closeInstallDialog();
     updateInstallExperience();
-    showToast('Yitran is installed. Open it from your home screen.');
+    showToast('Yitran ERP is installed. Open it from your home screen.');
   });
-  $('#installPromptAction').addEventListener('click', triggerInstallPrompt);
   $('#installSheetAction').addEventListener('click', triggerInstallPrompt);
-  $('#dismissInstallPrompt').addEventListener('click', dismissInstallPrompt);
+  $('#dismissInstallPrompt').addEventListener('click', closeInstallDialog);
+  $('#installAlreadyInstalled').addEventListener('click', dismissInstallAsAlreadyInstalled);
   $('#installAppRow').addEventListener('click', () => {
     if (!currentUser || isPwaInstalled()) return;
     updateInstallExperience();
     $('#installInstructionsSheet').showModal();
   });
-  $('#closeInstallSheet').addEventListener('click', () => $('#installInstructionsSheet').close());
 }
 
 function registerServiceWorkerAfterRender() {
@@ -610,7 +675,7 @@ function showServerUnavailable() {
 async function bootstrap() {
   if (location.protocol === 'file:') {
     $('#authTitle').textContent = 'Start the attendance service';
-    $('#authDescription').textContent = 'Open the app through its local server. In VS Code, run “Yitran Attendance” or start start.bat, then visit http://localhost:3000.';
+    $('#authDescription').textContent = 'Open Yitran ERP through its local server. In VS Code, run “Yitran ERP” or start start.bat, then visit http://localhost:3000.';
     $('#loginForm').hidden = true;
     $('#setupForm').hidden = true;
     $('#bootScreen').hidden = true;
@@ -726,6 +791,7 @@ async function openWorkspaceShell() {
   updateInstallExperience();
   setPage('overview');
   await showPasswordReminderIfDue(currentUser.passwordReminderDue);
+  maybeShowFreshInstallDialog();
 }
 
 async function refreshWorkspaceData() {
@@ -3078,6 +3144,8 @@ function exportEmployeeRegister() {
 
 async function signOut() {
   stopCamera();
+  clearFreshSignIn();
+  closeInstallDialog();
   try { await api('/api/logout', requestOptions('POST', {})); } catch (error) { console.warn(error); }
   try { window.localStorage.removeItem('yitran-session-hint'); } catch (_) {}
   destroyLocationsMap();
@@ -3125,6 +3193,7 @@ function attachEvents() {
     await withFormBusy(form, submitButton, 'Signing in…', async () => {
       try {
         await api('/api/login', requestOptions('POST', { ...values, role: loginRole }));
+        freshSignInPending = true;
         try { window.localStorage.setItem('yitran-session-hint', loginRole); } catch (_) {}
         saveRememberedLogin(
           loginRole,
@@ -3134,7 +3203,9 @@ function attachEvents() {
         await openWorkspace();
         form.reset();
         setLoginPasswordVisibility(false);
+        maybeShowFreshInstallDialog();
       } catch (error) {
+        clearFreshSignIn();
         $('#loginError').textContent = loginErrorMessage(error);
       }
     });

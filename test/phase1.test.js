@@ -166,6 +166,15 @@ function currentKolkataDate() {
   return `${get('year')}-${get('month')}-${get('day')}`;
 }
 
+function isKolkataDayOff(dateString, holidays) {
+  const date = new Date(`${dateString}T12:00:00+05:30`);
+  const weekday = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Kolkata',
+    weekday: 'short',
+  }).format(date);
+  return weekday === 'Sun' || holidays.some((holiday) => holiday.date === dateString);
+}
+
 function profilePicture(width = 1, height = 1) {
   const bytes = Buffer.from([
     0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08,
@@ -1008,6 +1017,9 @@ test('location routes validate, serialize changes, audit changes, and enforce ad
 test('attendance uses active boundaries, validates field requests, and evaluates each punch independently', async (t) => {
   await withServer(t, async (app) => {
     const adminCookie = await createAdmin(app);
+    const today = currentKolkataDate();
+    const adminBootstrap = await app.request('/api/bootstrap', { cookie: adminCookie });
+    const dayOff = isKolkataDayOff(today, adminBootstrap.payload.holidays);
     const employeeCookie = await createEmployee(app, adminCookie, 'EMP-FLOW');
     const checkIn = await app.request('/api/attendance', {
       method: 'POST',
@@ -1016,7 +1028,7 @@ test('attendance uses active boundaries, validates field requests, and evaluates
     });
     assert.equal(checkIn.status, 201);
     assert.equal(checkIn.payload.record.checkIn.mode, 'office');
-    assert.equal(checkIn.payload.record.checkIn.reviewStatus, 'verified');
+    assert.equal(checkIn.payload.record.checkIn.reviewStatus, dayOff ? 'pending' : 'verified');
     assert.equal(checkIn.payload.record.checkIn.accuracy, 15.3);
     assert.equal(checkIn.payload.record.checkIn.fieldReason, undefined);
     assert.ok(checkIn.payload.record.id);
@@ -1161,6 +1173,9 @@ test('field attendance requires a valid activity and a description for other act
 test('field review is one-way, audited, and exposed with role-filtered bootstrap locations', async (t) => {
   await withServer(t, async (app) => {
     const adminCookie = await createAdmin(app);
+    const today = currentKolkataDate();
+    const initialAdminBootstrap = await app.request('/api/bootstrap', { cookie: adminCookie });
+    const dayOff = isKolkataDayOff(today, initialAdminBootstrap.payload.holidays);
     const employeeCookie = await createEmployee(app, adminCookie, 'EMP-REVIEW');
     const employeeId = (await app.request('/api/me', { cookie: employeeCookie })).payload.user.id;
     const created = await app.request('/api/attendance', {
@@ -1221,6 +1236,7 @@ test('field review is one-way, audited, and exposed with role-filtered bootstrap
       body: attendanceBody('check-in'),
     });
     assert.equal(otherEmployeeRecord.status, 201);
+    assert.equal(otherEmployeeRecord.payload.record.checkIn.reviewStatus, dayOff ? 'pending' : 'verified');
 
     const employeeBootstrap = await app.request('/api/bootstrap', { cookie: employeeCookie });
     assert.equal(employeeBootstrap.status, 200);
@@ -1234,9 +1250,11 @@ test('field review is one-way, audited, and exposed with role-filtered bootstrap
     assert.ok(employeeBootstrap.payload.locations.every((location) => !Object.hasOwn(location, 'latitude')
       && !Object.hasOwn(location, 'longitude')));
     const adminBootstrap = await app.request('/api/bootstrap', { cookie: adminCookie });
-    assert.equal(adminBootstrap.payload.pendingCount, 0);
+    assert.equal(adminBootstrap.payload.pendingCount, dayOff ? 1 : 0);
     assert.equal(adminBootstrap.payload.records.length, 2);
-    assert.deepEqual((await app.request('/api/admin/attendance/pending?countOnly=true', { cookie: adminCookie })).payload, { count: 0 });
+    assert.deepEqual((await app.request('/api/admin/attendance/pending?countOnly=true', { cookie: adminCookie })).payload, {
+      count: dayOff ? 1 : 0,
+    });
     assert.ok(adminBootstrap.payload.locations.every((location) => Object.hasOwn(location, 'latitude')));
     const config = await app.request('/api/config');
     assert.deepEqual(Object.keys(config.payload), ['setupRequired']);
@@ -1571,13 +1589,28 @@ test('PWA resources are allowlisted, typed, and contain valid manifest icons', a
     const pwaPage = await fetch(`${app.baseUrl}/?source=pwa`);
     assert.equal(pwaPage.status, 200);
     const markup = await pwaPage.text();
+    assert.match(markup, /<title>Yitran ERP<\/title>/);
     assert.match(markup, /<link rel="manifest" href="\/manifest\.webmanifest">/);
     assert.match(markup, /name="apple-mobile-web-app-capable" content="yes"/);
-    assert.match(markup, /name="apple-mobile-web-app-title" content="Yitran"/);
+    assert.match(markup, /name="apple-mobile-web-app-title" content="Yitran ERP"/);
     assert.match(markup, /name="apple-mobile-web-app-status-bar-style" content="default"/);
     assert.match(markup, /apple-touch-icon[^>]+assets\/icons\/apple-touch-icon\.png/);
+    assert.match(markup, /id="installSheetTitle">Install Yitran ERP<\/h2>/);
+    assert.match(markup, /Add Yitran ERP to your home screen for quicker, easier attendance\./);
+    assert.match(markup, /One tap from your home screen\. No link to look for\./);
+    assert.match(markup, /1\. Tap Share\. 2\. Choose Add to Home Screen\. 3\. Tap Add\./);
+    assert.match(markup, /I've already installed it/);
     assert.doesNotMatch(markup, /<script\b(?![^>]*\bsrc\s*=)[^>]*>/i);
     assert.doesNotMatch(markup, /\son[a-z]+\s*=/i);
+    const appSource = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
+    assert.match(appSource, /const INSTALL_BENEFIT_STAYS_SIGNED_IN = false/);
+    assert.match(appSource, /freshSignInPending = true/);
+    assert.match(appSource, /window\.localStorage\.removeItem\(LEGACY_INSTALL_DISMISSAL_KEY\)/);
+    assert.match(appSource, /beforeinstallprompt/);
+    assert.match(appSource, /appinstalled/);
+    assert.match(appSource, /INSTALL_ALREADY_INSTALLED_PERIOD = 30 \* 24 \* 60 \* 60 \* 1000/);
+    assert.doesNotMatch(appSource, /pwaInstallationComplete|installCardDismissedAt/);
+    assert.doesNotMatch(appSource, /localStorage\.setItem\(['"]yitran-install-dismissal/);
 
     const manifestResponse = await fetch(`${app.baseUrl}/manifest.webmanifest`);
     assert.equal(manifestResponse.status, 200);
@@ -1586,7 +1619,7 @@ test('PWA resources are allowlisted, typed, and contain valid manifest icons', a
     assert.ok(manifestResponse.headers.get('etag'));
     const manifest = await manifestResponse.json();
     assert.equal(manifest.name, 'Yitran ERP');
-    assert.equal(manifest.short_name, 'Yitran');
+    assert.equal(manifest.short_name, 'Yitran ERP');
     assert.equal(manifest.description, 'Employee attendance with live photo and location verification.');
     assert.equal(manifest.id, '/');
     assert.equal(manifest.start_url, '/?source=pwa');
@@ -1642,7 +1675,7 @@ test('PWA resources are allowlisted, typed, and contain valid manifest icons', a
     assert.match(offline.headers.get('content-type'), /text\/html/);
     const offlineMarkup = await offline.text();
     assert.match(offlineMarkup, /You're offline/);
-    assert.match(offlineMarkup, /Yitran needs an internet connection to record attendance/);
+    assert.match(offlineMarkup, /Yitran ERP needs an internet connection to record attendance/);
     assert.match(offlineMarkup, /<a href="\/">Try again<\/a>/);
 
     const unlisted = await fetch(`${app.baseUrl}/assets/icons/not-allowed.png`);

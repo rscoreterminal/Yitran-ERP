@@ -2,7 +2,7 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "Run Yitran Attendance",
+      "name": "Run Yitran ERP",
       "type": "node",
       "request": "launch",
       "runtimeExecutable": "C:/Program Files/WindowsApps/OpenAI.CodexPrimaryRuntime.v26-1118-904-0_26.1118.904.0_x64__3k8sg7r9htsxt/dependencies/node/bin/node.exe",

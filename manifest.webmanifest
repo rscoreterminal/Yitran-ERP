@@ -1,6 +1,6 @@
 {
   "name": "Yitran ERP",
-  "short_name": "Yitran",
+  "short_name": "Yitran ERP",
   "description": "Employee attendance with live photo and location verification.",
   "id": "/",
   "start_url": "/?source=pwa",
