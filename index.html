@@ -2,11 +2,16 @@
 <html lang="en">
   <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="theme-color" content="#eef4f9">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-title" content="Yitran">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <link rel="manifest" href="/manifest.webmanifest">
     <link rel="icon" type="image/png" sizes="256x256" href="{{assets/yitran-favicon.png}}">
     <link rel="shortcut icon" type="image/png" href="{{assets/yitran-favicon.png}}">
-    <link rel="apple-touch-icon" href="{{assets/yitran-favicon.png}}">
+    <link rel="apple-touch-icon" sizes="180x180" href="{{assets/icons/apple-touch-icon.png}}">
     <title>Yitran ERP</title>
     <link rel="preload" href="{{assets/fonts/dm-sans-400.woff2}}" as="font" type="font/woff2" crossorigin>
     <link rel="preload" href="{{assets/fonts/space-grotesk-700.woff2}}" as="font" type="font/woff2" crossorigin>
@@ -174,6 +179,10 @@
         <div class="content-area">
           <section class="page active" id="overview">
             <div class="page-heading"><div><p class="eyebrow" id="todayLabel"></p><h1 id="overviewTitle">Attendance overview</h1><p class="subheading" id="overviewDescription">A clear view of today’s attendance and team activity.</p></div><button class="button" id="exportButton" title="Exports all attendance records available to you; when Range is active, exports only that range."><svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg> Export report</button></div>
+            <section class="install-prompt-card" id="installPromptCard" aria-labelledby="installPromptTitle" hidden>
+              <div><h2 id="installPromptTitle">Install Yitran on your phone</h2><p id="installPromptDescription">Open attendance in one tap from your home screen, in full screen.</p><p class="install-prompt-instructions" id="installPromptInstructions" hidden></p></div>
+              <div class="install-prompt-actions"><button class="button primary" id="installPromptAction" type="button">Install</button><button class="text-button" id="dismissInstallPrompt" type="button">Not now</button></div>
+            </section>
 
             <div class="stats-grid">
               <article class="stat-card stat-card-primary" role="link" tabindex="0" data-open-page="attendance" aria-label="View attendance for employees present today"><div class="stat-label">Present today <span class="stat-icon"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></span></div><strong class="stat-value" id="presentCount">0</strong><small>Employees with a recorded check-in</small></article>
@@ -281,6 +290,7 @@
               </div>
             </section>
             <section class="panel"><div class="panel-heading"><div><h2>Password &amp; security</h2><p>Use your current password to set a new password for this account.</p></div><button class="button primary" id="changePasswordButton" type="button">Change password</button></div></section>
+            <section class="panel install-app-panel" id="installAppPanel" hidden><div class="panel-heading"><div><h2>Install app</h2><p>Add Yitran to your home screen for one-tap access.</p></div><button class="button" id="installAppRow" type="button">Install app</button></div></section>
           </section>
 
           <section class="page admin-only" id="employees"><div class="page-heading"><div><p class="eyebrow">YOUR TEAM</p><h1>Employees</h1><p class="subheading">Manage employee accounts and view today’s attendance activity.</p></div><div class="employee-heading-actions"><button class="button" id="importEmployeeRegisterButton" type="button"><svg class="icon" aria-hidden="true"><use href="#i-upload"></use></svg> Import register</button><input class="sr-only" id="employeeImportFile" type="file" aria-label="Choose an employee register file" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"><button class="button" id="exportEmployeeRegisterButton" type="button"><svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg> Export register</button><button class="button primary" id="addEmployeeButton"><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg> Add employee</button></div></div><section class="panel"><div class="panel-heading employee-toolbar"><div><h2>Employee directory</h2><span class="muted" id="employeeSummary"></span></div><label class="employee-search-control"><span class="sr-only">Search by employee name, ID, phone number, or email</span><input class="input" id="employeeDirectorySearch" type="search" placeholder="Search name, ID, phone, or email" aria-label="Search by employee name, ID, phone number, or email"></label>                    <div class="bulk-toolbar"><span id="employeeSelectionSummary">0 employees selected</span><button class="text-button" id="selectAllEmployees" type="button">Select all</button><button class="text-button" id="clearEmployeeSelection" type="button">Clear selection</button><button class="button" id="viewSelectedEmployeeHistory" type="button" disabled>View history</button><select class="input" id="employeeBulkAction" aria-label="Action for selected employees"><option value="delete">Delete accounts</option></select><button class="button primary" id="applyEmployeeBulkAction" type="button" disabled>Apply</button></div></div>
@@ -366,6 +376,14 @@
         <p class="form-error" id="reviewDialogError" role="alert"></p>
         <div class="dialog-actions"><button class="button" id="cancelReviewButton" type="button">Cancel</button><button class="button primary" id="confirmReviewButton" type="submit">Confirm decision</button></div>
       </form>
+    </dialog>
+    <dialog class="install-instructions-sheet" id="installInstructionsSheet" aria-labelledby="installSheetTitle">
+      <div class="install-sheet-content">
+        <h2 id="installSheetTitle">Install Yitran on your phone</h2>
+        <p>Open attendance in one tap from your home screen, in full screen.</p>
+        <p class="install-prompt-instructions" id="installSheetInstructions"></p>
+        <div class="install-prompt-actions"><button class="button primary" id="installSheetAction" type="button">Install</button><button class="button" id="closeInstallSheet" type="button">Close</button></div>
+      </div>
     </dialog>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
   </body>

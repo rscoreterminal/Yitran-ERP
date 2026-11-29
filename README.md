@@ -58,6 +58,12 @@ The **Import register** button opens a row-by-row preview and does not change an
 
 Administrators also have a read-only audit activity list for location changes and field attendance decisions. New administrative routes are role-protected on the server, independently of navigation visibility.
 
+## Install on your phone
+Android: Open the secure Yitran address in Chrome, sign in, then tap **Install** on the home page.
+iPhone: Open the secure address in Safari, sign in, tap **Share → Add to Home Screen → Add**.
+The installed iPhone app keeps its own login; each employee signs in once inside it.
+Attendance recording still requires an internet connection.
+
 ## Using employee phones at the office
 
 Phone browsers require a secure HTTPS website before they allow camera and precise location access. `http://localhost:3000` is for running and setting up the site on the computer itself. To use phones, host the Node server behind an HTTPS reverse proxy and give staff that HTTPS address. Point the proxy to this server on port 3000. Keep the Node server and its `data` folder on a trusted machine; do not expose port 3000 directly to the public internet.

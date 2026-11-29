@@ -1565,6 +1565,106 @@ test('local UI and Leaflet assets are served with the required CSP', async (t) =
   });
 });
 
+test('PWA resources are allowlisted, typed, and contain valid manifest icons', async (t) => {
+  await withServer(t, async (app) => {
+    const pwaPage = await fetch(`${app.baseUrl}/?source=pwa`);
+    assert.equal(pwaPage.status, 200);
+    const markup = await pwaPage.text();
+    assert.match(markup, /<link rel="manifest" href="\/manifest\.webmanifest">/);
+    assert.match(markup, /name="apple-mobile-web-app-capable" content="yes"/);
+    assert.match(markup, /name="apple-mobile-web-app-title" content="Yitran"/);
+    assert.match(markup, /name="apple-mobile-web-app-status-bar-style" content="default"/);
+    assert.match(markup, /apple-touch-icon[^>]+assets\/icons\/apple-touch-icon\.png/);
+    assert.doesNotMatch(markup, /<script\b(?![^>]*\bsrc\s*=)[^>]*>/i);
+    assert.doesNotMatch(markup, /\son[a-z]+\s*=/i);
+
+    const manifestResponse = await fetch(`${app.baseUrl}/manifest.webmanifest`);
+    assert.equal(manifestResponse.status, 200);
+    assert.match(manifestResponse.headers.get('content-type'), /application\/manifest\+json/);
+    assert.equal(manifestResponse.headers.get('cache-control'), 'no-cache');
+    assert.ok(manifestResponse.headers.get('etag'));
+    const manifest = await manifestResponse.json();
+    assert.equal(manifest.name, 'Yitran ERP');
+    assert.equal(manifest.short_name, 'Yitran');
+    assert.equal(manifest.description, 'Employee attendance with live photo and location verification.');
+    assert.equal(manifest.id, '/');
+    assert.equal(manifest.start_url, '/?source=pwa');
+    assert.equal(manifest.scope, '/');
+    assert.equal(manifest.display, 'standalone');
+    assert.equal(manifest.orientation, 'any');
+    assert.equal(manifest.lang, 'en');
+    assert.equal(manifest.theme_color, '#eef4f9');
+    assert.equal(manifest.background_color, '#eef4f9');
+    assert.deepEqual(manifest.categories, ['business', 'productivity']);
+    assert.deepEqual(manifest.icons.map((icon) => [icon.sizes, icon.purpose]), [
+      ['192x192', 'any'],
+      ['512x512', 'any'],
+      ['512x512', 'maskable'],
+    ]);
+
+    const iconDimensions = new Map([
+      ['assets/icons/icon-192.png', [192, 192]],
+      ['assets/icons/icon-512.png', [512, 512]],
+      ['assets/icons/icon-maskable-512.png', [512, 512]],
+      ['assets/icons/apple-touch-icon.png', [180, 180]],
+    ]);
+    for (const icon of manifest.icons) {
+      const iconUrl = new URL(icon.src, `${app.baseUrl}/`);
+      const assetPath = iconUrl.pathname.slice(1);
+      assert.deepEqual(iconDimensions.get(assetPath), icon.sizes.split('x').map(Number), icon.src);
+    }
+    for (const [assetPath, [width, height]] of iconDimensions) {
+      const file = fs.readFileSync(path.join(ROOT, assetPath));
+      assert.equal(file.toString('hex', 0, 8), '89504e470d0a1a0a');
+      assert.equal(file.readUInt32BE(16), width, `${assetPath} width`);
+      assert.equal(file.readUInt32BE(20), height, `${assetPath} height`);
+      assert.ok(file.length < 40 * 1024, `${assetPath} must be under 40 KB`);
+      const response = await fetch(`${app.baseUrl}/${assetPath}`);
+      assert.equal(response.status, 200, assetPath);
+      assert.match(response.headers.get('content-type'), /image\/png/);
+    }
+
+    const workerResponse = await fetch(`${app.baseUrl}/sw.js`);
+    assert.equal(workerResponse.status, 200);
+    assert.match(workerResponse.headers.get('content-type'), /javascript/);
+    assert.equal(workerResponse.headers.get('cache-control'), 'no-cache');
+    assert.ok(workerResponse.headers.get('etag'));
+    const worker = await workerResponse.text();
+    assert.match(worker, /if \(event\.request\.mode !== 'navigate'\) return/);
+    assert.match(worker, /cache\.addAll\(PRECACHE_URLS\)/);
+    assert.doesNotMatch(worker, /\/api(?:\/|['"])/);
+    assert.match(worker, /\/offline\.html/);
+    assert.match(worker, /\/assets\/icons\/icon-192\.png/);
+
+    const offline = await fetch(`${app.baseUrl}/offline.html`);
+    assert.equal(offline.status, 200);
+    assert.match(offline.headers.get('content-type'), /text\/html/);
+    const offlineMarkup = await offline.text();
+    assert.match(offlineMarkup, /You're offline/);
+    assert.match(offlineMarkup, /Yitran needs an internet connection to record attendance/);
+    assert.match(offlineMarkup, /<a href="\/">Try again<\/a>/);
+
+    const unlisted = await fetch(`${app.baseUrl}/assets/icons/not-allowed.png`);
+    assert.equal(unlisted.status, 404);
+  });
+
+  const previousDisableValue = process.env.DISABLE_SERVICE_WORKER;
+  try {
+    process.env.DISABLE_SERVICE_WORKER = '1';
+    await withServer(t, async (app) => {
+      const disabledWorker = await fetch(`${app.baseUrl}/sw.js`);
+      assert.equal(disabledWorker.status, 200);
+      assert.equal(disabledWorker.headers.get('cache-control'), 'no-cache');
+      const disabledSource = await disabledWorker.text();
+      assert.match(disabledSource, /self\.registration\.unregister\(\)/);
+      assert.match(disabledSource, /caches\.delete\(key\)/);
+    });
+  } finally {
+    if (previousDisableValue === undefined) delete process.env.DISABLE_SERVICE_WORKER;
+    else process.env.DISABLE_SERVICE_WORKER = previousDisableValue;
+  }
+});
+
 test('temporary-password refresh and remember-login code retain first-login and storage safety', async (t) => {
   const appSource = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
   const bootSource = fs.readFileSync(path.join(ROOT, 'boot.js'), 'utf8');

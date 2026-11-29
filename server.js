@@ -58,6 +58,7 @@ const CONTENT_TYPES = {
   '.css': 'text/css; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.svg': 'image/svg+xml',
@@ -2068,7 +2069,10 @@ async function handleApiInternal(request, response, url) {
 
 const STATIC_ALLOWED = new Set([
   'index.html', 'styles.css', 'app.js', 'theme-init.js', 'boot.js', 'holiday-lists.js',
+  'manifest.webmanifest', 'sw.js', 'offline.html',
   'assets/yitran-logo-light.png', 'assets/yitran-logo-dark.png', 'assets/yitran-favicon.png',
+  'assets/icons/icon-192.png', 'assets/icons/icon-512.png',
+  'assets/icons/icon-maskable-512.png', 'assets/icons/apple-touch-icon.png',
   'assets/fonts/dm-sans-400.woff2', 'assets/fonts/dm-sans-600.woff2',
   'assets/fonts/dm-sans-700.woff2', 'assets/fonts/dm-sans-800.woff2',
   'assets/fonts/space-grotesk-600.woff2', 'assets/fonts/space-grotesk-700.woff2',
@@ -2085,7 +2089,7 @@ for (const relativePath of STATIC_ALLOWED) {
   if (!fs.existsSync(filePath)) continue;
   const bytes = fs.readFileSync(filePath);
   const hash = crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 12);
-  const textAsset = /\.(?:html|css|js|json|txt|svg)$/.test(relativePath);
+  const textAsset = /\.(?:html|css|js|json|txt|svg|webmanifest)$/.test(relativePath);
   STATIC_ASSETS.set(relativePath, { bytes, hash, compressed: null });
 }
 
@@ -2095,7 +2099,7 @@ function fingerprintAssetUrl(relativePath) {
 }
 
 for (const [relativePath, asset] of STATIC_ASSETS) {
-  const textAsset = /\.(?:html|css|js|json|txt|svg)$/.test(relativePath);
+  const textAsset = /\.(?:html|css|js|json|txt|svg|webmanifest)$/.test(relativePath);
   if (!textAsset) continue;
   const replaced = Buffer.from(asset.bytes.toString('utf8').replace(/\{\{([^\}]+)\}\}/g,
     (_match, placeholderPath) => fingerprintAssetUrl(placeholderPath)));
@@ -2138,7 +2142,7 @@ function serveStatic(request, response, pathname) {
       return;
     }
     contents = asset.bytes;
-    if (/\.(?:html|css|js)$/.test(requested)) {
+    if (/\.(?:html|css|js|webmanifest)$/.test(requested)) {
       contents = Buffer.from(contents.toString('utf8').replace(/\{\{([^\}]+)\}\}/g,
         (_match, relativePath) => fingerprintAssetUrl(relativePath)));
     }
@@ -2150,6 +2154,19 @@ function serveStatic(request, response, pathname) {
     'Content-Security-Policy': "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",
     'Referrer-Policy': 'same-origin',
   };
+  if (requested === 'sw.js' && process.env.DISABLE_SERVICE_WORKER === '1') {
+    contents = Buffer.from(`self.addEventListener('install', event => { event.waitUntil(self.skipWaiting()); });
+self.addEventListener('activate', event => {
+  event.waitUntil((async () => {
+    await Promise.all((await caches.keys()).map(key => caches.delete(key)));
+    await self.registration.unregister();
+  })());
+});`);
+    hash = crypto.createHash('sha256').update(contents).digest('hex');
+    compressed = null;
+  }
+  const noCacheAsset = ['manifest.webmanifest', 'sw.js', 'offline.html'].includes(requested);
+  const assetCacheControl = noCacheAsset ? 'no-cache' : 'public, max-age=31536000, immutable';
   if (requested === 'index.html') {
     const etag = `"${hash}"`;
     if (request.headers['if-none-match'] === etag) {
@@ -2180,7 +2197,7 @@ function serveStatic(request, response, pathname) {
   }
   const etag = `"${hash}"`;
   if (request.headers['if-none-match'] === etag) {
-    response.writeHead(304, { 'Cache-Control': 'public, max-age=31536000, immutable', 'ETag': etag, ...securityHeaders });
+    response.writeHead(304, { 'Cache-Control': assetCacheControl, 'ETag': etag, ...securityHeaders });
     response.end();
     return;
   }
@@ -2193,7 +2210,7 @@ function serveStatic(request, response, pathname) {
   }
   response.writeHead(200, {
     'Content-Type': CONTENT_TYPES[path.extname(requested)] || 'application/octet-stream',
-    'Cache-Control': 'public, max-age=31536000, immutable',
+    'Cache-Control': assetCacheControl,
     'ETag': etag,
     'Vary': 'Accept-Encoding',
     ...(encoding ? { 'Content-Encoding': encoding } : {}),

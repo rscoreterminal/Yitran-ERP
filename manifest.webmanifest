@@ -1,0 +1,34 @@
+{
+  "name": "Yitran ERP",
+  "short_name": "Yitran",
+  "description": "Employee attendance with live photo and location verification.",
+  "id": "/",
+  "start_url": "/?source=pwa",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "lang": "en",
+  "theme_color": "#eef4f9",
+  "background_color": "#eef4f9",
+  "categories": ["business", "productivity"],
+  "icons": [
+    {
+      "src": "{{assets/icons/icon-192.png}}",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "{{assets/icons/icon-512.png}}",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "{{assets/icons/icon-maskable-512.png}}",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

@@ -63,6 +63,10 @@ let toastTimeout = null;
 let passwordReminderShownKey = '';
 let leafletPromise = null;
 let serverRetryTimer = null;
+let deferredInstallPrompt = null;
+let installCardDismissedAt = 0;
+let installDismissalTimer = null;
+let pwaInstallationComplete = false;
 
 function loadLeaflet() {
   if (typeof window.L !== 'undefined') return Promise.resolve(window.L);
@@ -119,6 +123,7 @@ async function api(path, options = {}) {
       if ($('#fieldAttendanceDialog').open) $('#fieldAttendanceDialog').close();
       if ($('#reviewDialog').open) $('#reviewDialog').close();
       currentUser = null;
+      updateInstallExperience();
       renderProfile();
       records = [];
       employees = [];
@@ -360,6 +365,133 @@ function showToast(message) {
   }, 3000);
 }
 
+function isPwaInstalled() {
+  return pwaInstallationComplete || navigator.standalone === true
+    || window.matchMedia('(display-mode: standalone)').matches;
+}
+
+function isIosDevice() {
+  return /iPhone|iPad|iPod/i.test(navigator.userAgent)
+    || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+
+function isInAppBrowser() {
+  return /FBAN|FBAV|Instagram|Line\/|MicroMessenger|Twitter|Snapchat|LinkedInApp|TikTok|; wv\)/i
+    .test(navigator.userAgent);
+}
+
+function getInstallDismissedAt() {
+  let storedAt = 0;
+  try {
+    const preference = JSON.parse(window.localStorage.getItem('yitran-install-dismissal') || 'null');
+    if (preference?.dismissed === true && typeof preference.date === 'string') {
+      storedAt = Date.parse(preference.date) || 0;
+    }
+  } catch (error) {
+    console.warn('Could not read the install reminder preference.', error);
+  }
+  return Math.max(storedAt, installCardDismissedAt);
+}
+
+function installInstructions() {
+  if (isInAppBrowser()) return 'Open this page in Chrome or Safari to install.';
+  if (isIosDevice()) return '1. Tap the Share icon.\n2. Choose Add to Home Screen.\n3. Tap Add.';
+  if (!deferredInstallPrompt || !/Android/i.test(navigator.userAgent)) {
+    return 'Open your browser menu and choose Install app or Add to Home screen.';
+  }
+  return '';
+}
+
+function updateInstallExperience() {
+  const installed = isPwaInstalled();
+  const signedIn = Boolean(currentUser);
+  const dismissedAt = getInstallDismissedAt();
+  const dismissalPeriod = 14 * 24 * 60 * 60 * 1000;
+  const timeSinceDismissal = Date.now() - dismissedAt;
+  const dismissed = dismissedAt > 0 && timeSinceDismissal >= 0 && timeSinceDismissal < dismissalPeriod;
+  const dismissalRemaining = dismissed ? dismissalPeriod - timeSinceDismissal : 0;
+  const canPrompt = Boolean(deferredInstallPrompt) && /Android/i.test(navigator.userAgent)
+    && !isInAppBrowser();
+  const instructions = installInstructions();
+  if (installDismissalTimer) window.clearTimeout(installDismissalTimer);
+  installDismissalTimer = null;
+  if (signedIn && dismissed && !installed) {
+    installDismissalTimer = window.setTimeout(updateInstallExperience, dismissalRemaining);
+  }
+  $('#installPromptCard').hidden = !signedIn || installed || dismissed;
+  $('#installAppPanel').hidden = !signedIn || installed;
+  $('#installPromptInstructions').textContent = instructions;
+  $('#installPromptInstructions').hidden = !instructions;
+  $('#installPromptAction').hidden = !canPrompt;
+  $('#installSheetInstructions').textContent = instructions;
+  $('#installSheetInstructions').hidden = !instructions;
+  $('#installSheetAction').hidden = !canPrompt;
+  if ((!signedIn || installed) && $('#installInstructionsSheet').open) $('#installInstructionsSheet').close();
+}
+
+function dismissInstallPrompt() {
+  installCardDismissedAt = Date.now();
+  try {
+    window.localStorage.setItem('yitran-install-dismissal', JSON.stringify({
+      dismissed: true,
+      date: new Date(installCardDismissedAt).toISOString(),
+    }));
+  } catch (error) {
+    console.warn('Could not save the install reminder preference.', error);
+  }
+  updateInstallExperience();
+}
+
+async function triggerInstallPrompt() {
+  if (!deferredInstallPrompt) return;
+  const promptEvent = deferredInstallPrompt;
+  deferredInstallPrompt = null;
+  updateInstallExperience();
+  try {
+    await promptEvent.prompt();
+    const choice = await promptEvent.userChoice;
+    if (choice?.outcome === 'dismissed') {
+      showToast('Installation was cancelled. You can try again from your browser menu.');
+    }
+  } catch (error) {
+    console.warn('The browser install prompt could not be opened.', error);
+    showToast('The install prompt could not be opened. Use your browser menu to install Yitran.');
+  }
+}
+
+function attachInstallEvents() {
+  window.addEventListener('beforeinstallprompt', (event) => {
+    event.preventDefault();
+    deferredInstallPrompt = event;
+    updateInstallExperience();
+  });
+  window.addEventListener('appinstalled', () => {
+    pwaInstallationComplete = true;
+    deferredInstallPrompt = null;
+    updateInstallExperience();
+    showToast('Yitran is installed. Open it from your home screen.');
+  });
+  $('#installPromptAction').addEventListener('click', triggerInstallPrompt);
+  $('#installSheetAction').addEventListener('click', triggerInstallPrompt);
+  $('#dismissInstallPrompt').addEventListener('click', dismissInstallPrompt);
+  $('#installAppRow').addEventListener('click', () => {
+    if (!currentUser || isPwaInstalled()) return;
+    updateInstallExperience();
+    $('#installInstructionsSheet').showModal();
+  });
+  $('#closeInstallSheet').addEventListener('click', () => $('#installInstructionsSheet').close());
+}
+
+function registerServiceWorkerAfterRender() {
+  if (!('serviceWorker' in navigator)) return;
+  window.addEventListener('load', () => {
+    const register = () => navigator.serviceWorker.register('/sw.js', { scope: '/' })
+      .catch((error) => console.warn('Yitran offline support could not be registered.', error));
+    if (window.requestIdleCallback) window.requestIdleCallback(register, { timeout: 2000 });
+    else register();
+  }, { once: true });
+}
+
 function setAuthMode(needsSetup) {
   $('#authScreen').hidden = false;
   $('#appRoot').hidden = true;
@@ -591,6 +723,7 @@ async function openWorkspaceShell() {
   $('#locationStatus').textContent = `${formatOfficeAreas(locations)} Enable location access when prompted to record attendance.`;
   updateDateLabels();
   render();
+  updateInstallExperience();
   setPage('overview');
   await showPasswordReminderIfDue(currentUser.passwordReminderDue);
 }
@@ -2950,6 +3083,7 @@ async function signOut() {
   destroyLocationsMap();
   destroyReviewMaps();
   currentUser = null;
+  updateInstallExperience();
   renderProfile();
   records = [];
   selectedAttendanceRecords.clear();
@@ -3313,8 +3447,10 @@ function attachEvents() {
 }
 
 attachEvents();
+attachInstallEvents();
 syncThemeControl();
 bootstrap();
+registerServiceWorkerAfterRender();
 window.setInterval(() => {
   updateDateLabels();
   if (!document.hidden) checkWorkspaceForUpdates();
