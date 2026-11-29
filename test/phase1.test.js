@@ -1594,7 +1594,7 @@ test('PWA resources are allowlisted, typed, and contain valid manifest icons', a
     assert.match(markup, /name="apple-mobile-web-app-capable" content="yes"/);
     assert.match(markup, /name="apple-mobile-web-app-title" content="Yitran ERP"/);
     assert.match(markup, /name="apple-mobile-web-app-status-bar-style" content="default"/);
-    assert.match(markup, /apple-touch-icon[^>]+assets\/icons\/apple-touch-icon\.png/);
+    assert.match(markup, /apple-touch-icon[^>]+assets\/icons\/icon-512/);
     assert.match(markup, /id="installSheetTitle">Install Yitran ERP<\/h2>/);
     assert.match(markup, /Add Yitran ERP to your home screen for quicker, easier attendance\./);
     assert.match(markup, /One tap from your home screen\. No link to look for\./);
