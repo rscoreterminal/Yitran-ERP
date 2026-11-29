@@ -23,6 +23,12 @@ let selectedRosterFile = null;
 let employeeImportPreviewValid = false;
 let records = [];
 let selectedAttendanceRecords = new Set();
+let attendanceSelectedDate = '';
+let attendanceTodayKey = '';
+let attendanceRangeMode = false;
+let attendanceStatusFilter = 'all';
+let attendanceVisibleLimit = 25;
+let lastScrolledAttendanceDate = '';
 let selectedEmployees = new Set();
 let selectedReviewItems = new Set();
 let holidays = [];
@@ -339,7 +345,8 @@ function employeeRecord() {
 
 function isDayOff(dateString) {
   const date = new Date(`${dateString}T12:00:00+05:30`);
-  return date.getDay() === 0 || holidays.some((holiday) => holiday.date === dateString);
+  const weekday = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Kolkata', weekday: 'short' }).format(date);
+  return weekday === 'Sun' || holidays.some((holiday) => holiday.date === dateString);
 }
 
 function showToast(message) {
@@ -553,11 +560,20 @@ async function openWorkspaceShell() {
   $('#accountAvatar').textContent = currentUser.role === 'admin' ? 'AD' : currentUser.name.split(/\s+/).map((part) => part[0]).join('').slice(0, 2).toUpperCase();
 
   const admin = currentUser.role === 'admin';
+  attendanceTodayKey = dateKey();
+  attendanceSelectedDate = attendanceTodayKey;
+  attendanceRangeMode = false;
+  attendanceStatusFilter = 'all';
+  attendanceVisibleLimit = 25;
+  lastScrolledAttendanceDate = '';
+  selectedAttendanceRecords.clear();
   $('#searchInput').value = '';
   $('#statusFilter').value = 'all';
   $('#allSearchInput').value = '';
   $('#recordFromDate').value = '';
   $('#recordToDate').value = '';
+  $('#attendanceDatePicker').max = attendanceTodayKey;
+  $('#rangeToggleButton').setAttribute('aria-expanded', 'false');
   $$('.admin-only').forEach((element) => { element.hidden = !admin; });
   $$('.employee-only').forEach((element) => { element.hidden = admin; });
   $('.stats-grid').hidden = !admin;
@@ -614,12 +630,28 @@ async function checkWorkspaceForUpdates() {
 
 function updateDateLabels() {
   const now = new Date();
+  const today = dateKey(now);
   $('#currentDate').textContent = now.toLocaleDateString('en-IN', {
     timeZone: 'Asia/Kolkata', weekday: 'short', day: 'numeric', month: 'short',
   });
   $('#todayLabel').textContent = now.toLocaleDateString('en-IN', {
     timeZone: 'Asia/Kolkata', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
   }).toUpperCase();
+  if (attendanceTodayKey && today !== attendanceTodayKey) {
+    const previousToday = attendanceTodayKey;
+    attendanceTodayKey = today;
+    $('#attendanceDatePicker').max = today;
+    $('#recordFromDate').max = today;
+    $('#recordToDate').max = today;
+    if (currentUser && (attendanceRangeMode || attendanceSelectedDate === previousToday)) {
+      if (!attendanceRangeMode) {
+        attendanceSelectedDate = today;
+        attendanceVisibleLimit = 25;
+        selectedAttendanceRecords.clear();
+      }
+      renderAllRecords();
+    }
+  }
 }
 
 function render() {
@@ -914,56 +946,209 @@ function renderTodayTable() {
 }
 
 function renderAllRecords() {
-  const filtered = filteredRecords();
   const isAdmin = currentUser?.role === 'admin';
-  const filtersActive = Boolean($('#allSearchInput').value.trim() || $('#recordFromDate').value || $('#recordToDate').value);
-  $('#allRecordCount').textContent = filtersActive ? `${filtered.length} shown · ${records.length} total` : `${records.length} total`;
-  $('#allRows').innerHTML = filtered.map((record) => `
+  const today = attendanceTodayKey || dateKey();
+  attendanceTodayKey = today;
+  attendanceSelectedDate = attendanceSelectedDate || today;
+  $('#attendanceDatePicker').max = today;
+  $('#attendanceDatePicker').value = attendanceSelectedDate;
+  $('#recordFromDate').max = today;
+  $('#recordToDate').max = today;
+  $('#attendanceDayStrip').classList.toggle('is-dimmed', attendanceRangeMode);
+  $('#attendanceRangeLabel').hidden = !attendanceRangeMode;
+  $('#attendanceSummary').hidden = attendanceRangeMode;
+  $('#fromDateControl').hidden = !attendanceRangeMode;
+  $('#toDateControl').hidden = !attendanceRangeMode;
+  $('#clearRecordFilters').hidden = !attendanceRangeMode;
+  $('#rangeToggleButton').textContent = attendanceRangeMode ? 'Close range' : 'Range';
+  $('#rangeToggleButton').setAttribute('aria-expanded', String(attendanceRangeMode));
+  $('#rangeToggleButton').setAttribute('aria-label', attendanceRangeMode ? 'Close date range and return to Today' : 'Choose a date range');
+  $('#allRecordsTitle').textContent = attendanceRangeMode
+    ? 'Attendance · Date range'
+    : attendanceSelectedDate === today
+      ? 'Attendance · Today'
+      : `Attendance · ${displayDate(attendanceSelectedDate, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}`;
+  if (attendanceRangeMode) {
+    const from = $('#recordFromDate').value ? displayDate($('#recordFromDate').value, { day: '2-digit', month: 'short' }) : 'Any date';
+    const to = $('#recordToDate').value ? displayDate($('#recordToDate').value, { day: '2-digit', month: 'short' }) : 'Any date';
+    $('#attendanceRangeLabel').textContent = `Range: ${from} to ${to}`;
+  }
+  renderAttendanceDayStrip(today);
+  renderAttendanceSummary();
+  $$('[data-attendance-status]').forEach((button) => {
+    const active = button.dataset.attendanceStatus === attendanceStatusFilter;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
+  });
+  const filtered = filteredRecords();
+  const visible = filtered.slice(0, attendanceVisibleLimit);
+  const dateColumnHidden = !attendanceRangeMode;
+  $('#attendanceDateHeader').hidden = dateColumnHidden;
+  const columnCount = 5 + Number(isAdmin) + Number(attendanceRangeMode);
+  const dayRecords = attendanceRangeMode
+    ? records.filter((record) => (!$('#recordFromDate').value || record.date >= $('#recordFromDate').value)
+      && (!$('#recordToDate').value || record.date <= $('#recordToDate').value))
+    : records.filter((record) => record.date === attendanceSelectedDate);
+  let emptyMessage = '';
+  if (!filtered.length) {
+    if (dayRecords.length) {
+      emptyMessage = 'No attendance records match these filters.';
+    } else if (attendanceRangeMode) {
+      emptyMessage = 'No attendance recorded in this date range.';
+    } else {
+      const dayOff = attendanceDayOffLabel(attendanceSelectedDate);
+      if (dayOff) emptyMessage = `${dayOff}: no attendance expected.`;
+      else if (attendanceSelectedDate === today) {
+        emptyMessage = isAdmin ? 'No one has checked in yet.' : "You haven't checked in today.";
+      } else {
+        emptyMessage = `No attendance recorded on ${displayDate(attendanceSelectedDate, { weekday: 'short', day: '2-digit', month: 'short' })}.`;
+      }
+    }
+  }
+  $('#allRecordCount').textContent = filtered.length > attendanceVisibleLimit
+    ? `Showing ${visible.length} of ${filtered.length} records`
+    : `${filtered.length} record${filtered.length === 1 ? '' : 's'}`;
+  $('#allRows').innerHTML = visible.map((record) => `
     <tr>
       ${isAdmin ? `<td class="checkbox-cell"><input class="attendance-record-checkbox" type="checkbox" data-record-id="${escapeHtml(record.id)}" aria-label="Select ${escapeHtml(record.employeeName)} attendance for ${escapeHtml(record.date)}" ${selectedAttendanceRecords.has(record.id) ? 'checked' : ''}></td>` : ''}
-      <td data-label="Date">${displayDate(record.date)}</td>
+      <td class="attendance-date-column" data-label="Date"${dateColumnHidden ? ' hidden' : ''}>${displayDate(record.date)}</td>
       <td class="name" data-label="Employee">${employeeIdentityMarkup(record.employeeId, record.employeeName)}</td>
       <td data-label="Check-in">${punchCellHtml(record.checkIn)}</td>
       <td data-label="Check-out">${punchCellHtml(record.checkOut)}</td>
       <td data-label="Attendance status">${dayStatusHtml(record)}</td>
       <td data-label="Photos"><button class="text-button selfie-view" type="button">View</button></td>
-    </tr>`).join('') || '<tr><td colspan="6" class="empty-state">No attendance records are available.</td></tr>';
-  if (!filtered.length && (records.length || isAdmin)) {
-    $('#allRows').innerHTML = `<tr><td colspan="${isAdmin ? 7 : 6}" class="empty-state">No attendance records ${records.length ? 'match these filters' : 'are available'}.</td></tr>`;
-  }
+    </tr>`).join('') || `<tr><td colspan="${columnCount}" class="empty-state">${escapeHtml(emptyMessage)}</td></tr>`;
+  $('#showMoreAttendance').hidden = filtered.length <= attendanceVisibleLimit;
+  $('#selectAllAttendanceRecords').disabled = !isAdmin || visible.length === 0;
   $$('.attendance-record-checkbox').forEach((checkbox) => checkbox.addEventListener('change', () => {
     if (checkbox.checked) selectedAttendanceRecords.add(checkbox.dataset.recordId);
     else selectedAttendanceRecords.delete(checkbox.dataset.recordId);
-    updateAttendanceSelectionControls(filtered);
+    updateAttendanceSelectionControls(visible);
   }));
-  $('#selectAllAttendanceRecords').checked = isAdmin && filtered.length > 0
-    && filtered.every((record) => selectedAttendanceRecords.has(record.id));
-  $('#selectAllAttendanceRecords').indeterminate = isAdmin
-    && filtered.some((record) => selectedAttendanceRecords.has(record.id))
-    && !filtered.every((record) => selectedAttendanceRecords.has(record.id));
-  $$('.selfie-view').forEach((button, index) => button.addEventListener('click', () => showRecordSelfies(filtered[index])));
-  updateAttendanceSelectionControls(filtered);
+  $$('.selfie-view').forEach((button, index) => button.addEventListener('click', () => showRecordSelfies(visible[index])));
+  updateAttendanceSelectionControls(visible);
+}
+
+function attendanceDateOffset(dateString, days) {
+  const date = new Date(`${dateString}T12:00:00+05:30`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return dateKey(date);
+}
+
+function attendanceFullDate(dateString) {
+  return displayDate(dateString, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+}
+
+function attendanceHasPendingReview(record) {
+  return [record.checkIn, record.checkOut].some((punch) => punch?.reviewStatus === 'pending');
+}
+
+function attendanceDayOffLabel(dateString) {
+  const holiday = holidays.find((item) => item.date === dateString);
+  if (holiday) return holiday.name;
+  return isDayOff(dateString) ? 'Sunday' : '';
+}
+
+function renderAttendanceDayStrip(today) {
+  const dates = Array.from({ length: 7 }, (_, index) => attendanceDateOffset(today, index - 6));
+  const dateOptions = new Set(dates);
+  const chipHtml = (dateString, label, extra = false) => {
+    const isSelected = dateString === attendanceSelectedDate;
+    const hasPending = records.some((record) => record.date === dateString
+      && [record.checkIn, record.checkOut].some((punch) => punch?.mode === 'field' && punch.reviewStatus === 'pending'));
+    const ariaLabel = `${attendanceFullDate(dateString)}${hasPending ? ', pending field review' : ''}`;
+    const button = `<button class="attendance-day-chip${isSelected ? ' selected' : ''}" type="button" data-attendance-date="${dateString}" aria-pressed="${isSelected}" aria-label="${escapeHtml(ariaLabel)}"${attendanceRangeMode ? ' disabled' : ''}>${escapeHtml(label)}${hasPending ? '<span class="attendance-pending-dot" aria-hidden="true"></span>' : ''}</button>`;
+    if (!extra) return button;
+    return `<span class="attendance-extra-day">${button}<button class="attendance-day-clear" type="button" data-clear-attendance-date aria-label="Clear selected date"${attendanceRangeMode ? ' disabled' : ''}>×</button></span>`;
+  };
+  const chips = dates.map((dateString, index) => {
+    const label = index === 6 ? 'Today' : index === 5 ? 'Yesterday' : displayDate(dateString, { weekday: 'short', day: 'numeric' }).replace(',', '');
+    return chipHtml(dateString, label);
+  });
+  if (!dateOptions.has(attendanceSelectedDate)) {
+    chips.push(chipHtml(attendanceSelectedDate, displayDate(attendanceSelectedDate, { day: '2-digit', month: 'short' }), true));
+  }
+  $('#attendanceDayStrip').innerHTML = chips.join('');
+  $$('[data-attendance-date]').forEach((button) => button.addEventListener('click', () => {
+    if (attendanceRangeMode) return;
+    attendanceSelectedDate = button.dataset.attendanceDate;
+    attendanceVisibleLimit = 25;
+    selectedAttendanceRecords.clear();
+    renderAllRecords();
+  }));
+  $('[data-clear-attendance-date]')?.addEventListener('click', () => {
+    attendanceSelectedDate = attendanceTodayKey || dateKey();
+    attendanceVisibleLimit = 25;
+    selectedAttendanceRecords.clear();
+    renderAllRecords();
+  });
+  const selectedChip = $('#attendanceDayStrip [aria-pressed="true"]');
+  if (!attendanceRangeMode && selectedChip && attendanceSelectedDate !== lastScrolledAttendanceDate
+    && window.matchMedia('(max-width: 760px)').matches) {
+    selectedChip.scrollIntoView({
+      block: 'nearest',
+      inline: 'center',
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+    });
+    lastScrolledAttendanceDate = attendanceSelectedDate;
+  }
+}
+
+function renderAttendanceSummary() {
+  if (attendanceRangeMode) return;
+  const dayRecords = records.filter((record) => record.date === attendanceSelectedDate);
+  if (currentUser?.role === 'admin') {
+    const present = new Set(dayRecords.filter((record) => record.checkIn).map((record) => record.employeeId)).size;
+    const pending = dayRecords.reduce((count, record) => count
+      + [record.checkIn, record.checkOut].filter((punch) => punch?.reviewStatus === 'pending').length, 0);
+    const recordedEmployees = new Set(dayRecords.map((record) => record.employeeId));
+    const missing = employees.filter((employee) => employee.active && !recordedEmployees.has(employee.id)).length;
+    const dayOff = attendanceDayOffLabel(attendanceSelectedDate);
+    $('#attendanceSummary').textContent = `Present ${present} · Pending review ${pending} · ${dayOff || `No record ${missing}`}`;
+    return;
+  }
+  const record = dayRecords.find((item) => item.employeeId === currentUser?.id);
+  const times = [];
+  if (record?.checkIn?.time) times.push(`Checked in ${record.checkIn.time}`);
+  if (record?.checkOut?.time) times.push(`Checked out ${record.checkOut.time}`);
+  $('#attendanceSummary').textContent = times.join(' · ') || 'No record';
 }
 
 function filteredRecords() {
-  const search = $('#allSearchInput').value.trim().toLowerCase();
+  const search = currentUser?.role === 'admin' ? $('#allSearchInput').value.trim().toLowerCase() : '';
   const fromDate = $('#recordFromDate').value;
   const toDate = $('#recordToDate').value;
   return records.filter((record) => {
     const matchesSearch = !search || record.employeeName.toLowerCase().includes(search)
       || record.employeeId.toLowerCase().includes(search);
-    return matchesSearch && (!fromDate || record.date >= fromDate) && (!toDate || record.date <= toDate);
-  }).sort((left, right) => `${right.date}${right.checkIn?.iso || ''}`.localeCompare(`${left.date}${left.checkIn?.iso || ''}`));
+    const matchesDate = attendanceRangeMode
+      ? (!fromDate || record.date >= fromDate) && (!toDate || record.date <= toDate)
+      : record.date === attendanceSelectedDate;
+    const punches = [record.checkIn, record.checkOut].filter(Boolean);
+    const matchesStatus = currentUser?.role !== 'admin' || attendanceStatusFilter === 'all'
+      || (attendanceStatusFilter === 'checked-in' && Boolean(record.checkIn))
+      || (attendanceStatusFilter === 'checked-out' && Boolean(record.checkOut))
+      || (attendanceStatusFilter === 'field' && punches.some((punch) => punch.mode === 'field'))
+      || (attendanceStatusFilter === 'pending' && punches.some((punch) => punch.reviewStatus === 'pending'));
+    return matchesSearch && matchesDate && matchesStatus;
+  }).sort((left, right) => Number(attendanceHasPendingReview(right)) - Number(attendanceHasPendingReview(left))
+    || String(left.checkIn?.iso || `${left.date}T00:00:00`).localeCompare(String(right.checkIn?.iso || `${right.date}T00:00:00`)));
 }
 
 function updateAttendanceSelectionControls(filtered = filteredRecords()) {
-  const fromDate = $('#recordFromDate').value;
-  const toDate = $('#recordToDate').value;
+  const fromDate = attendanceRangeMode ? $('#recordFromDate').value : attendanceSelectedDate;
+  const toDate = attendanceRangeMode ? $('#recordToDate').value : attendanceSelectedDate;
   const validRange = /^\d{4}-\d{2}-\d{2}$/.test(fromDate)
     && /^\d{4}-\d{2}-\d{2}$/.test(toDate) && fromDate <= toDate;
   const count = selectedAttendanceRecords.size;
-  $('#attendanceSelectionSummary').textContent = `${count} record${count === 1 ? '' : 's'} selected. Deletion requires an inclusive date range.`;
+  $('#attendanceSelectionSummary').textContent = `${count} selected`;
+  $('#attendanceSelectionBar').hidden = currentUser?.role !== 'admin' || count === 0;
   $('#deleteSelectedRecordsButton').disabled = currentUser?.role !== 'admin' || count === 0 || !validRange;
+  const visibleIds = filtered.slice(0, attendanceVisibleLimit).map((record) => record.id);
+  const selectedVisibleCount = visibleIds.filter((id) => selectedAttendanceRecords.has(id)).length;
+  $('#selectAllAttendanceRecords').checked = currentUser?.role === 'admin'
+    && visibleIds.length > 0 && selectedVisibleCount === visibleIds.length;
+  $('#selectAllAttendanceRecords').indeterminate = selectedVisibleCount > 0 && selectedVisibleCount < visibleIds.length;
 }
 
 function clearAttendanceSelection() {
@@ -971,9 +1156,15 @@ function clearAttendanceSelection() {
   renderAllRecords();
 }
 
+function refreshAttendanceList() {
+  selectedAttendanceRecords.clear();
+  attendanceVisibleLimit = 25;
+  renderAllRecords();
+}
+
 async function deleteSelectedAttendanceRecords() {
-  const fromDate = $('#recordFromDate').value;
-  const toDate = $('#recordToDate').value;
+  const fromDate = attendanceRangeMode ? $('#recordFromDate').value : attendanceSelectedDate;
+  const toDate = attendanceRangeMode ? $('#recordToDate').value : attendanceSelectedDate;
   const selectedIds = [...selectedAttendanceRecords];
   if (!selectedIds.length || !/^\d{4}-\d{2}-\d{2}$/.test(fromDate)
     || !/^\d{4}-\d{2}-\d{2}$/.test(toDate) || fromDate > toDate) {
@@ -2690,7 +2881,10 @@ function punchCsvCells(punch) {
 }
 
 function exportCsv() {
-  const exportRecords = $('#attendance').classList.contains('active') ? filteredRecords() : records;
+  const exportRecords = attendanceRangeMode
+    ? records.filter((record) => (!$('#recordFromDate').value || record.date >= $('#recordFromDate').value)
+      && (!$('#recordToDate').value || record.date <= $('#recordToDate').value))
+    : records;
   if (!exportRecords.length) {
     showToast('No attendance records to export.');
     return;
@@ -3045,12 +3239,42 @@ function attachEvents() {
   $('#searchInput').addEventListener('input', renderTodayTable);
   $('#statusFilter').addEventListener('change', renderTodayTable);
   $('#allSearchInput').addEventListener('input', () => {
-    clearAttendanceSelection();
+    refreshAttendanceList();
   });
-  $('#recordFromDate').addEventListener('change', clearAttendanceSelection);
-  $('#recordToDate').addEventListener('change', clearAttendanceSelection);
+  $('#recordFromDate').addEventListener('change', refreshAttendanceList);
+  $('#recordToDate').addEventListener('change', refreshAttendanceList);
+  $('#attendanceDatePicker').addEventListener('change', (event) => {
+    const selectedDate = event.currentTarget.value;
+    if (!selectedDate || selectedDate > attendanceTodayKey) return;
+    attendanceRangeMode = false;
+    attendanceSelectedDate = selectedDate;
+    $('#recordFromDate').value = '';
+    $('#recordToDate').value = '';
+    refreshAttendanceList();
+  });
+  $('#rangeToggleButton').addEventListener('click', () => {
+    if (attendanceRangeMode) {
+      attendanceRangeMode = false;
+      attendanceSelectedDate = attendanceTodayKey || dateKey();
+      $('#recordFromDate').value = '';
+      $('#recordToDate').value = '';
+    } else {
+      attendanceRangeMode = true;
+      $('#recordFromDate').value = attendanceSelectedDate;
+      $('#recordToDate').value = attendanceSelectedDate;
+    }
+    refreshAttendanceList();
+  });
+  $$('[data-attendance-status]').forEach((button) => button.addEventListener('click', () => {
+    attendanceStatusFilter = button.dataset.attendanceStatus;
+    refreshAttendanceList();
+  }));
+  $('#showMoreAttendance').addEventListener('click', () => {
+    attendanceVisibleLimit += 25;
+    renderAllRecords();
+  });
   $('#selectAllAttendanceRecords').addEventListener('change', () => {
-    const visibleIds = filteredRecords().map((record) => record.id);
+    const visibleIds = filteredRecords().slice(0, attendanceVisibleLimit).map((record) => record.id);
     if ($('#selectAllAttendanceRecords').checked) visibleIds.forEach((id) => selectedAttendanceRecords.add(id));
     else visibleIds.forEach((id) => selectedAttendanceRecords.delete(id));
     renderAllRecords();
@@ -3061,7 +3285,10 @@ function attachEvents() {
     $('#allSearchInput').value = '';
     $('#recordFromDate').value = '';
     $('#recordToDate').value = '';
-    clearAttendanceSelection();
+    attendanceRangeMode = false;
+    attendanceSelectedDate = attendanceTodayKey || dateKey();
+    attendanceStatusFilter = 'all';
+    refreshAttendanceList();
   });
   $('#previousMonth').addEventListener('click', () => { calendarMonth.setMonth(calendarMonth.getMonth() - 1); renderCalendar(); });
   $('#nextMonth').addEventListener('click', () => { calendarMonth.setMonth(calendarMonth.getMonth() + 1); renderCalendar(); });

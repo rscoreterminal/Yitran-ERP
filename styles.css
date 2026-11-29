@@ -361,6 +361,29 @@ h1 { margin-bottom: 0; font: 700 32px var(--font-heading); letter-spacing: -1.3p
 .review-select-control { display: flex; align-items: center; gap: 8px; }
 .date-filter { display: grid; grid-template-columns: auto minmax(145px, 1fr); align-items: center; gap: 7px; color: var(--muted); font-size: 12px; font-weight: 600; }
 .date-filter .input { min-height: 40px; }
+.attendance-browser { padding: 14px 18px 0; }
+.attendance-day-controls, .attendance-filter-row, .attendance-status-filters { display: flex; align-items: center; gap: 8px; }
+.attendance-day-controls { min-width: 0; }
+.attendance-day-strip { display: flex; min-width: 0; flex: 1 1 auto; gap: 7px; overflow-x: auto; overscroll-behavior-inline: contain; scroll-snap-type: x mandatory; scrollbar-width: thin; }
+.attendance-day-chip { position: relative; display: inline-flex; min-width: 66px; min-height: 56px; flex: 0 0 auto; align-items: center; justify-content: center; padding: 8px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text2); font: inherit; font-size: 12px; font-weight: 700; white-space: nowrap; scroll-snap-align: center; }
+.attendance-day-chip.selected { border-color: var(--blue); background: color-mix(in srgb, var(--blue) 10%, var(--surface)); color: var(--blue); box-shadow: inset 0 0 0 1px var(--blue); }
+.attendance-day-chip:disabled { cursor: default; }
+.attendance-pending-dot { position: absolute; top: 7px; right: 7px; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
+.attendance-extra-day { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 3px; }
+.attendance-day-clear { width: 26px; height: 26px; border: 0; border-radius: 50%; background: var(--surface3); color: var(--text); font-size: 16px; }
+.attendance-date-picker { position: relative; display: inline-flex; min-height: 42px; flex: 0 0 auto; align-items: center; justify-content: center; }
+.attendance-date-picker input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.attendance-summary, .attendance-range-label { margin: 11px 0; color: var(--muted); font-size: 13px; font-weight: 600; }
+.attendance-filter-row { flex-wrap: wrap; padding: 4px 0 14px; }
+.attendance-filter-row .search-input { flex: 0 1 210px; }
+.attendance-status-filters { flex-wrap: wrap; }
+.attendance-filter-chip { min-height: 36px; padding: 7px 11px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--text2); font: inherit; font-size: 12px; font-weight: 700; }
+.attendance-filter-chip.active { border-color: var(--blue); background: color-mix(in srgb, var(--blue) 10%, var(--surface)); color: var(--blue); }
+.attendance-day-strip.is-dimmed { opacity: .48; }
+.attendance-selection-bar { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin: 12px 18px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow2); }
+.attendance-selection-bar span { margin-right: auto; color: var(--text); font-size: 13px; font-weight: 700; }
+.attendance-show-more { display: block; margin: 12px auto 18px; }
+.attendance-date-column[hidden] { display: none !important; }
 .table-scroll { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; text-align: left; }
 th { padding: 13px 18px; background: #f8faf8; color: #697a70; font-size: 11px; letter-spacing: .7px; text-transform: uppercase; white-space: nowrap; }
@@ -1434,6 +1457,20 @@ td.name { color: var(--text); font-weight: 700; }
   .page-heading > .button { width: 100%; justify-content: center; }
   .stats-grid { gap: 8px; }
   .stat-card { min-height: 120px; padding: 11px; }
+}
+
+@media (max-width: 760px) {
+  .attendance-panel { overflow: visible; }
+  .attendance-browser { padding: 0 12px; }
+  .attendance-day-controls { position: sticky; top: 66px; z-index: 14; gap: 6px; padding: 8px 0; background: var(--surface); box-shadow: 0 5px 10px color-mix(in srgb, var(--text) 6%, transparent); }
+  .attendance-day-strip { gap: 5px; }
+  .attendance-day-chip { min-width: 58px; padding: 7px 9px; }
+  .attendance-date-picker { min-height: 40px; padding-inline: 9px; font-size: 11px; }
+  #rangeToggleButton { min-height: 40px; padding-inline: 9px; font-size: 11px; }
+  .attendance-filter-row { align-items: stretch; }
+  .attendance-filter-row .search-input { flex-basis: 100%; width: 100%; }
+  .attendance-selection-bar { position: sticky; bottom: 10px; z-index: 12; margin-inline: 10px; }
+  .attendance-date-column[hidden] { display: none !important; }
 }
 
 /* ===== MOTION ===== */

@@ -173,7 +173,7 @@
 
         <div class="content-area">
           <section class="page active" id="overview">
-            <div class="page-heading"><div><p class="eyebrow" id="todayLabel"></p><h1 id="overviewTitle">Attendance overview</h1><p class="subheading" id="overviewDescription">A clear view of today’s attendance and team activity.</p></div><button class="button" id="exportButton"><svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg> Export report</button></div>
+            <div class="page-heading"><div><p class="eyebrow" id="todayLabel"></p><h1 id="overviewTitle">Attendance overview</h1><p class="subheading" id="overviewDescription">A clear view of today’s attendance and team activity.</p></div><button class="button" id="exportButton" title="Exports all attendance records available to you; when Range is active, exports only that range."><svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg> Export report</button></div>
 
             <div class="stats-grid">
               <article class="stat-card stat-card-primary" role="link" tabindex="0" data-open-page="attendance" aria-label="View attendance for employees present today"><div class="stat-label">Present today <span class="stat-icon"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></span></div><strong class="stat-value" id="presentCount">0</strong><small>Employees with a recorded check-in</small></article>
@@ -222,7 +222,41 @@
             </div>
           </section>
 
-          <section class="page" id="attendance"><div class="page-heading"><div><p class="eyebrow">ATTENDANCE RECORDS</p><h1>Attendance</h1><p class="subheading" id="attendancePageDescription">Review employee check-in and check-out records.</p></div><button class="button" id="exportAllButton"><svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg> Export report</button></div><section class="panel"><div class="panel-heading records-toolbar"><div><h2 id="allRecordsTitle">All attendance records</h2><span class="muted" id="allRecordCount"></span></div><div class="table-tools records-filters"><input class="input search-input admin-only" id="allSearchInput" placeholder="Search employees" aria-label="Search employees"><label class="date-filter"><span>From</span><input class="input" id="recordFromDate" type="date" aria-label="From date"></label><label class="date-filter"><span>To</span><input class="input" id="recordToDate" type="date" aria-label="To date"></label><button class="text-button" id="clearRecordFilters" type="button">Clear filters</button></div></div><div class="bulk-toolbar admin-only"><span id="attendanceSelectionSummary">0 records selected. Choose an inclusive date range before deleting.</span><div><button class="text-button" id="clearAttendanceSelection" type="button">Clear selection</button><button class="button danger-button" id="deleteSelectedRecordsButton" type="button" disabled>Delete selected</button></div></div><div class="table-scroll"><table><thead><tr><th class="admin-only"><input id="selectAllAttendanceRecords" type="checkbox" aria-label="Select all visible attendance records"></th><th>Date</th><th>Employee</th><th>Check-in</th><th>Check-out</th><th>Attendance status</th><th>Photos</th></tr></thead><tbody id="allRows"></tbody></table></div></section></section>
+          <section class="page" id="attendance">
+            <div class="page-heading"><div><p class="eyebrow">ATTENDANCE RECORDS</p><h1>Attendance</h1><p class="subheading" id="attendancePageDescription">Review employee check-in and check-out records.</p></div><button class="button" id="exportAllButton" title="Exports all attendance records available to you; when Range is active, exports only that range."><svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg> Export report</button></div>
+            <section class="panel attendance-panel">
+              <div class="attendance-browser">
+                <div class="attendance-day-controls">
+                  <div class="attendance-day-strip" id="attendanceDayStrip" role="group" aria-label="Choose an attendance day"></div>
+                  <label class="button attendance-date-picker">Pick date<input id="attendanceDatePicker" type="date" aria-label="Pick an attendance date"></label>
+                  <button class="button" id="rangeToggleButton" type="button" aria-expanded="false">Range</button>
+                </div>
+                <p class="attendance-range-label" id="attendanceRangeLabel" hidden></p>
+                <p class="attendance-summary" id="attendanceSummary" aria-live="polite"></p>
+                <div class="attendance-filter-row">
+                  <input class="input search-input admin-only" id="allSearchInput" placeholder="Search employees" aria-label="Search employees">
+                  <div class="attendance-status-filters admin-only" id="attendanceStatusFilters" role="group" aria-label="Filter attendance">
+                    <button class="attendance-filter-chip active" type="button" data-attendance-status="all" aria-pressed="true">All</button>
+                    <button class="attendance-filter-chip" type="button" data-attendance-status="checked-in" aria-pressed="false">Checked in</button>
+                    <button class="attendance-filter-chip" type="button" data-attendance-status="checked-out" aria-pressed="false">Checked out</button>
+                    <button class="attendance-filter-chip" type="button" data-attendance-status="field" aria-pressed="false">Field</button>
+                    <button class="attendance-filter-chip" type="button" data-attendance-status="pending" aria-pressed="false">Pending</button>
+                  </div>
+                  <label class="date-filter attendance-range-filter" id="fromDateControl" hidden><span>From</span><input class="input" id="recordFromDate" type="date" aria-label="From date"></label>
+                  <label class="date-filter attendance-range-filter" id="toDateControl" hidden><span>To</span><input class="input" id="recordToDate" type="date" aria-label="To date"></label>
+                  <button class="text-button" id="clearRecordFilters" type="button" hidden>Clear</button>
+                </div>
+              </div>
+              <div class="panel-heading records-toolbar"><div><h2 id="allRecordsTitle">Attendance · Today</h2><span class="muted" id="allRecordCount"></span></div></div>
+              <div class="attendance-selection-bar admin-only" id="attendanceSelectionBar" hidden>
+                <span id="attendanceSelectionSummary"></span>
+                <button class="text-button" id="clearAttendanceSelection" type="button">Clear</button>
+                <button class="button danger-button" id="deleteSelectedRecordsButton" type="button">Delete</button>
+              </div>
+              <div class="table-scroll"><table><thead><tr><th class="admin-only"><input id="selectAllAttendanceRecords" type="checkbox" aria-label="Select all visible attendance records"></th><th class="attendance-date-column" id="attendanceDateHeader">Date</th><th>Employee</th><th>Check-in</th><th>Check-out</th><th>Attendance status</th><th>Photos</th></tr></thead><tbody id="allRows"></tbody></table></div>
+              <button class="button attendance-show-more" id="showMoreAttendance" type="button" hidden>Show more</button>
+            </section>
+          </section>
 
           <section class="page" id="profile">
             <div class="page-heading"><div><p class="eyebrow">YOUR ACCOUNT</p><h1>Profile</h1><p class="subheading">View your account details and manage your sign-in password.</p></div></div>
