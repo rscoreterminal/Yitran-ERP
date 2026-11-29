@@ -157,6 +157,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .auth-submit { width: 100%; min-height: 48px; margin-top: 10px; }
 .remember-login-control { display: flex; align-items: flex-start; gap: 9px; margin-top: 2px; color: var(--text2); font-size: 12px; line-height: 1.45; cursor: pointer; }
 .remember-login-control input { width: 16px; height: 16px; flex: 0 0 16px; margin: 1px 0 0; accent-color: var(--blue); }
+.password-manager-note { margin: -4px 0 0; color: var(--muted); font-size: 11px; line-height: 1.45; }
 .auth-role-switch { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 5px; border: 1px solid #e8ede9; border-radius: 11px; background: #f5f8f6; }
 .auth-role-button { min-height: 42px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 700; }
 .auth-role-button.active { background: #fff; color: var(--green); box-shadow: 0 1px 4px #18362718; }
@@ -1020,6 +1021,7 @@ h1 { font-size: clamp(26px, 2vw, 34px); line-height: 1.12; letter-spacing: -.045
 .stat-card { position: relative; z-index: 0; min-height: 148px; padding: 18px 19px; border-radius: 16px; transition: transform 220ms var(--ease), box-shadow 220ms var(--ease), border-color 220ms var(--ease); }
 .stat-card::after { position: absolute; z-index: -1; top: -54px; right: -42px; width: 150px; height: 150px; border: 22px solid color-mix(in srgb, var(--blue) 8%, transparent); border-radius: 50%; content: ""; pointer-events: none; transition: transform 280ms var(--ease), border-color 280ms var(--ease); }
 .stat-card:hover { z-index: 1; border-color: color-mix(in srgb, var(--blue) 34%, var(--border)); box-shadow: 0 16px 35px color-mix(in srgb, var(--blue) 12%, transparent); transform: translateY(-3px); }
+.stat-card:focus-visible { outline: 3px solid var(--blue); outline-offset: 3px; }
 .stat-card:hover::after { border-color: color-mix(in srgb, var(--blue) 15%, transparent); transform: scale(1.08); }
 .stat-card > * { position: relative; z-index: 1; }
 .stat-label { align-items: center; color: var(--text2); font-size: 11px; font-weight: 700; }

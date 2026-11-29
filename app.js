@@ -30,6 +30,7 @@ let recentAuditEntries = [];
 let cameraStream = null;
 let cameraAction = null;
 let pendingPhoto = '';
+let attendanceSubmitting = false;
 let cameraLocationPromise = null;
 let cameraLocationReady = false;
 let pendingFieldSubmission = null;
@@ -393,7 +394,7 @@ function loadRememberedLogin(role) {
   }
 }
 
-function saveRememberedLogin(role, username, password, remember) {
+function saveRememberedLogin(role, username, remember) {
   try {
     const key = rememberedLoginKey(role);
     if (remember) {
@@ -404,10 +405,6 @@ function saveRememberedLogin(role, username, password, remember) {
   } catch (error) {
     showToast('Your browser could not save the remembered sign-in details.');
   }
-}
-
-function updateRememberedPassword(role, password) {
-  return;
 }
 
 function setLoginPasswordVisibility(visible) {
@@ -2076,14 +2073,13 @@ function currentLocation() {
 }
 
 async function beginCameraAction(action) {
-  cameraAction = action;
-  pendingPhoto = '';
   resetCameraDialog();
+  cameraAction = action;
   const isCheckIn = action === 'check-in';
   $('#cameraEyebrow').textContent = isCheckIn ? 'CHECK-IN PHOTO' : 'CHECK-OUT PHOTO';
   $('#cameraTitle').textContent = isCheckIn ? 'Record your check-in' : 'Record your check-out';
   $('#cameraDescription').textContent = 'Take a live photo at your current work location.';
-  cameraDialog.showModal();
+  if (!cameraDialog.open) cameraDialog.showModal();
   cameraLocationReady = false;
   $('#cameraStatus').textContent = 'Waiting for camera and location access…';
   $('#cameraError').textContent = '';
@@ -2137,8 +2133,14 @@ function updateTakePhotoAvailability() {
 
 function resetCameraDialog() {
   stopCamera();
+  pendingPhoto = '';
+  cameraAction = null;
+  attendanceSubmitting = false;
   cameraVideo.hidden = true;
   capturedImage.hidden = true;
+  capturedImage.removeAttribute('src');
+  $('#captureCanvas').width = 0;
+  $('#captureCanvas').height = 0;
   cameraPlaceholder.hidden = false;
   $('#cameraStatus').textContent = '';
   $('#cameraError').textContent = '';
@@ -2146,11 +2148,16 @@ function resetCameraDialog() {
   $('#takePhotoButton').disabled = true;
   $('#takePhotoButton').textContent = 'Take photo';
   $('#retakeButton').hidden = true;
+  $('#retakeButton').disabled = false;
+  $('#submitPhotoButton').hidden = true;
+  $('#submitPhotoButton').disabled = false;
+  $('#submitPhotoButton').textContent = 'Submit attendance';
+  $('#cameraDialog button[value="cancel"]').disabled = false;
   cameraLocationPromise = null;
   cameraLocationReady = false;
 }
 
-async function takeLivePhoto() {
+function takeLivePhoto() {
   if (!cameraStream || !cameraVideo.videoWidth) {
     $('#cameraError').textContent = 'Wait for the camera preview, then try again.';
     return;
@@ -2168,17 +2175,30 @@ async function takeLivePhoto() {
   capturedImage.hidden = false;
   cameraVideo.hidden = true;
   cameraPlaceholder.hidden = true;
-  $('#takePhotoButton').disabled = true;
-  $('#takePhotoButton').textContent = 'Saving…';
-  $('#cameraDescription').textContent = 'Verifying your location and saving the photo…';
-  $('#cameraStatus').textContent = 'Saving your attendance…';
   stopCamera();
+  $('#takePhotoButton').hidden = true;
+  $('#retakeButton').hidden = false;
+  $('#submitPhotoButton').hidden = false;
+  $('#cameraDescription').textContent = 'Review your photo. Retake it if needed before submitting.';
+  $('#cameraStatus').textContent = 'This photo is not saved until you submit attendance.';
+  $('#cameraError').textContent = '';
+}
 
+async function submitAttendancePhoto() {
+  if (!pendingPhoto || !cameraAction || attendanceSubmitting) return;
+  const action = cameraAction;
+  attendanceSubmitting = true;
+  $('#submitPhotoButton').disabled = true;
+  $('#submitPhotoButton').textContent = 'Submitting…';
+  $('#retakeButton').disabled = true;
+  $('#cameraDialog button[value="cancel"]').disabled = true;
+  $('#cameraDescription').textContent = 'Verifying your location and submitting attendance…';
+  $('#cameraStatus').textContent = 'Submitting your attendance…';
   let capturedLocation;
   try {
     capturedLocation = await cameraLocationPromise;
     const result = await api('/api/attendance', requestOptions('POST', {
-      action: cameraAction,
+      action,
       photo: pendingPhoto,
       ...capturedLocation,
     }));
@@ -2186,11 +2206,11 @@ async function takeLivePhoto() {
     records.push(result.record);
     cameraDialog.close();
     render();
-    showToast(`${cameraAction === 'check-in' ? 'Check-in' : 'Check-out'} recorded at ${result.record[cameraAction === 'check-in' ? 'checkIn' : 'checkOut'].time}.`);
+    showToast(`${action === 'check-in' ? 'Check-in' : 'Check-out'} recorded at ${result.record[action === 'check-in' ? 'checkIn' : 'checkOut'].time}.`);
   } catch (error) {
     if (error.payload?.code === 'OUTSIDE_BOUNDARY' && capturedLocation) {
       pendingFieldSubmission = {
-        action: cameraAction,
+        action,
         photo: pendingPhoto,
         position: capturedLocation,
       };
@@ -2200,11 +2220,16 @@ async function takeLivePhoto() {
     }
     if (error.payload?.code === 'CHECKOUT_TOO_SOON') updateAttendanceControls();
     $('#cameraError').textContent = error.message;
-    $('#cameraDescription').textContent = 'Your attendance was not recorded. Check your location and permissions, then try again.';
-    $('#cameraStatus').textContent = 'Attendance was not saved. Retake your photo to try again.';
-    $('#takePhotoButton').textContent = 'Retake photo';
-    $('#takePhotoButton').disabled = true;
-    $('#retakeButton').hidden = false;
+    $('#cameraDescription').textContent = 'Your attendance was not recorded. You can try submitting this photo again or retake it.';
+    $('#cameraStatus').textContent = 'Your photo is still only a preview.';
+  } finally {
+    attendanceSubmitting = false;
+    if (cameraDialog.open) {
+      $('#submitPhotoButton').disabled = false;
+      $('#submitPhotoButton').textContent = 'Submit attendance';
+      $('#retakeButton').disabled = false;
+      $('#cameraDialog button[value="cancel"]').disabled = false;
+    }
   }
 }
 
@@ -2270,10 +2295,7 @@ function stopCamera() {
 
 function reopenCamera() {
   const action = cameraAction;
-  resetCameraDialog();
-  cameraAction = action;
-  $('#cameraDialog').close();
-  window.setTimeout(() => beginCameraAction(action), 0);
+  beginCameraAction(action);
 }
 
 function openPasswordChangeDialog() {
@@ -2295,7 +2317,6 @@ function openPasswordChangeDialog() {
         newPassword: values.newPassword,
       }));
       currentUser = result.user;
-      updateRememberedPassword(currentUser.role, values.newPassword);
       render();
       showToast('Your password has been updated.');
       return true;
@@ -2738,7 +2759,6 @@ function attachEvents() {
         saveRememberedLogin(
           loginRole,
           values.username.trim(),
-          values.password,
           $('#rememberLogin').checked,
         );
         await openWorkspace();
@@ -2822,7 +2842,6 @@ function attachEvents() {
               code: $('#resetCode').value.trim(),
               password: $('#resetNewPassword').value,
             }));
-        updateRememberedPassword(passwordResetMode, $('#resetNewPassword').value);
         form.reset();
         $('#resetCodeFields').hidden = true;
         form.hidden = true;
@@ -2854,6 +2873,11 @@ function attachEvents() {
 
   $$('.nav-button').forEach((button) => button.addEventListener('click', () => setPage(button.dataset.page)));
   $$('[data-open-page]').forEach((button) => button.addEventListener('click', () => setPage(button.dataset.openPage)));
+  $$('[data-open-page][role="link"]').forEach((link) => link.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    setPage(link.dataset.openPage);
+  }));
   $('#openProfileButton').addEventListener('click', () => setPage('profile'));
   $('.sidebar-brand').addEventListener('click', (event) => {
     event.preventDefault();
@@ -2870,8 +2894,12 @@ function attachEvents() {
     beginCameraAction(action);
   });
   $('#takePhotoButton').addEventListener('click', takeLivePhoto);
+  $('#submitPhotoButton').addEventListener('click', submitAttendancePhoto);
   $('#retakeButton').addEventListener('click', reopenCamera);
   $('#cameraDialog').addEventListener('close', resetCameraDialog);
+  $('#cameraDialog').addEventListener('cancel', (event) => {
+    if (attendanceSubmitting) event.preventDefault();
+  });
   cameraVideo.addEventListener('loadedmetadata', updateTakePhotoAvailability);
   $('#formDialogContent').addEventListener('click', (event) => {
     const cancelButton = event.target.closest('button[value="cancel"]');
