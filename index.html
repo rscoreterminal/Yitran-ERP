@@ -301,9 +301,23 @@
       <form id="fieldAttendanceForm">
         <div class="dialog-title-row"><h2 id="fieldAttendanceTitle">You are outside the office area</h2><button class="icon-button dialog-close" id="closeFieldAttendanceButton" type="button" aria-label="Close dialog"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button></div>
         <p class="dialog-description" id="fieldNearestOffice"></p>
-        <label class="field-label" for="fieldReason">Reason for recording attendance here</label>
-        <textarea class="input reason-textarea" id="fieldReason" minlength="10" maxlength="300" required></textarea>
-        <div class="reason-counter"><span id="fieldReasonCounter">0 / 300</span></div>
+        <p class="dialog-description">Select the field activity you are carrying out. Your attendance will be submitted for review.</p>
+        <label class="field-label" for="fieldActivity">Field activity</label>
+        <select class="input" id="fieldActivity" aria-describedby="fieldActivityInstructions" required>
+          <option value="">Select an activity</option>
+          <option value="consumer_survey">Consumer survey and data collection</option>
+          <option value="nic_installation">NIC installation and configuration</option>
+          <option value="dcu_installation">DCU installation and commissioning</option>
+          <option value="equipment_maintenance">Equipment maintenance and repair</option>
+          <option value="other">Other field activity</option>
+        </select>
+        <div id="fieldOtherActivity" hidden>
+          <label class="field-label" for="fieldOtherReason">Describe the activity</label>
+          <textarea class="input reason-textarea" id="fieldOtherReason" minlength="10" maxlength="300" aria-describedby="fieldOtherActivityHelp fieldOtherActivityCounter"></textarea>
+          <div class="reason-counter"><span id="fieldOtherActivityCounter">0 / 300</span></div>
+          <small class="field-help" id="fieldOtherActivityHelp">Provide at least 10 characters describing the work completed.</small>
+        </div>
+        <small class="field-help" id="fieldActivityInstructions">Choose the activity that best describes your work.</small>
         <p class="form-error" id="fieldAttendanceError" role="alert"></p>
         <div class="dialog-actions"><button class="button" id="cancelFieldAttendanceButton" type="button">Cancel</button><button class="button primary" id="submitFieldAttendanceButton" type="submit">Submit as field attendance</button></div>
       </form>

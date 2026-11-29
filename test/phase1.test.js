@@ -849,11 +849,16 @@ test('check-out still applies field-boundary review after the minimum interval',
     const field = await app.request('/api/attendance', {
       method: 'POST',
       cookie: login.cookie,
-      body: attendanceBody('check-out', OUTSIDE, { clientFieldRequest: true, fieldReason: 'Client site visit' }),
+      body: attendanceBody('check-out', OUTSIDE, {
+        clientFieldRequest: true,
+        fieldActivity: 'other',
+        fieldReason: 'Client site visit',
+      }),
     });
     assert.equal(field.status, 201);
     assert.equal(field.payload.record.checkOut.mode, 'field');
     assert.equal(field.payload.record.checkOut.reviewStatus, 'pending');
+    assert.equal(field.payload.record.checkOut.fieldActivity, 'other');
     assert.equal(field.payload.record.checkOut.fieldReason, 'Client site visit');
   }, {
     users: [employee],
@@ -1055,20 +1060,19 @@ test('attendance uses active boundaries, validates field requests, and evaluates
       body: attendanceBody('check-in', OUTSIDE),
     });
     assert.equal(noFieldRequest.status, 403);
-    const shortReason = await app.request('/api/attendance', {
-      method: 'POST',
-      cookie: fieldEmployee,
-      body: attendanceBody('check-in', OUTSIDE, { fieldRequest: true, fieldReason: 'short' }),
-    });
-    assert.equal(shortReason.status, 400);
-    assert.equal(shortReason.payload.code, 'FIELD_REASON_REQUIRED');
     const validField = await app.request('/api/attendance', {
       method: 'POST',
       cookie: fieldEmployee,
-      body: attendanceBody('check-in', OUTSIDE, { accuracy: 150, fieldRequest: true, fieldReason: 'Off-site customer work' }),
+      body: attendanceBody('check-in', OUTSIDE, {
+        accuracy: 150,
+        fieldRequest: true,
+        fieldActivity: 'consumer_survey',
+      }),
     });
     assert.equal(validField.status, 201);
     assert.equal(validField.payload.record.checkIn.mode, 'field');
+    assert.equal(validField.payload.record.checkIn.fieldActivity, 'consumer_survey');
+    assert.equal(validField.payload.record.checkIn.fieldReason, undefined);
     assert.equal(validField.payload.record.checkIn.reviewStatus, 'pending');
     assert.equal(validField.payload.record.checkIn.lowAccuracy, true);
     assert.equal(validField.payload.record.checkIn.latitude, OUTSIDE.latitude);
@@ -1104,6 +1108,44 @@ test('attendance uses active boundaries, validates field requests, and evaluates
   });
 });
 
+test('field attendance requires a valid activity and a description for other activity', async (t) => {
+  await withServer(t, async (app) => {
+    const adminCookie = await createAdmin(app);
+    const employeeCookie = await createEmployee(app, adminCookie, 'EMP-ACTIVITY');
+    const submit = (cookie, body) => app.request('/api/attendance', {
+      method: 'POST',
+      cookie,
+      body: attendanceBody('check-in', OUTSIDE, { fieldRequest: true, ...body }),
+    });
+
+    const missingActivity = await submit(employeeCookie, {});
+    assert.equal(missingActivity.status, 400);
+    assert.equal(missingActivity.payload.code, 'FIELD_ACTIVITY_REQUIRED');
+    const invalidActivity = await submit(employeeCookie, { fieldActivity: 'unlisted_activity' });
+    assert.equal(invalidActivity.status, 400);
+    assert.equal(invalidActivity.payload.code, 'FIELD_ACTIVITY_REQUIRED');
+    const missingOtherDescription = await submit(employeeCookie, { fieldActivity: 'other' });
+    assert.equal(missingOtherDescription.status, 400);
+    assert.equal(missingOtherDescription.payload.code, 'FIELD_REASON_REQUIRED');
+    const shortOtherDescription = await submit(employeeCookie, { fieldActivity: 'other', fieldReason: 'Too short' });
+    assert.equal(shortOtherDescription.status, 400);
+    assert.equal(shortOtherDescription.payload.code, 'FIELD_REASON_REQUIRED');
+
+    const survey = await submit(employeeCookie, { fieldActivity: 'consumer_survey' });
+    assert.equal(survey.status, 201);
+    assert.equal(survey.payload.record.checkIn.fieldActivity, 'consumer_survey');
+    assert.equal(survey.payload.record.checkIn.fieldReason, undefined);
+    const otherEmployeeCookie = await createEmployee(app, adminCookie, 'EMP-OTHER-ACTIVITY');
+    const other = await submit(otherEmployeeCookie, {
+      fieldActivity: 'other',
+      fieldReason: 'Client equipment inspection',
+    });
+    assert.equal(other.status, 201);
+    assert.equal(other.payload.record.checkIn.fieldActivity, 'other');
+    assert.equal(other.payload.record.checkIn.fieldReason, 'Client equipment inspection');
+  });
+});
+
 test('field review is one-way, audited, and exposed with role-filtered bootstrap locations', async (t) => {
   await withServer(t, async (app) => {
     const adminCookie = await createAdmin(app);
@@ -1112,7 +1154,11 @@ test('field review is one-way, audited, and exposed with role-filtered bootstrap
     const created = await app.request('/api/attendance', {
       method: 'POST',
       cookie: employeeCookie,
-      body: attendanceBody('check-in', OUTSIDE, { fieldRequest: true, fieldReason: 'Working at a client site' }),
+      body: attendanceBody('check-in', OUTSIDE, {
+        fieldRequest: true,
+        fieldActivity: 'other',
+        fieldReason: 'Working at a client site',
+      }),
     });
     const recordId = created.payload.record.id;
     const pending = await app.request('/api/admin/attendance/pending', { cookie: adminCookie });
@@ -1120,6 +1166,8 @@ test('field review is one-way, audited, and exposed with role-filtered bootstrap
     assert.equal(pending.payload.count, 1);
     assert.equal(pending.payload.items[0].recordId, recordId);
     assert.equal(pending.payload.items[0].punch, 'check-in');
+    assert.equal(pending.payload.items[0].punchData.fieldActivity, 'other');
+    assert.equal(pending.payload.items[0].punchData.fieldReason, 'Working at a client site');
     assert.equal(Object.hasOwn(pending.payload.items[0].punchData, 'photo'), false);
     assert.match(pending.payload.items[0].punchData.photoUrl, /^\/api\/attendance\/photo\?recordId=/);
     const pendingCount = await app.request('/api/admin/attendance/pending?countOnly=true', { cookie: adminCookie });
@@ -1244,7 +1292,7 @@ test('Sunday and holiday check-ins require review and pending punches support at
     const fieldCheckIn = await app.request('/api/attendance', {
       method: 'POST',
       cookie: fieldEmployee,
-      body: attendanceBody('check-in', OUTSIDE, { fieldRequest: true, fieldReason: 'Client site visit' }),
+      body: attendanceBody('check-in', OUTSIDE, { fieldRequest: true, fieldActivity: 'dcu_installation' }),
     });
     assert.equal(fieldCheckIn.status, 201);
     const items = [
@@ -1335,7 +1383,7 @@ test('field rejection requires a sanitized comment and is included in audit hist
     const created = await app.request('/api/attendance', {
       method: 'POST',
       cookie: employeeCookie,
-      body: attendanceBody('check-in', OUTSIDE, { fieldRequest: true, fieldReason: 'Customer deployment visit' }),
+      body: attendanceBody('check-in', OUTSIDE, { fieldRequest: true, fieldActivity: 'nic_installation' }),
     });
     const recordId = created.payload.record.id;
     const rejected = await app.request('/api/admin/attendance/review', {
@@ -1368,7 +1416,10 @@ test('field attendance is accepted when state contains no active locations', asy
     const field = await app.request('/api/attendance', {
       method: 'POST',
       cookie: employeeCookie,
-      body: attendanceBody('check-in', OUTSIDE, { clientFieldRequest: true, fieldReason: 'Working at a remote site' }),
+      body: attendanceBody('check-in', OUTSIDE, {
+        clientFieldRequest: true,
+        fieldActivity: 'equipment_maintenance',
+      }),
     });
     assert.equal(field.status, 201);
     assert.equal(field.payload.record.checkIn.nearestLocationId, null);

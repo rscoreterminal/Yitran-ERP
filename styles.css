@@ -605,6 +605,7 @@ td.name { font-weight: 600; }
 .employee-review-note.rejected-note { color: #a53d3d; }
 .reason-textarea { min-height: 104px; resize: vertical; }
 .reason-counter { display: flex; justify-content: flex-end; color: var(--muted); font-size: 11px; }
+.field-attendance-dialog .field-help { display: block; margin-top: 5px; color: var(--muted); font-size: 11px; line-height: 1.45; }
 .field-attendance-dialog, .review-dialog { width: min(520px, calc(100% - 28px)); }
 
 @media (max-width: 900px) {

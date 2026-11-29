@@ -30,6 +30,13 @@ const MAX_IMPORT_FILE_BYTES = 1_000_000;
 const MAX_IMPORT_UNCOMPRESSED_BYTES = 20_000_000;
 const MAX_IMPORT_ROWS = 1000;
 const PASSWORD_BYTES = 64;
+const FIELD_ACTIVITY_CODES = new Set([
+  'consumer_survey',
+  'nic_installation',
+  'dcu_installation',
+  'equipment_maintenance',
+  'other',
+]);
 const SEED_LOCATIONS = [
   {
     id: 'attendance-site-1',
@@ -1986,6 +1993,7 @@ async function handleApiInternal(request, response, url) {
     const boundary = findActiveLocation(latitude, longitude);
     let mode;
     let reviewStatus;
+    let fieldActivity;
     let fieldReason;
     const fieldRequest = body.clientFieldRequest === true || body.fieldRequest === true;
     if (boundary.inside) {
@@ -2000,9 +2008,15 @@ async function handleApiInternal(request, response, url) {
         } : null;
         return sendCodedError(response, 403, 'You are outside all attendance areas.', 'OUTSIDE_BOUNDARY', { nearestLocation });
       }
-      fieldReason = typeof body.fieldReason === 'string' ? cleanText(body.fieldReason) : '';
-      if (fieldReason.length < 10 || fieldReason.length > 300) {
-        return sendCodedError(response, 400, 'Enter a field attendance reason between 10 and 300 characters.', 'FIELD_REASON_REQUIRED');
+      fieldActivity = typeof body.fieldActivity === 'string' ? body.fieldActivity : '';
+      if (!FIELD_ACTIVITY_CODES.has(fieldActivity)) {
+        return sendCodedError(response, 400, 'Choose a valid field activity.', 'FIELD_ACTIVITY_REQUIRED');
+      }
+      if (fieldActivity === 'other') {
+        fieldReason = typeof body.fieldReason === 'string' ? cleanText(body.fieldReason) : '';
+        if (fieldReason.length < 10 || fieldReason.length > 300) {
+          return sendCodedError(response, 400, 'Describe the other field activity in 10 to 300 characters.', 'FIELD_REASON_REQUIRED');
+        }
       }
       mode = 'field';
       reviewStatus = 'pending';
@@ -2024,7 +2038,10 @@ async function handleApiInternal(request, response, url) {
       distanceMeters: boundary.distanceMeters === null ? null : Math.round(boundary.distanceMeters),
       locationId: mode === 'office' ? boundary.match.id : null,
       locationName: mode === 'office' ? boundary.match.name : null,
-      ...(mode === 'field' ? { fieldReason } : {}),
+      ...(mode === 'field' ? {
+        fieldActivity,
+        ...(fieldReason ? { fieldReason } : {}),
+      } : {}),
       ...(specialDayReviewReason ? { reviewReason: specialDayReviewReason } : {}),
       review: null,
     };

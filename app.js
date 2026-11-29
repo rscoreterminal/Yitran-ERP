@@ -7,6 +7,13 @@ const cameraVideo = $('#cameraVideo');
 const capturedImage = $('#capturedImage');
 const cameraPlaceholder = $('#cameraPlaceholder');
 const CHECKOUT_MINIMUM_DELAY_MS = 10 * 60 * 1000;
+const FIELD_ACTIVITY_SHORT_LABELS = Object.freeze({
+  consumer_survey: 'Consumer survey',
+  nic_installation: 'NIC installation',
+  dcu_installation: 'DCU installation',
+  equipment_maintenance: 'Maintenance and repair',
+  other: 'Other activity',
+});
 
 let currentUser = null;
 let loginRole = 'employee';
@@ -997,7 +1004,8 @@ function historyPunchCard(label, punch) {
     return `<article class="employee-history-punch employee-history-punch-empty"><strong>${escapeHtml(label)}</strong><span>Not recorded</span></article>`;
   }
   const state = punchState(punch);
-  const statusLabel = `${state.mode === 'field' ? 'Field' : 'Office'} / ${state.reviewStatus[0].toUpperCase()}${state.reviewStatus.slice(1)}`;
+  const fieldActivityLabel = state.mode === 'field' ? fieldActivityShortLabel(punch) : '';
+  const statusLabel = `${state.mode === 'field' ? 'Field' : 'Office'} / ${state.reviewStatus[0].toUpperCase()}${state.reviewStatus.slice(1)}${fieldActivityLabel ? ` · ${fieldActivityLabel}` : ''}`;
   const hasCoordinates = Number.isFinite(punch.latitude) && Number.isFinite(punch.longitude);
   const coordinateLink = hasCoordinates
     ? `<a class="employee-history-map-link" href="https://www.google.com/maps?q=${encodeURIComponent(`${punch.latitude},${punch.longitude}`)}" target="_blank" rel="noopener noreferrer">${punch.latitude.toFixed(6)}, ${punch.longitude.toFixed(6)}</a>`
@@ -1008,8 +1016,11 @@ function historyPunchCard(label, punch) {
   const site = punch.locationName || punch.nearestLocationName || 'No office location saved';
   const distance = Number.isFinite(punch.distanceMeters) ? `${punch.distanceMeters} m` : 'Unavailable';
   const accuracy = Number.isFinite(punch.accuracy) ? `${punch.accuracy} m` : 'Unavailable';
-  const fieldReason = punch.fieldReason
-    ? `<div><span>Field reason</span><strong>${escapeHtml(punch.fieldReason)}</strong></div>`
+  const fieldActivity = fieldActivityLabel
+    ? `<div><span>Field activity</span><strong>${escapeHtml(fieldActivityLabel)}</strong></div>`
+    : '';
+  const fieldActivityDetails = punch.fieldActivity === 'other' && punch.fieldReason
+    ? `<div><span>Activity details</span><strong>${escapeHtml(punch.fieldReason)}</strong></div>`
     : '';
   const reviewComment = punch.review?.comment
     ? `<div><span>Review comment</span><strong>${escapeHtml(punch.review.comment)}</strong></div>`
@@ -1022,9 +1033,13 @@ function historyPunchCard(label, punch) {
       <div><span>Distance</span><strong>${escapeHtml(distance)}</strong></div>
       <div><span>GPS accuracy</span><strong>${escapeHtml(accuracy)}</strong></div>
       <div><span>Coordinates</span>${coordinateLink}</div>
-      ${fieldReason}${reviewComment}
+      ${fieldActivity}${fieldActivityDetails}${reviewComment}
     </div>
   </article>`;
+}
+
+function fieldActivityShortLabel(punch) {
+  return FIELD_ACTIVITY_SHORT_LABELS[punch.fieldActivity] || punch.fieldReason || '';
 }
 
 function showEmployeeAttendanceHistory(employeeId) {
@@ -1779,9 +1794,13 @@ function reviewCardHtml(item, index) {
   const punch = item.punchData || {};
   const mode = punchState(punch).mode;
   const attendanceType = mode === 'field' ? 'Field attendance' : 'Office attendance';
+  const fieldActivityLabel = mode === 'field' ? fieldActivityShortLabel(punch) : '';
   const reviewReason = mode === 'field'
-    ? punch.fieldReason || 'No reason was provided'
+    ? fieldActivityLabel || 'No activity was selected'
     : punch.reviewReason || 'Special-day check-in';
+  const fieldActivityDetails = mode === 'field' && punch.fieldActivity === 'other' && punch.fieldReason
+    ? `<div><strong>Activity details</strong><br>${escapeHtml(punch.fieldReason)}</div>`
+    : '';
   const nearest = punch.nearestLocationName
     ? `${punch.nearestLocationName} · ${Number.isFinite(punch.distanceMeters) ? `${punch.distanceMeters} m` : 'distance unavailable'}`
     : 'No active office location is available nearby';
@@ -1794,7 +1813,8 @@ function reviewCardHtml(item, index) {
     <div class="review-card-content">
       <div class="review-selfie">${photo}<small>${statusChipHtml('pending', `${attendanceType} · Pending`)}</small></div>
       <div class="review-details">
-        <div><strong>${mode === 'field' ? 'Field reason' : 'Review reason'}</strong><br>${escapeHtml(reviewReason)}</div>
+        <div><strong>${mode === 'field' ? 'Field activity' : 'Review reason'}</strong><br>${escapeHtml(reviewReason)}</div>
+        ${fieldActivityDetails}
         <div><strong>Nearest office</strong><br>${escapeHtml(nearest)}</div>
         <div><strong>GPS accuracy</strong><br>${escapeHtml(accuracy)}${punch.lowAccuracy ? ' <span class="low-accuracy-chip">Low GPS accuracy</span>' : ''}</div>
       </div>
@@ -2234,25 +2254,37 @@ async function submitAttendancePhoto() {
 }
 
 function updateReasonCounter(input, counter) {
-  counter.textContent = `${input.value.length} / 300`;
+  counter.textContent = `${input.value.length} / ${input.maxLength}`;
+}
+
+function updateOtherFieldActivityVisibility() {
+  const isOther = $('#fieldActivity').value === 'other';
+  $('#fieldOtherActivity').hidden = !isOther;
+  $('#fieldOtherReason').required = isOther;
+  updateReasonCounter($('#fieldOtherReason'), $('#fieldOtherActivityCounter'));
 }
 
 function openFieldAttendanceDialog(nearestLocation) {
   $('#fieldAttendanceForm').reset();
+  updateOtherFieldActivityVisibility();
   $('#fieldAttendanceError').textContent = '';
   $('#fieldNearestOffice').textContent = nearestLocation
     ? `Nearest office: ${nearestLocation.name} (${nearestLocation.distanceMeters} m away).`
     : 'No active office locations are configured.';
-  updateReasonCounter($('#fieldReason'), $('#fieldReasonCounter'));
   $('#fieldAttendanceDialog').showModal();
 }
 
 async function submitFieldAttendance(event) {
   event.preventDefault();
   if (!pendingFieldSubmission || fieldAttendanceSending) return;
-  const fieldReason = $('#fieldReason').value.trim();
-  if (fieldReason.length < 10 || fieldReason.length > 300) {
-    $('#fieldAttendanceError').textContent = 'Enter a reason between 10 and 300 characters.';
+  const activity = $('#fieldActivity').value;
+  if (!activity) {
+    $('#fieldAttendanceError').textContent = 'Select the field activity you are carrying out.';
+    return;
+  }
+  const otherActivity = $('#fieldOtherReason').value.trim();
+  if (activity === 'other' && (otherActivity.length < 10 || otherActivity.length > 300)) {
+    $('#fieldAttendanceError').textContent = 'Describe the other activity in 10 to 300 characters.';
     return;
   }
   fieldAttendanceSending = true;
@@ -2269,7 +2301,8 @@ async function submitFieldAttendance(event) {
       photo: submission.photo,
       ...submission.position,
       clientFieldRequest: true,
-      fieldReason,
+      fieldActivity: activity,
+      ...(activity === 'other' ? { fieldReason: otherActivity } : {}),
     }));
     records = records.filter((record) => !(record.employeeId === result.record.employeeId && record.date === result.record.date));
     records.push(result.record);
@@ -2619,7 +2652,7 @@ function downloadCsv(filename, rows) {
 }
 
 const PUNCH_CSV_COLUMNS = [
-  'Time', 'Mode', 'Review status', 'Site', 'Field reason', 'Latitude',
+  'Time', 'Mode', 'Review status', 'Site', 'Field activity', 'Activity details', 'Latitude',
   'Longitude', 'Accuracy (m)', 'Reviewed by', 'Reviewed at', 'Review comment',
 ];
 
@@ -2637,7 +2670,8 @@ function punchCsvCells(punch) {
     { value: state.mode === 'field' ? 'Field' : 'Office' },
     { value: state.reviewStatus[0].toUpperCase() + state.reviewStatus.slice(1) },
     { value: punch ? punchSite(punch) : '' },
-    { value: state.mode === 'field' ? punch?.fieldReason || '' : '' },
+    { value: state.mode === 'field' ? fieldActivityShortLabel(punch) : '' },
+    { value: state.mode === 'field' && punch?.fieldActivity === 'other' ? punch.fieldReason || '' : '' },
     { value: numeric(punch?.latitude), isText: false },
     { value: numeric(punch?.longitude), isText: false },
     { value: numeric(punch?.accuracy), isText: false },
@@ -2964,7 +2998,15 @@ function attachEvents() {
   $('#clearReviewSelection').addEventListener('click', clearReviewSelection);
   $('#bulkApproveReviews').addEventListener('click', bulkApprovePendingReviews);
   $('#fieldAttendanceForm').addEventListener('submit', submitFieldAttendance);
-  $('#fieldReason').addEventListener('input', () => updateReasonCounter($('#fieldReason'), $('#fieldReasonCounter')));
+  $('#fieldActivity').addEventListener('change', () => {
+    updateOtherFieldActivityVisibility();
+    $('#fieldAttendanceError').textContent = '';
+    if ($('#fieldActivity').value === 'other') $('#fieldOtherReason').focus();
+  });
+  $('#fieldOtherReason').addEventListener('input', () => {
+    updateReasonCounter($('#fieldOtherReason'), $('#fieldOtherActivityCounter'));
+    $('#fieldAttendanceError').textContent = '';
+  });
   $('#cancelFieldAttendanceButton').addEventListener('click', () => $('#fieldAttendanceDialog').close());
   $('#closeFieldAttendanceButton').addEventListener('click', () => $('#fieldAttendanceDialog').close());
   $('#fieldAttendanceDialog').addEventListener('cancel', (event) => {
