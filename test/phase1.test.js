@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+const vm = require('node:vm');
 const { setTimeout: delay } = require('node:timers/promises');
 const { test } = require('node:test');
 
@@ -1658,11 +1659,95 @@ test('PWA resources are allowlisted, typed, and contain valid manifest icons', a
       const disabledSource = await disabledWorker.text();
       assert.match(disabledSource, /self\.registration\.unregister\(\)/);
       assert.match(disabledSource, /caches\.delete\(key\)/);
+      const disabledHandlers = new Map();
+      const remainingCaches = new Set(['yitran-pwa-v1', 'stale-cache']);
+      let unregistered = false;
+      vm.runInNewContext(disabledSource, {
+        self: {
+          addEventListener(type, listener) { disabledHandlers.set(type, listener); },
+          async skipWaiting() {},
+          registration: { async unregister() { unregistered = true; } },
+        },
+        caches: {
+          async keys() { return [...remainingCaches]; },
+          async delete(key) { return remainingCaches.delete(key); },
+        },
+      });
+      let disabledInstall;
+      disabledHandlers.get('install')({ waitUntil(promise) { disabledInstall = promise; } });
+      await disabledInstall;
+      let disabledActivate;
+      disabledHandlers.get('activate')({ waitUntil(promise) { disabledActivate = promise; } });
+      await disabledActivate;
+      assert.equal(unregistered, true);
+      assert.deepEqual([...remainingCaches], []);
     });
   } finally {
     if (previousDisableValue === undefined) delete process.env.DISABLE_SERVICE_WORKER;
     else process.env.DISABLE_SERVICE_WORKER = previousDisableValue;
   }
+});
+
+test('service worker only handles navigations and retains only the offline page and icon', async () => {
+  const source = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
+  assert.doesNotMatch(source, /\/api|\/photos?/i);
+  const handlers = new Map();
+  const cacheEntries = new Map();
+  const cachesMock = {
+    async open(name) {
+      if (!cacheEntries.has(name)) cacheEntries.set(name, new Set());
+      const entries = cacheEntries.get(name);
+      return { async addAll(urls) { urls.forEach((url) => entries.add(url)); } };
+    },
+    async keys() { return [...cacheEntries.keys()]; },
+    async delete(name) { return cacheEntries.delete(name); },
+    async match(url) { return cacheEntries.get('yitran-pwa-v1')?.has(url) ? new Response('offline') : undefined; },
+  };
+  vm.runInNewContext(source, {
+    self: {
+      addEventListener(type, listener) { handlers.set(type, listener); },
+      clients: { async claim() {} },
+    },
+    caches: cachesMock,
+    fetch: async () => new Response('<title>updated index</title>'),
+    Response,
+  });
+
+  let installPromise;
+  handlers.get('install')({ waitUntil(promise) { installPromise = promise; } });
+  await installPromise;
+  cacheEntries.set('old-cache', new Set(['/stale']));
+  let activatePromise;
+  handlers.get('activate')({ waitUntil(promise) { activatePromise = promise; } });
+  await activatePromise;
+  const expectedEntries = ['/offline.html', '/assets/icons/icon-192.png'];
+  assert.deepEqual(await cachesMock.keys(), ['yitran-pwa-v1']);
+  assert.deepEqual([...cacheEntries.get('yitran-pwa-v1')], expectedEntries);
+
+  for (const request of [
+    { mode: 'cors', url: 'https://yitran.test/api/logout' },
+    { mode: 'no-cors', url: 'https://yitran.test/assets/attendance-photo.jpg' },
+    { mode: 'no-cors', url: 'https://yitran.test/app.js' },
+  ]) {
+    let intercepted = false;
+    handlers.get('fetch')({ request, respondWith() { intercepted = true; } });
+    assert.equal(intercepted, false, request.url);
+  }
+  let navigationResponse;
+  handlers.get('fetch')({
+    request: { mode: 'navigate', url: 'https://yitran.test/?source=pwa' },
+    respondWith(promise) { navigationResponse = promise; },
+  });
+  assert.match(await (await navigationResponse).text(), /updated index/);
+  assert.deepEqual([...cacheEntries.get('yitran-pwa-v1')], expectedEntries);
+
+  let signOutIntercepted = false;
+  handlers.get('fetch')({
+    request: { mode: 'cors', url: 'https://yitran.test/api/logout' },
+    respondWith() { signOutIntercepted = true; },
+  });
+  assert.equal(signOutIntercepted, false);
+  assert.deepEqual([...cacheEntries.get('yitran-pwa-v1')], expectedEntries);
 });
 
 test('temporary-password refresh and remember-login code retain first-login and storage safety', async (t) => {
