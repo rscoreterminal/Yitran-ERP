@@ -1777,10 +1777,23 @@ td.name { color: var(--text); font-weight: 700; }
 .admin-profile-countdown { font-variant-numeric: tabular-nums; }
 .account-status.resigned-account { border-color: #efcf97; background: #fff6e5; color: #885509; }
 .account-status.terminated-account { border-color: #e7aaaa; background: #fff0ef; color: #a52e2e; }
-.profile-deadline-dialog { width: min(420px, calc(100% - 28px)); text-align: center; }
-.profile-deadline-dialog h2 { margin: 12px 0 8px; }
-.profile-deadline-ring { display: grid; width: 116px; height: 116px; place-items: center; margin: 0 auto 16px; border: 8px solid var(--mint); border-right-color: var(--blue); border-radius: 50%; color: var(--blue); font-size: 13px; font-variant-numeric: tabular-nums; font-weight: 700; }
-.profile-deadline-dialog .dialog-actions { justify-content: center; flex-wrap: wrap; }
+.profile-deadline-dialog { width: min(460px, calc(100% - 28px)); padding: clamp(24px, 5vw, 32px); border-color: var(--border2); border-radius: 20px; text-align: left; }
+.profile-deadline-heading { display: grid; grid-template-columns: 48px minmax(0, 1fr); align-items: center; gap: 14px; }
+.profile-deadline-icon { display: grid; width: 48px; height: 48px; place-items: center; border: 1px solid color-mix(in srgb, var(--blue) 18%, var(--border)); border-radius: 14px; background: color-mix(in srgb, var(--blue) 8%, var(--surface)); color: var(--blue); }
+.profile-deadline-icon .icon { width: 23px; height: 23px; }
+.profile-deadline-heading .eyebrow { margin: 0 0 5px; color: var(--blue); font-size: 10px; font-weight: 800; letter-spacing: .1em; }
+.profile-deadline-dialog h2 { margin: 0; color: var(--text); font: 700 22px/1.2 var(--font-heading); }
+.profile-deadline-dialog > #employeeDetailsPromptMessage { margin: 18px 0 0; color: var(--muted); font-size: 14px; line-height: 1.6; }
+.profile-deadline-summary { display: flex; min-height: 68px; align-items: center; justify-content: space-between; gap: 16px; margin-top: 20px; padding: 14px 16px; border: 1px solid var(--border2); border-radius: 12px; background: color-mix(in srgb, var(--blue) 5%, var(--surface)); }
+.profile-deadline-summary span { color: var(--muted); font-size: 12px; font-weight: 600; }
+.profile-deadline-summary strong { color: var(--blue); font: 700 20px/1.2 var(--font-heading); font-variant-numeric: tabular-nums; text-align: right; }
+.profile-deadline-summary.deadline-warning { border-color: color-mix(in srgb, var(--warn) 38%, var(--border)); background: color-mix(in srgb, var(--warn) 8%, var(--surface)); }
+.profile-deadline-summary.deadline-warning strong { color: var(--warn); }
+.profile-deadline-summary.deadline-urgent { border-color: color-mix(in srgb, var(--bad) 32%, var(--border)); background: color-mix(in srgb, var(--bad) 7%, var(--surface)); }
+.profile-deadline-summary.deadline-urgent strong { color: var(--bad); }
+.profile-deadline-dialog .profile-deadline-announcement { min-height: 0; margin: 10px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.profile-deadline-dialog .dialog-actions { justify-content: flex-end; flex-wrap: wrap; gap: 10px; margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--border2); }
+.profile-deadline-dialog .dialog-actions .button { min-width: 122px; min-height: 44px; }
 .employee-details-sheet { width: min(900px, calc(100% - 28px)); max-width: none; max-height: min(94dvh, 900px); overflow: auto; padding: 0; border: 1px solid var(--border); border-radius: 18px; background: var(--surface); color: var(--text); }
 .employee-details-sheet-header { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 12px; padding: 12px 18px; border-bottom: 1px solid var(--border); background: var(--surface); }
 .employee-details-sheet-header h2 { margin: 0; font-size: 17px; }
@@ -1800,9 +1813,13 @@ td.name { color: var(--text); font-weight: 700; }
   .profile-admin-tabs button { flex: 0 0 auto; }
   .employee-details-sheet { position: fixed; inset: 0; width: 100%; height: 100%; max-height: none; margin: 0; border: 0; border-radius: 0; }
   .employee-details-sheet::backdrop { background: var(--surface); }
+  .profile-deadline-dialog { width: calc(100% - 24px); padding: 22px; }
+  .profile-deadline-heading { grid-template-columns: 42px minmax(0, 1fr); gap: 11px; }
+  .profile-deadline-icon { width: 42px; height: 42px; border-radius: 12px; }
+  .profile-deadline-dialog h2 { font-size: 20px; }
+  .profile-deadline-dialog .dialog-actions .button { flex: 1 1 125px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .profile-deadline-ring { transition: none; }
   .announcement-admin-card-heading h2 { font-size: 16px; }
 }
 @media (max-width: 1000px) {

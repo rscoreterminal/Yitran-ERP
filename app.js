@@ -2401,7 +2401,7 @@ function updateProfileDeadlineCountdown() {
     $('#profileDetailsCountdown'),
     $('#homeProfileDeadlineCountdown'),
     $('#profileDeadlineDialogCountdown'),
-    $('#profileDeadlineRing'),
+    $('#profileDeadlineSummary'),
   ].filter(Boolean);
   if (!dueAt || employeeDetailsData?.status === 'submitted') {
     $('#profileDeadlineBanner').hidden = true;
@@ -2426,7 +2426,7 @@ function updateProfileDeadlineCountdown() {
   $('#homeProfileDeadlineCountdown').textContent = formatted;
   $('#profileDeadlineDialogCountdown').textContent = formatted;
   $$('.notification-deadline-countdown').forEach((element) => { element.textContent = formatted; });
-  $('#profileDeadlineRing').hidden = false;
+  $('#profileDeadlineSummary').hidden = false;
   const tone = profileDeadlineTone(remaining);
   $('#profileDeadlineBanner').classList.remove('deadline-warning', 'deadline-urgent');
   if (tone) $('#profileDeadlineBanner').classList.add(tone);

@@ -448,9 +448,14 @@
       <div class="dialog-actions"><button class="button primary" id="acknowledgeImportantAnnouncement" type="button">Got it</button></div>
     </dialog>
     <dialog class="simple-dialog profile-deadline-dialog" id="employeeDetailsPromptDialog" aria-labelledby="employeeDetailsPromptTitle">
-      <div class="profile-deadline-ring" id="profileDeadlineRing"><span id="profileDeadlineDialogCountdown"></span></div>
-      <p class="eyebrow">EMPLOYEE DETAILS</p><h2 id="employeeDetailsPromptTitle">Complete your employee details</h2>
+      <div class="profile-deadline-heading">
+        <span class="profile-deadline-icon" aria-hidden="true"><svg class="icon"><use href="#i-shield-check"></use></svg></span>
+        <div><p class="eyebrow">EMPLOYEE DETAILS</p><h2 id="employeeDetailsPromptTitle">Complete your employee details</h2></div>
+      </div>
       <p id="employeeDetailsPromptMessage">Please finish before the timer ends. After that you can’t check in until your details are submitted.</p>
+      <div class="profile-deadline-summary" id="profileDeadlineSummary">
+        <span>Time remaining</span><strong id="profileDeadlineDialogCountdown"></strong>
+      </div>
       <p class="profile-deadline-announcement" id="profileDeadlineMilestone" aria-live="polite"></p>
       <div class="dialog-actions"><button class="button" id="employeeDetailsLater" type="button">Do it later</button><button class="button primary" id="employeeDetailsCompleteNow" type="button">Complete now</button><button class="button" id="employeeDetailsPromptSignOut" type="button" hidden>Sign out</button></div>
     </dialog>
