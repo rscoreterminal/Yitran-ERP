@@ -12,6 +12,7 @@ const INSTALL_BENEFIT_STAYS_SIGNED_IN = false;
 const INSTALL_ALREADY_INSTALLED_KEY = 'yitran-erp-install-installed-at';
 const INSTALL_ALREADY_INSTALLED_PERIOD = 30 * 24 * 60 * 60 * 1000;
 const LEGACY_INSTALL_DISMISSAL_KEY = 'yitran-install-dismissal';
+const ATTENDANCE_PRIVACY_KEY = 'yitran-attendance-privacy-explained';
 const FIELD_ACTIVITY_SHORT_LABELS = Object.freeze({
   consumer_survey: 'Consumer survey',
   nic_installation: 'NIC installation',
@@ -54,6 +55,11 @@ let cameraLocationPromise = null;
 let cameraLocationReady = false;
 let cameraLocationError = '';
 let cameraDeviceError = '';
+let geolocationPermissionStatus = null;
+let geolocationPermissionChangeHandler = null;
+let geolocationPermissionQueryVersion = 0;
+let attendancePrivacyExplainedInSession = false;
+let pendingAttendanceActionAfterPrivacy = null;
 let pendingFieldSubmission = null;
 let fieldAttendanceSending = false;
 let reviewTarget = null;
@@ -334,17 +340,75 @@ function setEmployeeLocationStatus(state) {
   const messages = {
     office: "You're at the office",
     outside: "You're outside the office. You can still sign in; it will go for review.",
-    unknown: 'Turn on location to sign in.',
+    denied: 'Turn on location to sign in.',
+    prompt: "We'll ask for your location when you sign in.",
+    'granted-unknown': "Location access is on. We'll verify your location when you sign in.",
   };
-  status.classList.remove('location-status-office', 'location-status-outside', 'location-status-neutral');
+  status.classList.remove('location-status-office', 'location-status-outside', 'location-status-neutral', 'location-status-warning');
   status.classList.add(state === 'office' ? 'location-status-office'
-    : state === 'outside' ? 'location-status-outside' : 'location-status-neutral');
-  $('#locationStatusCopy').textContent = messages[state] || messages.unknown;
+    : state === 'outside' ? 'location-status-outside'
+      : state === 'denied' ? 'location-status-warning' : 'location-status-neutral');
+  $('#locationStatusCopy').textContent = messages[state] || messages.prompt;
   const helpButton = $('#locationStatusHelp');
   const helpHint = $('#locationStatusHint');
-  helpButton.hidden = state !== 'unknown';
+  helpButton.hidden = state !== 'denied';
   helpButton.setAttribute('aria-expanded', 'false');
   helpHint.hidden = true;
+}
+
+function currentEmployeeGeofenceState() {
+  const record = employeeRecord();
+  const lastPunch = record?.checkOut || record?.checkIn;
+  if (lastPunch?.mode === 'office') return 'office';
+  if (lastPunch?.mode === 'field') return 'outside';
+  return 'granted-unknown';
+}
+
+function clearGeolocationPermissionListener() {
+  geolocationPermissionQueryVersion += 1;
+  if (geolocationPermissionStatus && geolocationPermissionChangeHandler) {
+    if (typeof geolocationPermissionStatus.removeEventListener === 'function') {
+      geolocationPermissionStatus.removeEventListener('change', geolocationPermissionChangeHandler);
+    } else if (geolocationPermissionStatus.onchange === geolocationPermissionChangeHandler) {
+      geolocationPermissionStatus.onchange = null;
+    }
+  }
+  geolocationPermissionStatus = null;
+  geolocationPermissionChangeHandler = null;
+}
+
+async function refreshEmployeeLocationPermission() {
+  clearGeolocationPermissionListener();
+  const employee = currentUser;
+  const queryVersion = geolocationPermissionQueryVersion;
+  if (employee?.role !== 'employee') return;
+  if (typeof navigator.permissions?.query !== 'function') {
+    setEmployeeLocationStatus('prompt');
+    return;
+  }
+
+  try {
+    const permission = await navigator.permissions.query({ name: 'geolocation' });
+    if (queryVersion !== geolocationPermissionQueryVersion || currentUser !== employee) return;
+    const applyPermissionState = () => {
+      if (queryVersion !== geolocationPermissionQueryVersion || currentUser !== employee) return;
+      if (permission.state === 'denied') setEmployeeLocationStatus('denied');
+      else if (permission.state === 'granted') setEmployeeLocationStatus(currentEmployeeGeofenceState());
+      else setEmployeeLocationStatus('prompt');
+    };
+    geolocationPermissionStatus = permission;
+    geolocationPermissionChangeHandler = applyPermissionState;
+    if (typeof permission.addEventListener === 'function') {
+      permission.addEventListener('change', applyPermissionState);
+    } else {
+      permission.onchange = applyPermissionState;
+    }
+    applyPermissionState();
+  } catch {
+    if (queryVersion === geolocationPermissionQueryVersion && currentUser === employee) {
+      setEmployeeLocationStatus('prompt');
+    }
+  }
 }
 
 function updatePendingBadge(count = pendingReviewCount) {
@@ -707,6 +771,7 @@ function hideBootScreen() {
 }
 
 function showSignedOut() {
+  clearGeolocationPermissionListener();
   $('#serverUnavailable').hidden = true;
   $('#appRoot').hidden = true;
   $('#appSkeleton').hidden = true;
@@ -825,8 +890,13 @@ async function openWorkspaceShell() {
   $('#rangeToggleButton').setAttribute('aria-expanded', 'false');
   $$('.admin-only').forEach((element) => { element.hidden = !admin; });
   $$('.employee-only').forEach((element) => { element.hidden = admin; });
+  $('#overview').classList.toggle('employee-view', !admin);
+  $('#overviewDescription').hidden = !admin;
   $('.stats-grid').hidden = !admin;
   $('#todayTableTools').hidden = !admin;
+  $('#emptyToday').textContent = admin
+    ? 'No attendance has been recorded today.'
+    : 'No attendance recorded yet today.';
   $('#todayRecordsTitle').textContent = admin ? 'Today’s attendance' : 'My attendance today';
   $('#allRecordsTitle').textContent = admin ? 'All attendance records' : 'My attendance history';
   $('#attendancePageDescription').textContent = admin
@@ -836,7 +906,9 @@ async function openWorkspaceShell() {
     ? "Here's how the team is doing today."
     : 'Record your attendance and keep track of your workday.';
   $('#signedInEmployee').textContent = currentUser.name;
-  setEmployeeLocationStatus('unknown');
+  setEmployeeLocationStatus('prompt');
+  if (admin) clearGeolocationPermissionListener();
+  else void refreshEmployeeLocationPermission();
   updateDateLabels();
   render();
   updateInstallExperience();
@@ -2007,6 +2079,17 @@ function checkoutTimeRemaining(record) {
   return Math.max(0, checkInTime + CHECKOUT_MINIMUM_DELAY_MS - Date.now());
 }
 
+function elapsedDuration(milliseconds) {
+  const totalMinutes = Math.max(0, Math.floor(milliseconds / 60_000));
+  return `${Math.floor(totalMinutes / 60)}h ${totalMinutes % 60}m`;
+}
+
+function elapsedBetween(startIso, endIso = new Date().toISOString()) {
+  const start = Date.parse(startIso || '');
+  const end = Date.parse(endIso || '');
+  return Number.isFinite(start) && Number.isFinite(end) && end >= start ? end - start : null;
+}
+
 function currentAttendanceAction(record = employeeRecord()) {
   if (!record?.checkIn) return 'check-in';
   return record.checkOut ? null : 'check-out';
@@ -2017,27 +2100,103 @@ function updateAttendanceControls() {
   const record = employeeRecord();
   const action = currentAttendanceAction(record);
   const remainingMs = action === 'check-out' ? checkoutTimeRemaining(record) : 0;
-  $('#checkInTime').textContent = record?.checkIn?.time || 'Not checked in';
-  $('#checkOutTime').textContent = record?.checkOut?.time || 'Not checked out';
+  const isWorking = Boolean(record?.checkIn && !record.checkOut);
+  const isComplete = Boolean(record?.checkOut);
+  const attendancePanel = $('#employeeCheckIn');
+  attendancePanel.classList.toggle('attendance-state-ready', !record?.checkIn);
+  attendancePanel.classList.toggle('attendance-state-working', isWorking);
+  attendancePanel.classList.toggle('attendance-state-complete', isComplete);
+  $('#checkInTime').textContent = record?.checkIn?.time || 'Not yet';
+  $('#checkOutTime').textContent = record?.checkOut?.time || 'Not yet';
+  const workingDuration = $('#workingDuration');
+  workingDuration.hidden = !isWorking;
+  if (isWorking) {
+    const elapsed = elapsedBetween(record.checkIn.iso);
+    workingDuration.textContent = elapsed === null
+      ? `Working since ${record.checkIn.time || 'check-in'}`
+      : `Working for ${elapsedDuration(elapsed)}`;
+  }
   const actionButton = $('#attendanceActionButton');
   const actionLabel = action === 'check-in' ? 'Sign in' : action === 'check-out' ? 'Sign out' : 'Attendance complete';
   $('#attendanceActionLabel').textContent = actionLabel;
-  actionButton.disabled = !action || remainingMs > 0;
-  actionButton.setAttribute('aria-label', action === 'check-in' ? 'Sign in with a live photo'
-    : action === 'check-out' ? 'Sign out with a live photo' : 'Attendance complete for today');
-
-  if (record?.checkOut) {
-    $('#shiftStatus').textContent = 'Your attendance is complete for today.';
-  } else if (record?.checkIn && remainingMs > 0) {
+  const lockActive = action === 'check-out' && remainingMs > 0;
+  const lockCountdown = $('#checkoutLockCountdown');
+  const lockProgress = $('#checkoutLockProgress');
+  const lockProgressFill = $('#checkoutLockProgressFill');
+  lockCountdown.hidden = !lockActive;
+  lockProgress.hidden = !lockActive;
+  if (lockActive) {
     const seconds = Math.ceil(remainingMs / 1000);
     const minutes = Math.floor(seconds / 60);
     const remainingSeconds = String(seconds % 60).padStart(2, '0');
-    $('#shiftStatus').textContent = `You can sign out in ${String(minutes).padStart(2, '0')}:${remainingSeconds}.`;
-  } else if (record?.checkIn) {
-    $('#shiftStatus').textContent = 'You have completed the 10-minute minimum. You can now sign out.';
+    const countdownText = `${String(minutes).padStart(2, '0')}:${remainingSeconds}`;
+    const progress = Math.max(0, Math.min(100,
+      Math.round(((CHECKOUT_MINIMUM_DELAY_MS - remainingMs) / CHECKOUT_MINIMUM_DELAY_MS) * 100)));
+    lockCountdown.textContent = `Available in ${countdownText}`;
+    lockProgress.setAttribute('aria-valuenow', String(progress));
+    lockProgress.setAttribute('aria-valuetext', `Sign-out available in ${countdownText}`);
+    lockProgressFill.style.width = `${progress}%`;
   } else {
-    $('#shiftStatus').textContent = 'You are ready to sign in.';
+    lockProgress.setAttribute('aria-valuenow', action === 'check-out' ? '100' : '0');
+    lockProgress.setAttribute('aria-valuetext', action === 'check-out' ? 'Sign-out available' : '');
+    lockProgressFill.style.width = action === 'check-out' ? '100%' : '0%';
   }
+  actionButton.disabled = !action || remainingMs > 0;
+  actionButton.setAttribute('aria-label', action === 'check-in' ? 'Sign in with a live photo'
+    : action === 'check-out' && lockActive ? `Sign out with a live photo. Available in ${lockCountdown.textContent.slice(-5)}.`
+      : action === 'check-out' ? 'Sign out with a live photo' : 'Attendance complete for today');
+
+  if (record?.checkOut) {
+    const duration = elapsedBetween(record.checkIn?.iso, record.checkOut.iso);
+    const total = duration === null ? 'Total time unavailable' : `Total ${elapsedDuration(duration)}`;
+    $('#shiftStatus').textContent = `Check-in ${record.checkIn?.time || '—'} · Check-out ${record.checkOut.time || '—'} · ${total}`;
+  } else if (isWorking && lockActive) {
+    $('#shiftStatus').textContent = `Minimum sign-out time · ${lockCountdown.textContent.slice(-5)} remaining.`;
+  } else if (record?.checkIn) {
+    $('#shiftStatus').textContent = 'Sign-out is available.';
+  } else {
+    $('#shiftStatus').textContent = 'Ready to sign in.';
+  }
+}
+
+function hasExplainedAttendancePrivacy() {
+  if (attendancePrivacyExplainedInSession) return true;
+  try {
+    attendancePrivacyExplainedInSession = window.localStorage.getItem(ATTENDANCE_PRIVACY_KEY) === 'shown';
+  } catch (error) {
+    console.warn('Could not read the attendance privacy preference.', error);
+  }
+  return attendancePrivacyExplainedInSession;
+}
+
+function rememberAttendancePrivacyExplanation() {
+  attendancePrivacyExplainedInSession = true;
+  try {
+    window.localStorage.setItem(ATTENDANCE_PRIVACY_KEY, 'shown');
+  } catch (error) {
+    console.warn('Could not save the attendance privacy preference.', error);
+  }
+}
+
+function openAttendancePrivacySheet({ resumeAction = null, force = false } = {}) {
+  const dialog = $('#attendancePrivacySheet');
+  if (dialog.open) return;
+  if (!force && resumeAction && hasExplainedAttendancePrivacy()) {
+    void beginCameraAction(resumeAction);
+    return;
+  }
+  pendingAttendanceActionAfterPrivacy = resumeAction;
+  dialog.returnValue = '';
+  dialog.showModal();
+  rememberAttendancePrivacyExplanation();
+}
+
+function startAttendanceAction(action) {
+  if (hasExplainedAttendancePrivacy()) {
+    void beginCameraAction(action);
+    return;
+  }
+  openAttendancePrivacySheet({ resumeAction: action });
 }
 
 function renderCalendar() {
@@ -2442,6 +2601,7 @@ function updateProfileDeadlineCountdown() {
   $('#profileDeadlineBanner').hidden = currentUser?.role !== 'employee';
   $('#profileDetailsCountdown').hidden = false;
   $('#profileDetailsCountdown').textContent = formatted;
+  $('#homeProfileDeadlineCountdown').hidden = false;
   $('#homeProfileDeadlineCountdown').textContent = formatted;
   $('#profileDeadlineDialogCountdown').textContent = formatted;
   $('#profileDeadlineDialogCountdown').hidden = false;
@@ -4344,7 +4504,8 @@ function requestAttendanceLocation() {
     updateTakePhotoAvailability();
   }).catch((error) => {
     if (cameraLocationPromise !== locationPromise) return;
-    setEmployeeLocationStatus('unknown');
+    if (error.code === 1) setEmployeeLocationStatus('denied');
+    else void refreshEmployeeLocationPermission();
     cameraLocationReady = false;
     cameraLocationError = error.message;
     retryButton.hidden = false;
@@ -4389,6 +4550,7 @@ async function requestCameraPreview() {
         : 'Camera permission was blocked. Allow camera for this site in your browser settings, then tap Retry camera.'
       : 'The camera could not be opened. Check that it is available and not in use by another app, then tap Retry camera.';
     retryButton.hidden = false;
+    if (error.name === 'NotAllowedError') openAttendancePrivacySheet({ force: true });
   } finally {
     retryButton.disabled = false;
     updateCameraPermissionErrors();
@@ -5029,6 +5191,7 @@ function exportEmployeeRegister() {
 
 async function signOut() {
   stopCamera();
+  clearGeolocationPermissionListener();
   clearFreshSignIn();
   closeInstallDialog();
   if ($('#employeeDetailsSheet').open) $('#employeeDetailsSheet').close();
@@ -5341,7 +5504,14 @@ function attachEvents() {
       updateAttendanceControls();
       return;
     }
-    beginCameraAction(action);
+    startAttendanceAction(action);
+  });
+  $('#attendancePrivacyHelp').addEventListener('click', () => openAttendancePrivacySheet());
+  $('#attendancePrivacySheet').addEventListener('close', () => {
+    const action = pendingAttendanceActionAfterPrivacy;
+    pendingAttendanceActionAfterPrivacy = null;
+    if ($('#attendancePrivacySheet').returnValue === 'continue'
+      && action && currentUser?.role === 'employee') void beginCameraAction(action);
   });
   $('#locationStatusHelp').addEventListener('click', () => {
     const hint = $('#locationStatusHint');
