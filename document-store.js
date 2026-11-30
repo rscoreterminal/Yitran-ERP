@@ -16,21 +16,6 @@ function sniffDocument(buffer) {
   return null;
 }
 
-function encryptionKey() {
-  const encoded = process.env.DOCS_ENCRYPTION_KEY;
-  if (!encoded) throw Object.assign(new Error('DOCS_ENCRYPTION_KEY is required to encrypt documents.'), { statusCode: 500 });
-  let key;
-  try {
-    key = Buffer.from(encoded, 'base64');
-  } catch {
-    throw Object.assign(new Error('DOCS_ENCRYPTION_KEY must be a base64-encoded 32-byte key.'), { statusCode: 500 });
-  }
-  if (key.length !== 32 || key.toString('base64').replace(/=+$/, '') !== encoded.replace(/=+$/, '')) {
-    throw Object.assign(new Error('DOCS_ENCRYPTION_KEY must be a base64-encoded 32-byte key.'), { statusCode: 500 });
-  }
-  return key;
-}
-
 function validateDocument(buffer) {
   if (!Buffer.isBuffer(buffer)) throw Object.assign(new Error('Document data must be binary.'), { statusCode: 400 });
   if (buffer.length === 0) throw Object.assign(new Error('The document is empty.'), { statusCode: 400 });
@@ -47,34 +32,23 @@ function validateDocument(buffer) {
 }
 
 function createDocumentStore({ pool, directory }) {
-  async function saveDocument({ ownerId, kind, buffer, encrypt = false }) {
+  async function saveDocument({ ownerId, kind, buffer }) {
     const mime = validateDocument(buffer);
     const id = crypto.randomUUID();
     const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
-    let data = buffer;
-    let iv = null;
-    let tag = null;
-    if (encrypt) {
-      iv = crypto.randomBytes(12);
-      const cipher = crypto.createCipheriv('aes-256-gcm', encryptionKey(), iv);
-      data = Buffer.concat([cipher.update(buffer), cipher.final()]);
-      tag = cipher.getAuthTag();
-    }
-    const document = { id, ownerId, kind, mime, size: buffer.length, sha256, iv, tag, data, createdAt: new Date().toISOString() };
+    const document = { id, ownerId, kind, mime, size: buffer.length, sha256, data: buffer, createdAt: new Date().toISOString() };
 
     if (pool) {
       await pool.query(
-        `INSERT INTO documents (id, owner_id, kind, mime, size, sha256, iv, tag, data, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-        [id, ownerId, kind, mime, buffer.length, sha256, iv, tag, data, document.createdAt],
+        `INSERT INTO documents (id, owner_id, kind, mime, size, sha256, data, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+        [id, ownerId, kind, mime, buffer.length, sha256, buffer, document.createdAt],
       );
     } else {
       await fs.mkdir(directory, { recursive: true, mode: 0o700 });
       await fs.writeFile(path.join(directory, `${id}.json`), JSON.stringify({
         ...document,
-        iv: iv?.toString('base64') || null,
-        tag: tag?.toString('base64') || null,
-        data: data.toString('base64'),
+        data: buffer.toString('base64'),
       }), { mode: 0o600, flag: 'wx' });
     }
     return id;
@@ -84,21 +58,17 @@ function createDocumentStore({ pool, directory }) {
     if (typeof id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return null;
     let row;
     if (pool) {
-      const result = await pool.query('SELECT id, owner_id, kind, mime, size, sha256, iv, tag, data, created_at FROM documents WHERE id = $1', [id]);
+      const result = await pool.query('SELECT id, owner_id, kind, mime, size, sha256, data, created_at FROM documents WHERE id = $1', [id]);
       row = result.rows[0];
       if (row) row = {
         ...row,
         ownerId: row.owner_id,
         createdAt: row.created_at,
-        iv: row.iv && Buffer.from(row.iv),
-        tag: row.tag && Buffer.from(row.tag),
         data: Buffer.from(row.data),
       };
     } else {
       try {
         row = JSON.parse(await fs.readFile(path.join(directory, `${id}.json`), 'utf8'));
-        row.iv = row.iv ? Buffer.from(row.iv, 'base64') : null;
-        row.tag = row.tag ? Buffer.from(row.tag, 'base64') : null;
         row.data = Buffer.from(row.data, 'base64');
       } catch (error) {
         if (error.code === 'ENOENT') return null;
@@ -106,12 +76,7 @@ function createDocumentStore({ pool, directory }) {
       }
     }
     if (!row) return null;
-    let buffer = row.data;
-    if (row.iv) {
-      const decipher = crypto.createDecipheriv('aes-256-gcm', encryptionKey(), row.iv);
-      decipher.setAuthTag(row.tag);
-      buffer = Buffer.concat([decipher.update(row.data), decipher.final()]);
-    }
+    const buffer = row.data;
     const digest = crypto.createHash('sha256').update(buffer).digest('hex');
     if (digest !== row.sha256) throw new Error('Document integrity check failed.');
     return { ...row, buffer, mime: sniffDocument(buffer) };

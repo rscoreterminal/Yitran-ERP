@@ -1640,17 +1640,18 @@ function fieldActivityShortLabel(punch) {
 
 async function showEmployeeDetails(employeeId) {
   if (currentUser?.role !== 'admin') return;
-  const employee = employees.find((item) => item.id === employeeId);
+  let employee = employees.find((item) => item.id === employeeId);
   if (!employee) {
     showToast('This employee account is no longer available.');
     return;
   }
-  let securedDetails = null;
+  let employeeDetails = null;
   try {
-    securedDetails = await api(`/api/admin/employees/${encodeURIComponent(employeeId)}/details`);
+    employeeDetails = await api(`/api/admin/employees/${encodeURIComponent(employeeId)}/details`);
   } catch (error) {
-    if (error.payload?.code !== 'DOCUMENTS_DISABLED') showToast(error.message);
+    showToast(error.message);
   }
+  if (employeeDetails?.employee) employee = employeeDetails.employee;
   const employeeRecords = records
     .filter((record) => record.employeeId === employee.id)
     .sort((left, right) => right.date.localeCompare(left.date));
@@ -1670,7 +1671,7 @@ async function showEmployeeDetails(employeeId) {
     <div class="employee-details-body">
       <section class="employee-details-section"><h3>Employment details</h3><dl>${detail('Employee ID', employee.id)}${detail('Employment status', status)}${detail('Joining date', employee.joiningDate ? displayDate(employee.joiningDate) : '')}${detail('Last working day', employee.endDate ? displayDate(employee.endDate) : '')}${detail('Tenure', employeeTenure(employee))}${detail('Designation', employee.designation)}${detail('Account access', employee.active ? 'Active' : 'Inactive')}</dl></section>
       <section class="employee-details-section"><h3>Contact details</h3><dl>${detail('Phone number', employee.phone)}${detail('Email address', employee.email)}</dl></section>
-      ${securedDetails ? `<section class="employee-details-section"><h3>Secure HR details</h3><dl>${detail('Date of birth', securedDetails.fields.dateOfBirth ? displayDate(securedDetails.fields.dateOfBirth) : '')}${detail('Blood group', securedDetails.fields.bloodGroup)}${detail('Aadhaar number', securedDetails.fields.aadhaarNumber)}</dl><p>${securedDetails.documents.filter((item) => item.name).map((item) => `${escapeHtml(item.label)} · ${escapeHtml(item.name)}`).join('<br>') || 'No documents uploaded.'}</p></section>` : ''}
+      ${employeeDetails ? `<section class="employee-details-section"><h3>HR details</h3><dl>${detail('Date of birth', employeeDetails.fields.dateOfBirth ? displayDate(employeeDetails.fields.dateOfBirth) : '')}${detail('Blood group', employeeDetails.fields.bloodGroup)}${detail('Aadhaar number', employeeDetails.fields.aadhaarNumber)}</dl><p>${employeeDetails.documents.filter((item) => item.name).map((item) => `${escapeHtml(item.label)} · ${escapeHtml(item.name)}`).join('<br>') || 'No documents uploaded.'}</p></section>` : ''}
       <section class="employee-details-section"><h3>Emergency contact</h3><dl>${detail('Relationship', employee.emergencyContactRelation)}${detail('Phone number', employee.emergencyContactPhone)}</dl></section>
       <section class="employee-details-section"><h3>Address</h3><dl>${detail('Home address', employee.address, 'employee-details-address')}</dl></section>
       <section class="employee-details-summary" aria-label="Attendance summary"><div><strong>${employeeRecords.length}</strong><span>Attendance days</span></div><div><strong>${employeeRecords[0] ? escapeHtml(displayDate(employeeRecords[0].date)) : '—'}</strong><span>Most recent record</span></div></section>
@@ -2419,8 +2420,7 @@ function updateProfileDeadlineCountdown() {
     $('#employeeDetailsPromptSignOut').hidden = false;
   }
   const formatted = EmployeeDetailsShared.formatCountdown(remaining);
-  const incomplete = employeeDetailsData?.enabled !== false;
-  $('#profileDeadlineBanner').hidden = !incomplete || currentUser?.role !== 'employee';
+  $('#profileDeadlineBanner').hidden = currentUser?.role !== 'employee';
   $('#profileDetailsCountdown').hidden = false;
   $('#profileDetailsCountdown').textContent = formatted;
   $('#homeProfileDeadlineCountdown').textContent = formatted;
@@ -2487,16 +2487,6 @@ function updateAdminProfileDeadlineCountdown() {
 function renderEmployeeDetailsForm() {
   const details = employeeDetailsData;
   if (!details) return;
-  const disabled = details.enabled === false;
-  $('#employeeDetailsDisabled').hidden = !disabled;
-  $('#employeeDetailsDisabled').textContent = disabled
-    ? 'Secure employee details are unavailable. Please contact your administrator.'
-    : '';
-  $('#employeeDetailsForm').hidden = disabled;
-  if (disabled) {
-    $('#employeeDetailsProgress').textContent = 'Secure details are currently unavailable.';
-    return;
-  }
   const fields = details.fields || {};
   $('#employeeDateOfBirth').value = fields.dateOfBirth || '';
   $('#employeeBloodGroup').value = fields.bloodGroup || '';
@@ -2557,11 +2547,6 @@ async function refreshEmployeeDetails({ quiet = false } = {}) {
     renderEmployeeDetailsForm();
     return employeeDetailsData;
   } catch (error) {
-    if (error.payload?.code === 'DOCUMENTS_DISABLED') {
-      employeeDetailsData = { enabled: false, status: 'not_started' };
-      renderEmployeeDetailsForm();
-      return employeeDetailsData;
-    }
     if (!quiet) showToast(error.message);
     throw error;
   }
@@ -2615,7 +2600,7 @@ async function uploadEmployeeDocument(kind, file) {
     if (uploadFile.size > 2 * 1024 * 1024) throw new Error('Choose a document no larger than 2 MB.');
     progress.hidden = false;
     progress.removeAttribute('value');
-    status.textContent = 'Uploading securely…';
+    status.textContent = 'Uploading…';
     employeeDetailsData = await api(`/api/profile/documents/${encodeURIComponent(kind)}`, {
       method: 'PUT',
       body: uploadFile,
@@ -2695,7 +2680,7 @@ function hideEmployeeDetailsSheet() {
 async function queueEmployeeDetailsDialog() {
   if (currentUser?.role !== 'employee' || !freshSignInPending) return;
   const details = await refreshEmployeeDetails({ quiet: true });
-  if (!details || !details.enabled || details.status === 'submitted') return;
+  if (!details || details.status === 'submitted') return;
   const dialog = $('#employeeDetailsPromptDialog');
   const blocked = isProfileBlockMandatory();
   $('#employeeDetailsPromptMessage').textContent = blocked
@@ -2757,11 +2742,6 @@ function employeeIsOverdue(employee) {
 function renderProfileCompletionAdmin() {
   const data = employeeDetailsAdminData;
   if (!data) return;
-  const disabled = !data.enabled;
-  $('#profileCompletionDisabled').hidden = !disabled;
-  $('#profileCompletionDisabled').textContent = disabled
-    ? data.disabledMessage || 'Employee details are disabled. Configure DOCS_ENCRYPTION_KEY to enable secure storage.'
-    : '';
   $('#profileCompletedCount').textContent = data.summary?.completed ?? '0';
   $('#profileInProgressCount').textContent = data.summary?.inProgress ?? '0';
   $('#profileNotStartedCount').textContent = data.summary?.notStarted ?? '0';
@@ -2783,7 +2763,7 @@ function renderProfileCompletionAdmin() {
     const select = document.createElement('input');
     select.type = 'checkbox';
     select.checked = selectedProfileReminderIds.has(employee.employeeId);
-    select.disabled = employee.status === 'submitted' || employee.ended || disabled;
+    select.disabled = employee.status === 'submitted' || employee.ended;
     select.setAttribute('aria-label', `Select ${employee.name} for a reminder`);
     select.addEventListener('change', () => {
       if (select.checked) selectedProfileReminderIds.add(employee.employeeId);
@@ -4837,7 +4817,7 @@ async function updateEmployeeStatus(employeeId, active) {
 }
 
 async function deleteEmployee(employeeId) {
-  if (!window.confirm(`Delete the employee account ${employeeId}? Their saved attendance history will remain in reports, but their secure details and documents will be deleted.`)) return;
+  if (!window.confirm(`Delete the employee account ${employeeId}? Their saved attendance history will remain in reports, but their private details and documents will be deleted.`)) return;
   try {
     await api(`/api/employees/${encodeURIComponent(employeeId)}`, { method: 'DELETE' });
     employees = employees.filter((employee) => employee.id !== employeeId);
@@ -4973,7 +4953,7 @@ function exportEmployeeRegister() {
   const headers = [
     'Sl. No.', 'Employment status', 'Employee_Name', 'Emp. ID', 'Designation',
     'Phone Number', 'Email', 'Emergency Contact (Relation)', 'Phone', 'Address',
-    'Joining date', 'End date',
+    'End date',
   ];
   const rows = [
     [{ value: 'Yitran Technologies India Pvt Ltd (Office, Survey & installation Department)' }],
@@ -4991,7 +4971,6 @@ function exportEmployeeRegister() {
       { value: employee.emergencyContactRelation || '' },
       { value: employee.emergencyContactPhone || '' },
       { value: employee.address || '' },
-      { value: employee.joiningDate || '' },
       { value: employee.endDate || '' },
     ]);
   });

@@ -24,9 +24,6 @@ const {
   validDate: validDateOnly,
   istDate,
   validateProfileFields,
-  encryptAadhaar,
-  decryptAadhaar,
-  encryptionAvailable,
   isEmployedOn,
   deadlineFor,
 } = require('./employee-details-logic.js');
@@ -125,6 +122,12 @@ function validateDatabase(stored, source) {
   else if (!stored.employeeDetails || typeof stored.employeeDetails !== 'object' || Array.isArray(stored.employeeDetails)) {
     throw new Error(`Database at ${source} has an invalid employee details collection.`);
   }
+  for (const user of stored.users) {
+    if (user.role !== 'employee' || !user.joiningDate) continue;
+    const details = stored.employeeDetails[user.id] || (stored.employeeDetails[user.id] = {});
+    if (!details.joiningDate) details.joiningDate = user.joiningDate;
+    delete user.joiningDate;
+  }
   if (stored.profileEnforcement === undefined) stored.profileEnforcement = 'warn';
   if (!['off', 'warn', 'block'].includes(stored.profileEnforcement)) {
     throw new Error(`Database at ${source} has an invalid profile enforcement setting.`);
@@ -188,8 +191,6 @@ async function readDatabase() {
       mime TEXT NOT NULL,
       size INTEGER NOT NULL,
       sha256 TEXT NOT NULL,
-      iv BYTEA,
-      tag BYTEA,
       data BYTEA NOT NULL,
       created_at TIMESTAMPTZ NOT NULL
     )
@@ -330,6 +331,7 @@ function employeeDetailsRecord(employeeId) {
     database.employeeDetails[employeeId] = {
       status: 'not_started',
       version: 0,
+      aadhaarNumber: '',
       documents: {},
       reminders: [],
       adminUpdates: [],
@@ -374,14 +376,6 @@ function profileDocumentList(details) {
 }
 
 function profileDetailsView(employee, details, now = new Date()) {
-  let aadhaarNumber = '';
-  if (details.encryptedAadhaar) {
-    try {
-      aadhaarNumber = formatAadhaar(decryptAadhaar(details.encryptedAadhaar));
-    } catch {
-      throw Object.assign(new Error('Employee details could not be decrypted.'), { code: 'EMPLOYEE_DETAILS_UNAVAILABLE', statusCode: 503 });
-    }
-  }
   const deadline = profileDeadlineState(employee, details, now);
   return {
     employeeId: employee.id,
@@ -389,8 +383,8 @@ function profileDetailsView(employee, details, now = new Date()) {
     fields: {
       dateOfBirth: details.dateOfBirth || '',
       bloodGroup: details.bloodGroup || '',
-      joiningDate: details.joiningDate || employee.joiningDate || '',
-      aadhaarNumber,
+      joiningDate: details.joiningDate || '',
+      aadhaarNumber: formatAadhaar(details.aadhaarNumber || ''),
       consent: details.consent === true,
     },
     documents: profileDocumentList(details),
@@ -405,7 +399,6 @@ function profileDetailsView(employee, details, now = new Date()) {
     profileEnforcement: database.profileEnforcement,
     ...deadline,
     locked: details.status === 'submitted',
-    enabled: encryptionAvailable(),
   };
 }
 
@@ -421,7 +414,7 @@ function activeDetailsReminders(employee, details) {
 }
 
 registerNotificationProvider((employee, now) => {
-  if (!encryptionAvailable() || employee.role !== 'employee' || isProfileDeadlineExempt(employee)) return [];
+  if (employee.role !== 'employee' || isProfileDeadlineExempt(employee)) return [];
   const details = employeeDetailsRecord(employee.id);
   const items = [];
   if (details.status !== 'submitted') {
@@ -690,7 +683,7 @@ function applyEmploymentStatus(employee, statusValue, endDate, reason, actor, { 
   const previousReason = employee.endReason || '';
   if (status.label === 'Resigned' || status.label === 'Terminated') {
     const lastWorkingDay = endDate || today;
-    const joined = database.employeeDetails[employee.id]?.joiningDate || employee.joiningDate || '';
+    const joined = database.employeeDetails[employee.id]?.joiningDate || '';
     const safeReason = cleanSensitiveReason(reason);
     if (!validDateOnly(lastWorkingDay) || lastWorkingDay < (joined || '0000-00-00')
       || lastWorkingDay > addCalendarDays(today, 90) || safeReason.length > 300) {
@@ -1004,15 +997,6 @@ function sanitiseDocumentName(value) {
   return cleaned || 'attachment';
 }
 
-function sendEmployeeDetailsDisabled(response) {
-  return sendCodedError(
-    response,
-    503,
-    'Employee details are disabled. Ask an administrator to configure DOCS_ENCRYPTION_KEY.',
-    'DOCUMENTS_DISABLED',
-  );
-}
-
 function checkProfileUploadLimit(employeeId) {
   const now = Date.now();
   const recent = (profileUploadEvents.get(employeeId) || []).filter((time) => now - time < 60 * 60 * 1000);
@@ -1041,7 +1025,7 @@ async function writeProfileDocument(response, document, filename, download) {
     'Cache-Control': 'private, no-store',
     'Content-Disposition': `${disposition}; filename="${safeName}"`,
   };
-  if (document.mime === 'application/pdf' && disposition === 'inline') {
+  if (document.mime === 'application/pdf') {
     headers['Content-Security-Policy'] = "sandbox; default-src 'none'";
   }
   response.writeHead(200, headers);
@@ -1141,7 +1125,6 @@ function cleanEmployee(user) {
     emergencyContactRelation: user.emergencyContactRelation || '',
     emergencyContactPhone: user.emergencyContactPhone || '',
     employmentStatus: user.employmentStatus || (user.active ? 'Active' : 'Inactive'),
-    joiningDate: database.employeeDetails?.[user.id]?.joiningDate || user.joiningDate || '',
     endDate: user.endDate || '',
     statusChangedAt: user.statusChangedAt || null,
     active,
@@ -1442,7 +1425,7 @@ async function handleApiInternal(request, response, url) {
         changed = true;
       }
     }
-    if (encryptionAvailable() && database.employeeDetails[auth.user.id]) {
+    if (database.employeeDetails[auth.user.id]) {
       const details = employeeDetailsRecord(auth.user.id);
       if (details.status !== 'submitted' && !details.deadlineReadAt) {
         details.deadlineReadAt = now;
@@ -1473,7 +1456,7 @@ async function handleApiInternal(request, response, url) {
     const auth = requireRole(request, response, 'employee');
     if (!auth) return;
     const notificationId = decodeURIComponent(notificationAction[1]);
-    if (encryptionAvailable() && notificationId.startsWith('virtual:employee-details-')) {
+    if (notificationId.startsWith('virtual:employee-details-')) {
       const details = employeeDetailsRecord(auth.user.id);
       const now = new Date().toISOString();
       let updated = false;
@@ -1536,16 +1519,17 @@ async function handleApiInternal(request, response, url) {
     if (!document) return sendJson(response, 404, { error: 'Attachment not found.' });
     const name = sanitiseDocumentName(announcement.attachment.name);
     const etag = `"${document.sha256}"`;
-    response.writeHead(request.headers['if-none-match'] === etag ? 304 : 200, {
+    const headers = {
       'Content-Type': document.mime,
       'Content-Length': String(document.buffer.length),
       'Content-Disposition': `attachment; filename="${name}"`,
-      'Cache-Control': 'private, no-cache',
+      'Cache-Control': 'private, no-store',
       'ETag': etag,
       'X-Content-Type-Options': 'nosniff',
-      'Content-Security-Policy': "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",
       'Referrer-Policy': 'same-origin',
-    });
+    };
+    if (document.mime === 'application/pdf') headers['Content-Security-Policy'] = "sandbox; default-src 'none'";
+    response.writeHead(request.headers['if-none-match'] === etag ? 304 : 200, headers);
     if (request.headers['if-none-match'] !== etag) response.end(document.buffer);
     else response.end();
     return;
@@ -1896,7 +1880,7 @@ async function handleApiInternal(request, response, url) {
         pendingCount: 0,
       });
     }
-    if (!isAdmin && encryptionAvailable() && ['warn', 'block'].includes(database.profileEnforcement)) {
+    if (!isAdmin && ['warn', 'block'].includes(database.profileEnforcement)) {
       const details = employeeDetailsRecord(auth.user.id);
       if (details.status !== 'submitted' && !details.firstPromptedAt
         && !isProfileDeadlineExempt(auth.user)) {
@@ -1927,7 +1911,6 @@ async function handleApiInternal(request, response, url) {
   if (request.method === 'GET' && pathname === '/api/profile/details') {
     const auth = requireRole(request, response, 'employee');
     if (!auth) return;
-    if (!encryptionAvailable()) return sendEmployeeDetailsDisabled(response);
     const now = new Date();
     const details = employeeDetailsRecord(auth.user.id);
     if (['warn', 'block'].includes(database.profileEnforcement)
@@ -1942,22 +1925,17 @@ async function handleApiInternal(request, response, url) {
   if (request.method === 'PUT' && pathname === '/api/profile/details') {
     const auth = requireRole(request, response, 'employee');
     if (!auth) return;
-    if (!encryptionAvailable()) return sendEmployeeDetailsDisabled(response);
     const details = employeeDetailsRecord(auth.user.id);
     if (details.status === 'submitted') {
       return sendCodedError(response, 409, 'Your details have been submitted and can no longer be edited.', 'PROFILE_DETAILS_LOCKED');
     }
     const body = await readRequestBody(request);
     if (!isObject(body)) return sendCodedError(response, 400, 'Enter valid employee details.', 'INVALID_PROFILE_DETAILS');
-    let existingAadhaar = '';
-    try { existingAadhaar = decryptAadhaar(details.encryptedAadhaar); } catch {
-      return sendCodedError(response, 503, 'Employee details could not be decrypted.', 'EMPLOYEE_DETAILS_UNAVAILABLE');
-    }
     const validation = validateProfileFields({
       dateOfBirth: details.dateOfBirth || '',
       bloodGroup: details.bloodGroup || '',
       joiningDate: details.joiningDate || '',
-      aadhaarNumber: existingAadhaar,
+      aadhaarNumber: details.aadhaarNumber || '',
       consent: details.consent === true,
       ...body,
     }, new Date(), false);
@@ -1970,10 +1948,8 @@ async function handleApiInternal(request, response, url) {
       if (Object.hasOwn(body, field)) details[field] = body[field] === '' ? '' : validation.fields[field];
     }
     if (Object.hasOwn(body, 'aadhaarNumber')) {
-      if (!body.aadhaarNumber) delete details.encryptedAadhaar;
-      else details.encryptedAadhaar = encryptAadhaar(validation.fields.aadhaarNumber);
+      details.aadhaarNumber = body.aadhaarNumber ? validation.fields.aadhaarNumber : '';
     }
-    auth.user.joiningDate = details.joiningDate || '';
     details.status = 'draft';
     details.version += 1;
     details.updatedAt = new Date().toISOString();
@@ -1985,22 +1961,15 @@ async function handleApiInternal(request, response, url) {
   if (request.method === 'POST' && pathname === '/api/profile/details/submit') {
     const auth = requireRole(request, response, 'employee');
     if (!auth) return;
-    if (!encryptionAvailable()) return sendEmployeeDetailsDisabled(response);
     const details = employeeDetailsRecord(auth.user.id);
     if (details.status === 'submitted') {
       return sendCodedError(response, 409, 'Your details have already been submitted.', 'PROFILE_DETAILS_LOCKED');
-    }
-    let aadhaarNumber = '';
-    try {
-      aadhaarNumber = decryptAadhaar(details.encryptedAadhaar);
-    } catch {
-      return sendCodedError(response, 503, 'Employee details could not be decrypted.', 'EMPLOYEE_DETAILS_UNAVAILABLE');
     }
     const validation = validateProfileFields({
       dateOfBirth: details.dateOfBirth,
       bloodGroup: details.bloodGroup,
       joiningDate: details.joiningDate,
-      aadhaarNumber,
+      aadhaarNumber: details.aadhaarNumber,
       consent: details.consent,
     }, new Date(), true);
     if (validation.error || Object.keys(EMPLOYEE_DOCUMENT_KINDS).some((kind) => !details.documents[kind])) {
@@ -2018,7 +1987,6 @@ async function handleApiInternal(request, response, url) {
   if (ownProfileDocument && ['GET', 'PUT', 'DELETE'].includes(request.method)) {
     const auth = requireRole(request, response, 'employee');
     if (!auth) return;
-    if (!encryptionAvailable()) return sendEmployeeDetailsDisabled(response);
     const kind = decodeURIComponent(ownProfileDocument[1]);
     if (!Object.hasOwn(EMPLOYEE_DOCUMENT_KINDS, kind)) return sendJson(response, 404, { error: 'Document type not found.' });
     const details = employeeDetailsRecord(auth.user.id);
@@ -2054,7 +2022,6 @@ async function handleApiInternal(request, response, url) {
       ownerId: auth.user.id,
       kind: `employee-${kind}`,
       buffer,
-      encrypt: true,
     });
     const previous = details.documents[kind];
     const document = await documentStore.readDocument(docId);
@@ -2120,8 +2087,6 @@ async function handleApiInternal(request, response, url) {
       ended: rows.filter((item) => item.ended).length,
     };
     return sendJson(response, 200, {
-      enabled: encryptionAvailable(),
-      disabledMessage: encryptionAvailable() ? '' : 'Employee details are disabled. Configure DOCS_ENCRYPTION_KEY to enable secure storage.',
       profileEnforcement: database.profileEnforcement,
       serverNow: now.toISOString(),
       summary,
@@ -2132,7 +2097,6 @@ async function handleApiInternal(request, response, url) {
   if (request.method === 'POST' && pathname === '/api/admin/profile-enforcement') {
     const auth = requireRole(request, response, 'admin');
     if (!auth) return;
-    if (!encryptionAvailable()) return sendEmployeeDetailsDisabled(response);
     const body = await readRequestBody(request);
     if (!isObject(body) || Object.keys(body).length !== 1
       || !['off', 'warn', 'block'].includes(body.profileEnforcement)) {
@@ -2155,7 +2119,6 @@ async function handleApiInternal(request, response, url) {
   if (request.method === 'POST' && pathname === '/api/admin/profile-completion/remind') {
     const auth = requireRole(request, response, 'admin');
     if (!auth) return;
-    if (!encryptionAvailable()) return sendEmployeeDetailsDisabled(response);
     const body = await readRequestBody(request);
     if (!isObject(body) || Object.keys(body).some((key) => key !== 'employeeIds')) {
       return sendCodedError(response, 400, 'Choose valid employee IDs to remind.', 'INVALID_REMINDER_TARGETS');
@@ -2192,7 +2155,6 @@ async function handleApiInternal(request, response, url) {
   if (adminEmployeeDetails && request.method === 'GET') {
     const auth = requireRole(request, response, 'admin');
     if (!auth) return;
-    if (!encryptionAvailable()) return sendEmployeeDetailsDisabled(response);
     const employeeId = decodeURIComponent(adminEmployeeDetails[1]);
     const employee = database.users.find((item) => item.role === 'employee' && item.id === employeeId);
     if (!employee) return sendJson(response, 404, { error: 'Employee not found.' });
@@ -2227,7 +2189,11 @@ async function handleApiInternal(request, response, url) {
     }));
     return sendJson(response, 200, {
       ...profileDetailsView(employee, details, now),
-      employee: { ...cleanEmployee(employee), endReason: employee.endReason || '' },
+      employee: {
+        ...cleanEmployee(employee),
+        joiningDate: details.joiningDate || '',
+        endReason: employee.endReason || '',
+      },
       history,
     });
   }
@@ -2235,7 +2201,6 @@ async function handleApiInternal(request, response, url) {
   if (adminEmployeeDetails && request.method === 'PUT') {
     const auth = requireRole(request, response, 'admin');
     if (!auth) return;
-    if (!encryptionAvailable()) return sendEmployeeDetailsDisabled(response);
     const employeeId = decodeURIComponent(adminEmployeeDetails[1]);
     const employee = database.users.find((item) => item.role === 'employee' && item.id === employeeId);
     if (!employee) return sendJson(response, 404, { error: 'Employee not found.' });
@@ -2252,23 +2217,14 @@ async function handleApiInternal(request, response, url) {
     if (!isObject(input) || Object.keys(input).some((key) => !allowed.includes(key))) {
       return sendCodedError(response, 400, 'Enter valid employee details.', 'INVALID_PROFILE_DETAILS');
     }
-    let existingAadhaar = '';
-    try { existingAadhaar = decryptAadhaar(details.encryptedAadhaar); } catch {
-      return sendCodedError(response, 503, 'Employee details could not be decrypted.', 'EMPLOYEE_DETAILS_UNAVAILABLE');
-    }
     const validation = validateProfileFields({
       dateOfBirth: details.dateOfBirth || '',
       bloodGroup: details.bloodGroup || '',
       joiningDate: details.joiningDate || '',
-      aadhaarNumber: existingAadhaar,
+      aadhaarNumber: details.aadhaarNumber || '',
       ...input,
     }, new Date(), false);
     if (validation.error) return sendCodedError(response, 400, validation.error, 'INVALID_PROFILE_DETAILS');
-    const previousValues = {
-      dateOfBirth: details.dateOfBirth || '',
-      bloodGroup: details.bloodGroup || '',
-      joiningDate: details.joiningDate || '',
-    };
     const changed = [];
     for (const field of ['dateOfBirth', 'bloodGroup', 'joiningDate']) {
       if (!Object.hasOwn(input, field)) continue;
@@ -2280,28 +2236,19 @@ async function handleApiInternal(request, response, url) {
       }
     }
     if (Object.hasOwn(input, 'aadhaarNumber')) {
-      let previous = '';
-      try { previous = decryptAadhaar(details.encryptedAadhaar); } catch {
-        return sendCodedError(response, 503, 'Employee details could not be decrypted.', 'EMPLOYEE_DETAILS_UNAVAILABLE');
-      }
+      const previous = details.aadhaarNumber || '';
       const next = input.aadhaarNumber ? validation.fields.aadhaarNumber : '';
       if (next !== previous) {
-        if (next) details.encryptedAadhaar = encryptAadhaar(next);
-        else delete details.encryptedAadhaar;
+        details.aadhaarNumber = next;
         changed.push('aadhaarNumber');
       }
     }
     if (changed.length) {
-      const safeChanges = changed.filter((field) => field !== 'aadhaarNumber').map((field) => (
-        `${field} changed from "${previousValues[field]}" to "${details[field] || ''}"`
-      ));
-      const summaryParts = changed.includes('aadhaarNumber') ? [...safeChanges, 'aadhaarNumber changed'] : safeChanges;
       details.version += 1;
       details.updatedAt = new Date().toISOString();
       details.updatedBy = auth.user.id;
       details.lastAdminEditAt = details.updatedAt;
       details.lastAdminEditBy = auth.user.name;
-      employee.joiningDate = details.joiningDate || '';
       addEmployeeAdminUpdate(details);
       appendAuditEntry({
         actorId: auth.user.id,
@@ -2309,7 +2256,7 @@ async function handleApiInternal(request, response, url) {
         action: 'employee.details_edit',
         targetType: 'employee',
         targetId: employee.id,
-        summary: `Updated employee details: ${summaryParts.join('; ')}.`,
+        summary: `Updated employee details fields: ${changed.join(', ')}.`,
       });
       await saveDatabase();
     }
@@ -2320,7 +2267,6 @@ async function handleApiInternal(request, response, url) {
   if (adminProfileDocument && ['GET', 'PUT', 'DELETE'].includes(request.method)) {
     const auth = requireRole(request, response, 'admin');
     if (!auth) return;
-    if (!encryptionAvailable()) return sendEmployeeDetailsDisabled(response);
     const employeeId = decodeURIComponent(adminProfileDocument[1]);
     const kind = decodeURIComponent(adminProfileDocument[2]);
     const employee = database.users.find((item) => item.role === 'employee' && item.id === employeeId);
@@ -2375,7 +2321,6 @@ async function handleApiInternal(request, response, url) {
       ownerId: employee.id,
       kind: `employee-${kind}`,
       buffer,
-      encrypt: true,
     });
     const previous = details.documents[kind];
     const document = await documentStore.readDocument(docId);
@@ -2433,7 +2378,6 @@ async function handleApiInternal(request, response, url) {
     const body = await readRequestBody(request);
     const details = employeeDetailsRecord(employeeId);
     const action = adminEmployeeAction[2];
-    if (action !== 'employment' && !encryptionAvailable()) return sendEmployeeDetailsDisabled(response);
     if (action === 'employment') {
       if (!isObject(body) || Object.keys(body).some((key) => !['status', 'endDate', 'reason'].includes(key))
         || typeof body.status !== 'string'
@@ -2510,7 +2454,6 @@ async function handleApiInternal(request, response, url) {
       ownerId: auth.user.id,
       kind: 'announcement-attachment',
       buffer,
-      encrypt: true,
     });
     const oldAttachment = announcement.attachment;
     announcement.attachment = { docId, name, mime, size: buffer.length };
@@ -3339,7 +3282,7 @@ async function handleApiInternal(request, response, url) {
     const body = await readRequestBody(request);
     if (!isObject(body)) return sendJson(response, 400, { error: 'Choose check-in or check-out.' });
     if (!['check-in', 'check-out'].includes(body.action)) return sendJson(response, 400, { error: 'Choose check-in or check-out.' });
-    if (body.action === 'check-in' && database.profileEnforcement === 'block' && encryptionAvailable()) {
+    if (body.action === 'check-in' && database.profileEnforcement === 'block') {
       const details = employeeDetailsRecord(auth.user.id);
       const dueAt = profileDeadlineState(auth.user, details).dueAt;
       if (details.status !== 'submitted' && dueAt && Date.parse(dueAt) <= Date.now()) {

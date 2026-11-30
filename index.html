@@ -308,8 +308,7 @@
             </section>
             <div id="employeeDetailsPanelMount"></div>
             <section class="panel employee-only profile-details-panel" id="employeeDetailsPanel">
-              <div class="panel-heading"><div><p class="eyebrow">HR RECORDS</p><h2>Employee details</h2><p id="employeeDetailsProgress">Loading your secure details…</p></div><div class="profile-details-panel-actions"><div class="profile-details-countdown" id="profileDetailsCountdown" hidden></div><button class="button" id="openEmployeeDetailsButton" type="button">Complete details</button></div></div>
-              <p class="inline-notice" id="employeeDetailsDisabled" role="status" hidden></p>
+              <div class="panel-heading"><div><p class="eyebrow">HR RECORDS</p><h2>Employee details</h2><p id="employeeDetailsProgress">Loading your details…</p></div><div class="profile-details-panel-actions"><div class="profile-details-countdown" id="profileDetailsCountdown" hidden></div><button class="button" id="openEmployeeDetailsButton" type="button">Complete details</button></div></div>
               <p class="inline-notice" id="employeeDetailsSummary" hidden></p>
               <form id="employeeDetailsForm" novalidate>
                 <div class="profile-details-grid">
@@ -343,8 +342,7 @@
             <div class="table-scroll"><table><thead><tr><th><input id="selectAllEmployeesCheckbox" type="checkbox" aria-label="Select all employees"></th><th>Employee details</th><th>Employee ID</th><th>Account status</th><th>Actions</th></tr></thead><tbody id="employeeRows"></tbody></table></div></section></section>
 
           <section class="page admin-only" id="employeeDetails">
-            <div class="page-heading"><div><p class="eyebrow">PRIVATE HR RECORDS</p><h1>Employee details</h1><p class="subheading">Review completion, securely manage documents, and maintain employment status.</p></div><div class="employee-details-admin-actions"><button class="button" id="profileCompletionSettingsButton" type="button">Enforcement settings</button><button class="button" id="remindIncompleteEmployeesButton" type="button">Remind incomplete</button><button class="button" id="remindSelectedEmployeesButton" type="button" hidden>Remind selected</button><button class="button" id="exportProfileCompletionButton" type="button">Export completion CSV</button></div></div>
-            <p class="inline-notice" id="profileCompletionDisabled" role="status" hidden></p>
+            <div class="page-heading"><div><p class="eyebrow">PRIVATE HR RECORDS</p><h1>Employee details</h1><p class="subheading">Review completion, manage documents, and maintain employment status.</p></div><div class="employee-details-admin-actions"><button class="button" id="profileCompletionSettingsButton" type="button">Enforcement settings</button><button class="button" id="remindIncompleteEmployeesButton" type="button">Remind incomplete</button><button class="button" id="remindSelectedEmployeesButton" type="button" hidden>Remind selected</button><button class="button" id="exportProfileCompletionButton" type="button">Export completion CSV</button></div></div>
             <div class="profile-completion-summary">
               <article><span>Completed</span><strong id="profileCompletedCount">0</strong></article><article><span>In progress</span><strong id="profileInProgressCount">0</strong></article><article><span>Not started</span><strong id="profileNotStartedCount">0</strong></article><article><span>Overdue</span><strong id="profileOverdueCount">0</strong></article>
             </div>
@@ -420,7 +418,7 @@
         <select class="input" id="announcementPriority"><option value="normal">Normal</option><option value="important">Important · also shown as a popup</option></select>
         <label class="field-label" for="announcementAttachment">Attachment (optional)</label>
         <input class="input" id="announcementAttachment" type="file" accept="application/pdf,image/jpeg,image/png,.pdf,.jpg,.jpeg,.png">
-        <p class="field-help">PDF, JPG, or PNG · up to 2 MB. Attachments are stored encrypted.</p>
+        <p class="field-help">PDF, JPG, or PNG · up to 2 MB.</p>
         <div class="announcement-file-preview" id="announcementFilePreview" hidden></div>
         <div class="announcement-expiry-fields">
           <label class="field-label" for="announcementDuration">Show for</label>

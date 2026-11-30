@@ -9,7 +9,6 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { setTimeout: delay } = require('node:timers/promises');
 const { test } = require('node:test');
-const { createDocumentStore } = require('../document-store.js');
 const { announcementStatus, activeForEmployee } = require('../announcement-logic.js');
 const {
   isVerhoeffValid,
@@ -37,17 +36,15 @@ async function unusedPort() {
   return port;
 }
 
-async function launchServer(dataDirectory, { encryptionKey = true } = {}) {
+async function launchServer(dataDirectory) {
   const port = await unusedPort();
   const env = {
     ...process.env,
     PORT: String(port),
     DAYMARK_DATA_DIR: dataDirectory,
-    DOCS_ENCRYPTION_KEY: Buffer.alloc(32, 71).toString('base64'),
   };
   delete env.DATABASE_URL;
   delete env.RENDER;
-  if (!encryptionKey) delete env.DOCS_ENCRYPTION_KEY;
   const child = spawn(process.execPath, [path.join(ROOT, 'server.js')], {
     cwd: ROOT,
     env,
@@ -1905,35 +1902,6 @@ test('performance delivery exposes no selfie bytes and serves private photo endp
   });
 });
 
-test('document store encrypts, verifies integrity, and refuses encryption without a key', async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'yitran-documents-'));
-  const originalKey = process.env.DOCS_ENCRYPTION_KEY;
-  const store = createDocumentStore({ directory });
-  const content = Buffer.from('%PDF-1.4\nprivate-document\n%%EOF');
-  t.after(() => {
-    if (originalKey === undefined) delete process.env.DOCS_ENCRYPTION_KEY;
-    else process.env.DOCS_ENCRYPTION_KEY = originalKey;
-    fs.rmSync(directory, { recursive: true, force: true });
-  });
-
-  process.env.DOCS_ENCRYPTION_KEY = Buffer.alloc(32, 19).toString('base64');
-  const id = await store.saveDocument({ ownerId: 'owner-1', kind: 'test', buffer: content, encrypt: true });
-  assert.deepEqual((await store.readDocument(id)).buffer, content);
-  const filename = path.join(directory, `${id}.json`);
-  const stored = JSON.parse(fs.readFileSync(filename, 'utf8'));
-  const ciphertext = Buffer.from(stored.data, 'base64');
-  ciphertext[0] ^= 1;
-  stored.data = ciphertext.toString('base64');
-  fs.writeFileSync(filename, JSON.stringify(stored));
-  await assert.rejects(store.readDocument(id));
-
-  delete process.env.DOCS_ENCRYPTION_KEY;
-  await assert.rejects(
-    store.saveDocument({ ownerId: 'owner-1', kind: 'test', buffer: content, encrypt: true }),
-    /DOCS_ENCRYPTION_KEY is required/,
-  );
-});
-
 test('announcement clock and audience helpers include only scheduled window and matching employees', () => {
   const now = new Date('2026-11-30T10:00:00.000Z');
   const announcement = {
@@ -2048,7 +2016,8 @@ test('announcement attachment uploads validate bytes and downloads use safe head
     assert.equal(downloaded.status, 200);
     assert.equal(downloaded.headers.get('content-type'), 'application/pdf');
     assert.equal(downloaded.headers.get('x-content-type-options'), 'nosniff');
-    assert.equal(downloaded.headers.get('cache-control'), 'private, no-cache');
+    assert.equal(downloaded.headers.get('cache-control'), 'private, no-store');
+    assert.equal(downloaded.headers.get('content-security-policy'), "sandbox; default-src 'none'");
     assert.match(downloaded.headers.get('content-disposition'), /filename="Quarterly report\.pdf"/);
     assert.ok(downloaded.headers.get('etag'));
     assert.deepEqual(downloaded.body, pdf);
@@ -2129,7 +2098,7 @@ test('employee detail validators use Verhoeff, server dates, and IST employment 
   assert.equal(formatCountdown(-(3 * 60 * 60 * 1000 + 12 * 60 * 1000)), 'Overdue by 3 h 12 m');
 });
 
-test('employee secure details are encrypted, role-scoped, versioned, and deletable', async (t) => {
+test('employee details are plaintext, role-scoped, versioned, and deletable', async (t) => {
   await withServer(t, async (app, dataDirectory) => {
     const adminCookie = await createAdmin(app);
     const employeeCookie = await createEmployee(app, adminCookie, 'EMP-DETAILS-1');
@@ -2179,15 +2148,43 @@ test('employee secure details are encrypted, role-scoped, versioned, and deletab
     }
 
     const stateText = fs.readFileSync(path.join(dataDirectory, 'attendance.json'), 'utf8');
-    assert.equal(stateText.includes(aadhaar), false);
+    const storedState = JSON.parse(stateText);
+    assert.equal(storedState.employeeDetails[employee.id].aadhaarNumber, aadhaar);
+    assert.equal(stateText.includes(aadhaar), true);
     assert.equal(stateText.includes(formatted), false);
     assert.equal(stateText.includes('private-document-content'), false);
+    const storedDocuments = fs.readdirSync(path.join(dataDirectory, 'documents'))
+      .map((filename) => JSON.parse(fs.readFileSync(path.join(dataDirectory, 'documents', filename), 'utf8')));
+    assert.ok(storedDocuments.some((document) => Buffer.from(document.data, 'base64').equals(pdf)));
+
+    const adminBootstrap = await app.request('/api/bootstrap', { cookie: adminCookie });
+    const bootstrapText = JSON.stringify(adminBootstrap.payload);
+    const employeeBootstrap = await app.request('/api/bootstrap', { cookie: employeeCookie });
+    const employeeBootstrapText = JSON.stringify(employeeBootstrap.payload);
+    for (const secret of [aadhaar, dob, joined, 'private-document-content']) {
+      assert.equal(bootstrapText.includes(secret), false);
+      assert.equal(employeeBootstrapText.includes(secret), false);
+    }
+    assert.equal(adminBootstrap.payload.employees[0].joiningDate, undefined);
+    const appSource = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
+    const exportStart = appSource.indexOf('function exportEmployeeRegister()');
+    const exportEnd = appSource.indexOf('async function signOut()', exportStart);
+    assert.ok(exportStart >= 0 && exportEnd > exportStart);
+    assert.doesNotMatch(appSource.slice(exportStart, exportEnd), /dateOfBirth|bloodGroup|aadhaarNumber|joiningDate|employeeDetails/);
     const ownDocument = await app.requestRaw('/api/profile/documents/aadhaarCard', { cookie: employeeCookie });
     assert.equal(ownDocument.status, 200);
     assert.equal(ownDocument.headers.get('content-type'), 'application/pdf');
     assert.match(ownDocument.headers.get('content-disposition'), /^attachment;/);
     assert.equal(ownDocument.headers.get('x-content-type-options'), 'nosniff');
-    assert.match(ownDocument.headers.get('cache-control'), /private/);
+    assert.equal(ownDocument.headers.get('cache-control'), 'private, no-store');
+    assert.equal(ownDocument.headers.get('content-security-policy'), 'sandbox; default-src \'none\'');
+    const storedDocumentId = storedState.employeeDetails[employee.id].documents.aadhaarCard.docId;
+    for (const staticPath of [
+      '/data/attendance.json',
+      `/data/documents/${storedDocumentId}.json`,
+    ]) {
+      assert.equal((await app.requestRaw(staticPath)).status, 404);
+    }
 
     const incompleteSubmit = await app.request('/api/profile/details/submit', { method: 'POST', cookie: employeeCookie });
     assert.equal(incompleteSubmit.status, 200);
@@ -2230,8 +2227,13 @@ test('employee secure details are encrypted, role-scoped, versioned, and deletab
     assert.equal(detailViews.length, 1);
     const detailAudits = audit.payload.entries.filter((entry) => entry.action === 'employee.details_edit');
     assert.ok(detailAudits.length > 0);
-    assert.equal(JSON.stringify(audit.payload.entries).includes(aadhaar), false);
-    assert.equal(JSON.stringify(audit.payload.entries).includes('private-document-content'), false);
+    const detailAuditText = JSON.stringify(detailAudits);
+    const auditText = JSON.stringify(audit.payload.entries);
+    for (const secret of [aadhaar, dob, joined, 'AB-', 'private-document-content']) {
+      assert.equal(detailAuditText.includes(secret), false);
+      assert.equal(auditText.includes(secret), false);
+    }
+    assert.match(detailAuditText, /bloodGroup, aadhaarNumber/);
 
     const completion = await app.request('/api/admin/profile-completion', { cookie: adminCookie });
     assert.equal(completion.status, 200);
@@ -2242,18 +2244,4 @@ test('employee secure details are encrypted, role-scoped, versioned, and deletab
     assert.equal(Object.hasOwn(storedDetails.employeeDetails, employee.id), false);
     assert.equal(fs.readdirSync(path.join(dataDirectory, 'documents')).length, 0);
   });
-});
-
-test('employee detail feature refuses plaintext storage when the encryption key is missing', async (t) => {
-  await withServer(t, async (app) => {
-    const adminCookie = await createAdmin(app);
-    const employeeCookie = await createEmployee(app, adminCookie, 'EMP-DETAILS-NOKEY');
-    const employeeDetails = await app.request('/api/profile/details', { cookie: employeeCookie });
-    assert.equal(employeeDetails.status, 503);
-    assert.equal(employeeDetails.payload.code, 'DOCUMENTS_DISABLED');
-    assert.match(employeeDetails.payload.error, /DOCS_ENCRYPTION_KEY/);
-    const completion = await app.request('/api/admin/profile-completion', { cookie: adminCookie });
-    assert.equal(completion.payload.enabled, false);
-    assert.match(completion.payload.disabledMessage, /DOCS_ENCRYPTION_KEY/);
-  }, undefined, { encryptionKey: false });
 });

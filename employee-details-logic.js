@@ -1,5 +1,3 @@
-const crypto = require('node:crypto');
-
 const BLOOD_GROUPS = new Set(['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-', 'Not known']);
 const VERHOEFF_D = [
   [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
@@ -117,39 +115,6 @@ function validateProfileFields(input, now = new Date(), requireComplete = false)
   return { fields };
 }
 
-function encryptionKey() {
-  const encoded = process.env.DOCS_ENCRYPTION_KEY;
-  if (!encoded) throw Object.assign(new Error('Employee details are unavailable because DOCS_ENCRYPTION_KEY is not configured.'), { code: 'DOCUMENTS_DISABLED', statusCode: 503 });
-  const key = Buffer.from(encoded, 'base64');
-  if (key.length !== 32 || key.toString('base64').replace(/=+$/, '') !== encoded.replace(/=+$/, '')) {
-    throw Object.assign(new Error('Employee details are unavailable because DOCS_ENCRYPTION_KEY is invalid.'), { code: 'DOCUMENTS_DISABLED', statusCode: 503 });
-  }
-  return key;
-}
-
-function encryptionAvailable() {
-  try {
-    encryptionKey();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function encryptAadhaar(value) {
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', encryptionKey(), iv);
-  const data = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
-  return { iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), data: data.toString('base64') };
-}
-
-function decryptAadhaar(value) {
-  if (!value) return '';
-  const decipher = crypto.createDecipheriv('aes-256-gcm', encryptionKey(), Buffer.from(value.iv, 'base64'));
-  decipher.setAuthTag(Buffer.from(value.tag, 'base64'));
-  return Buffer.concat([decipher.update(Buffer.from(value.data, 'base64')), decipher.final()]).toString('utf8');
-}
-
 function isEmployedOn(employee, ymdIST) {
   return Boolean(employee && (!employee.endDate || ymdIST <= employee.endDate));
 }
@@ -171,9 +136,6 @@ module.exports = {
   validDate,
   istDate,
   validateProfileFields,
-  encryptAadhaar,
-  decryptAadhaar,
-  encryptionAvailable,
   isEmployedOn,
   deadlineFor,
 };
