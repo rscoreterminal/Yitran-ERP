@@ -2,8 +2,7 @@
   const quotes = window.YITRAN_DAILY_QUOTES;
   const quoteElement = document.getElementById('dailyQuote');
   const quoteText = document.getElementById('dailyQuoteText');
-  const quoteAttribution = document.getElementById('dailyQuoteAttribution');
-  if (!Array.isArray(quotes) || quotes.length === 0 || !quoteElement || !quoteText || !quoteAttribution) {
+  if (!Array.isArray(quotes) || quotes.length === 0 || !quoteElement || !quoteText) {
     throw new Error('The daily quote list or Overview quote element is unavailable.');
   }
 
@@ -51,7 +50,6 @@
     const firstName = name.trim().split(/\s+/)[0];
 
     quoteText.textContent = `${firstName}, ${quotes[index]}`;
-    quoteAttribution.textContent = '— Yitran ERP';
     quoteElement.hidden = false;
     saveSelection(selectionKey, index);
   });

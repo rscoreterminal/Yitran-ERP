@@ -29,7 +29,6 @@ test('Overview quotes are original, personalized, and only rotate on fresh sign-
   const listeners = new Map();
   const saved = new Map();
   const quoteText = { textContent: '' };
-  const quoteAttribution = { textContent: '' };
   const quoteElement = { hidden: true };
   const deterministicMath = Object.create(Math);
   deterministicMath.random = () => 0.5;
@@ -46,7 +45,6 @@ test('Overview quotes are original, personalized, and only rotate on fresh sign-
       getElementById: (id) => ({
         dailyQuote: quoteElement,
         dailyQuoteText: quoteText,
-        dailyQuoteAttribution: quoteAttribution,
       }[id] || null),
     },
     console,
@@ -62,7 +60,7 @@ test('Overview quotes are original, personalized, and only rotate on fresh sign-
   onWorkspaceOpened({ detail: { employeeId: 'EMP-1', name: 'Asha Rao', role: 'employee', freshLogin: true } });
   const firstLoginQuote = quoteText.textContent;
   assert.match(firstLoginQuote, /^Asha, /);
-  assert.equal(quoteAttribution.textContent, '— Yitran ERP');
+  assert.doesNotMatch(firstLoginQuote, /Yitran ERP/);
   assert.equal(quoteElement.hidden, false);
 
   onWorkspaceOpened({ detail: { employeeId: 'EMP-1', name: 'Asha Rao', role: 'employee', freshLogin: false } });
