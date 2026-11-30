@@ -2400,7 +2400,6 @@ function updateProfileDeadlineCountdown() {
   const targets = [
     $('#profileDetailsCountdown'),
     $('#homeProfileDeadlineCountdown'),
-    $('#profileDeadlineDialogCountdown'),
     $('#profileDeadlineSummary'),
   ].filter(Boolean);
   if (!dueAt || employeeDetailsData?.status === 'submitted') {
@@ -2425,6 +2424,7 @@ function updateProfileDeadlineCountdown() {
   $('#profileDetailsCountdown').textContent = formatted;
   $('#homeProfileDeadlineCountdown').textContent = formatted;
   $('#profileDeadlineDialogCountdown').textContent = formatted;
+  $('#profileDeadlineDialogCountdown').hidden = false;
   $$('.notification-deadline-countdown').forEach((element) => { element.textContent = formatted; });
   $('#profileDeadlineSummary').hidden = false;
   const tone = profileDeadlineTone(remaining);

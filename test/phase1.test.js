@@ -2061,6 +2061,16 @@ test('post-login dialog queue preserves priority and runs only on a fresh sign-i
   assert.match(source, /freshSignInPending = true;/);
 });
 
+test('employee deadline countdown stays visible after profile data loads', () => {
+  const source = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
+  const update = source.match(/function updateProfileDeadlineCountdown\(\) \{([\s\S]*?)\n\}/)?.[1];
+  assert.ok(update);
+  const targets = update.match(/const targets = \[([\s\S]*?)\]\.filter\(Boolean\);/)?.[1];
+  assert.ok(targets);
+  assert.doesNotMatch(targets, /profileDeadlineDialogCountdown/);
+  assert.match(update, /\$\('#profileDeadlineDialogCountdown'\)\.hidden = false;/);
+});
+
 test('employee detail validators use Verhoeff, server dates, and IST employment boundaries', () => {
   const aadhaar = validAadhaar();
   assert.equal(isVerhoeffValid(aadhaar), true);
