@@ -1704,10 +1704,10 @@ function historyPunchCard(label, punch) {
   const state = punchState(punch);
   const fieldActivityLabel = state.mode === 'field' ? fieldActivityShortLabel(punch) : '';
   const statusLabel = `${state.mode === 'field' ? 'Field' : 'Office'} / ${state.reviewStatus[0].toUpperCase()}${state.reviewStatus.slice(1)}`;
-  const hasCoordinates = Number.isFinite(punch.latitude) && Number.isFinite(punch.longitude);
-  const coordinateLink = hasCoordinates
-    ? `<a class="employee-history-map-link" href="https://www.google.com/maps?q=${encodeURIComponent(`${punch.latitude},${punch.longitude}`)}" target="_blank" rel="noopener noreferrer">${punch.latitude.toFixed(6)}, ${punch.longitude.toFixed(6)}</a>`
-    : '<span>Coordinates unavailable</span>';
+  const mapUrl = window.YITRAN_LOCATION_HELPERS.buildMapsUrl(punch.latitude, punch.longitude);
+  const mapLink = mapUrl
+    ? `<a class="employee-history-map-link" href="${escapeHtml(mapUrl)}" aria-label="Open ${escapeHtml(label.toLowerCase())} location in Maps" target="_blank" rel="noopener noreferrer"><svg class="icon" aria-hidden="true"><use href="#i-map-pin"></use></svg><span>Open in Maps</span><svg class="icon" aria-hidden="true"><use href="#i-external-link"></use></svg></a>`
+    : '<span class="employee-history-location-missing">Location not recorded</span>';
   const photo = punch.photoUrl
     ? `<img class="employee-history-photo" src="${escapeHtml(punch.photoUrl)}" loading="lazy" decoding="async" alt="${escapeHtml(label)} selfie">`
     : '<div class="employee-history-photo employee-history-photo-empty">No selfie</div>';
@@ -1727,10 +1727,9 @@ function historyPunchCard(label, punch) {
     <div class="employee-history-punch-heading"><div><span>${escapeHtml(label)}</span><strong>${escapeHtml(punch.time || 'Time unavailable')}</strong></div>${statusChipHtml(state.reviewStatus, statusLabel)}</div>
     ${photo}
     <div class="employee-history-details">
-      <div><span>Office or nearest location</span><strong>${escapeHtml(site)}</strong></div>
+      <div class="employee-history-location"><span>Office or nearest location</span><strong>${escapeHtml(site)}</strong>${mapLink}</div>
       <div><span>Distance</span><strong>${escapeHtml(distance)}</strong></div>
       <div><span>GPS accuracy</span><strong>${escapeHtml(accuracy)}</strong></div>
-      <div><span>Coordinates</span>${coordinateLink}</div>
       ${fieldActivity}${fieldActivityDetails}${reviewComment}
     </div>
   </article>`;

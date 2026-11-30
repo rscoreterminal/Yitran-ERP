@@ -81,6 +81,20 @@ test('location helpers validate coordinates, shorten addresses, and bound cache'
   assert.equal(boundedCache['key-200'].address, 'Address 200');
 });
 
+test('employee attendance history offers a map action without printing coordinates', () => {
+  const appSource = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
+  const start = appSource.indexOf('function historyPunchCard(');
+  const end = appSource.indexOf('\nfunction fieldActivityShortLabel(', start);
+  assert.notEqual(start, -1);
+  assert.notEqual(end, -1);
+  const historyPunchCard = appSource.slice(start, end);
+
+  assert.match(historyPunchCard, /employee-history-map-link/);
+  assert.match(historyPunchCard, /Open in Maps/);
+  assert.match(historyPunchCard, /Location not recorded/);
+  assert.doesNotMatch(historyPunchCard, /Coordinates|punch\.(?:latitude|longitude)\.toFixed/);
+});
+
 test('Overview quotes are original, personalized, and only rotate on fresh sign-in', () => {
   const listeners = new Map();
   const saved = new Map();
