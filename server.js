@@ -18,6 +18,18 @@ const {
   announcementStatus,
   activeForEmployee,
 } = require('./announcement-logic.js');
+const {
+  normaliseAadhaar,
+  formatAadhaar,
+  validDate: validDateOnly,
+  istDate,
+  validateProfileFields,
+  encryptAadhaar,
+  decryptAadhaar,
+  encryptionAvailable,
+  isEmployedOn,
+  deadlineFor,
+} = require('./employee-details-logic.js');
 
 const scrypt = promisify(crypto.scrypt);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -76,6 +88,7 @@ const CONTENT_TYPES = {
   '.woff2': 'font/woff2',
 };
 const sessions = new Map();
+const profileUploadEvents = new Map();
 let database;
 let postgresPool;
 let documentStore;
@@ -93,6 +106,8 @@ function emptyDatabase() {
     auditLog: [],
     announcements: [],
     notificationReads: [],
+    employeeDetails: {},
+    profileEnforcement: 'warn',
     employeeIdSequence: 0,
   };
 }
@@ -105,6 +120,14 @@ function validateDatabase(stored, source) {
   for (const key of ['customHolidays', 'passwordResetRequests', 'adminPasswordResetRequests', 'auditLog', 'announcements', 'notificationReads']) {
     if (stored[key] === undefined) stored[key] = [];
     else if (!Array.isArray(stored[key])) throw new Error(`Database at ${source} has an invalid ${key} list.`);
+  }
+  if (stored.employeeDetails === undefined) stored.employeeDetails = {};
+  else if (!stored.employeeDetails || typeof stored.employeeDetails !== 'object' || Array.isArray(stored.employeeDetails)) {
+    throw new Error(`Database at ${source} has an invalid employee details collection.`);
+  }
+  if (stored.profileEnforcement === undefined) stored.profileEnforcement = 'warn';
+  if (!['off', 'warn', 'block'].includes(stored.profileEnforcement)) {
+    throw new Error(`Database at ${source} has an invalid profile enforcement setting.`);
   }
   if (stored.employeeIdSequence !== undefined
     && (!Number.isSafeInteger(stored.employeeIdSequence) || stored.employeeIdSequence < 0)) {
@@ -287,12 +310,161 @@ function getNotificationRead(employeeId, announcementId) {
 }
 
 function activeEmployeeCount() {
-  return database.users.filter((user) => user.role === 'employee' && user.active === true).length;
+  const today = istDate();
+  return database.users.filter((user) => user.role === 'employee'
+    && user.active === true && isEmployedOn(user, today)).length;
 }
 
 function activeAnnouncementItems(employeeId, now) {
   return database.announcements.filter((item) => activeForEmployee(item, employeeId, now));
 }
+
+const EMPLOYEE_DOCUMENT_KINDS = Object.freeze({
+  aadhaarCard: 'Aadhaar card',
+  qualification: 'Latest qualification',
+  resume: 'Resume',
+});
+
+function employeeDetailsRecord(employeeId) {
+  if (!database.employeeDetails[employeeId]) {
+    database.employeeDetails[employeeId] = {
+      status: 'not_started',
+      version: 0,
+      documents: {},
+      reminders: [],
+      adminUpdates: [],
+    };
+  }
+  const details = database.employeeDetails[employeeId];
+  if (!details.documents) details.documents = {};
+  if (!Array.isArray(details.reminders)) details.reminders = [];
+  if (!Array.isArray(details.adminUpdates)) details.adminUpdates = [];
+  if (!['not_started', 'draft', 'submitted'].includes(details.status)) details.status = 'not_started';
+  if (!Number.isSafeInteger(details.version) || details.version < 0) details.version = 0;
+  return details;
+}
+
+function isProfileDeadlineExempt(employee) {
+  return !employee || employee.role !== 'employee' || employee.active !== true
+    || !isEmployedOn(employee, istDate());
+}
+
+function profileDeadlineState(employee, details, now = new Date()) {
+  const dueAt = isProfileDeadlineExempt(employee) || database.profileEnforcement === 'off'
+    ? null
+    : deadlineFor(details);
+  return {
+    dueAt,
+    deadlineState: !dueAt ? 'none' : Date.parse(dueAt) <= now.getTime() ? 'overdue' : 'active',
+  };
+}
+
+function profileDocumentList(details) {
+  return Object.entries(EMPLOYEE_DOCUMENT_KINDS).map(([kind, label]) => {
+    const document = details.documents[kind];
+    return document ? {
+      kind,
+      label,
+      name: document.name,
+      mime: document.mime,
+      size: document.size,
+      createdAt: document.createdAt,
+    } : { kind, label, name: null, mime: null, size: 0, createdAt: null };
+  });
+}
+
+function profileDetailsView(employee, details, now = new Date()) {
+  let aadhaarNumber = '';
+  if (details.encryptedAadhaar) {
+    try {
+      aadhaarNumber = formatAadhaar(decryptAadhaar(details.encryptedAadhaar));
+    } catch {
+      throw Object.assign(new Error('Employee details could not be decrypted.'), { code: 'EMPLOYEE_DETAILS_UNAVAILABLE', statusCode: 503 });
+    }
+  }
+  const deadline = profileDeadlineState(employee, details, now);
+  return {
+    employeeId: employee.id,
+    status: details.status,
+    fields: {
+      dateOfBirth: details.dateOfBirth || '',
+      bloodGroup: details.bloodGroup || '',
+      joiningDate: details.joiningDate || employee.joiningDate || '',
+      aadhaarNumber,
+      consent: details.consent === true,
+    },
+    documents: profileDocumentList(details),
+    version: details.version,
+    updatedAt: details.updatedAt || null,
+    updatedBy: details.updatedBy || null,
+    lastAdminEditAt: details.lastAdminEditAt || null,
+    lastAdminEditBy: details.lastAdminEditBy || null,
+    firstPromptedAt: details.firstPromptedAt || null,
+    extendedUntil: details.extendedUntil || null,
+    serverNow: now.toISOString(),
+    profileEnforcement: database.profileEnforcement,
+    ...deadline,
+    locked: details.status === 'submitted',
+    enabled: encryptionAvailable(),
+  };
+}
+
+function addEmployeeAdminUpdate(details, now = new Date()) {
+  details.adminUpdates.push({ id: crypto.randomUUID(), createdAt: now.toISOString(), readAt: null });
+  details.adminUpdates = details.adminUpdates.slice(-20);
+}
+
+function activeDetailsReminders(employee, details) {
+  if (employee.role !== 'employee' || isProfileDeadlineExempt(employee)
+    || details.status === 'submitted') return [];
+  return details.reminders.filter((reminder) => !reminder.readAt);
+}
+
+registerNotificationProvider((employee, now) => {
+  if (!encryptionAvailable() || employee.role !== 'employee' || isProfileDeadlineExempt(employee)) return [];
+  const details = employeeDetailsRecord(employee.id);
+  const items = [];
+  if (details.status !== 'submitted') {
+    const { dueAt } = profileDeadlineState(employee, details, now);
+    items.push({
+      id: 'virtual:employee-details-deadline',
+      type: 'profile_deadline',
+      title: 'Complete your employee details',
+      body: 'Please finish your employee details before the deadline.',
+      priority: 'normal',
+      createdAt: details.firstPromptedAt || now.toISOString(),
+      dueAt,
+      read: Boolean(details.deadlineReadAt),
+      acknowledged: false,
+    });
+  }
+  for (const reminder of activeDetailsReminders(employee, details)) {
+    items.push({
+      id: `virtual:employee-details-reminder:${reminder.id}`,
+      type: 'profile_reminder',
+      title: 'Complete your employee details',
+      body: 'Your administrator asked you to complete your employee details.',
+      priority: 'normal',
+      createdAt: reminder.createdAt,
+      dueAt: profileDeadlineState(employee, details, now).dueAt,
+      read: Boolean(reminder.readAt),
+      acknowledged: false,
+    });
+  }
+  for (const update of details.adminUpdates.filter((item) => !item.readAt)) {
+    items.push({
+      id: `virtual:employee-details-updated:${update.id}`,
+      type: 'profile_updated',
+      title: 'Employee details updated',
+      body: 'An administrator updated your employee details.',
+      priority: 'normal',
+      createdAt: update.createdAt,
+      read: false,
+      acknowledged: false,
+    });
+  }
+  return items;
+});
 
 function sendJson(response, statusCode, value, extraHeaders = {}) {
   const json = JSON.stringify(value);
@@ -496,6 +668,67 @@ function normalizeEmploymentStatus(value) {
     retired: { label: 'Retired', active: false },
   };
   return statuses[key] || null;
+}
+
+function addCalendarDays(value, days) {
+  const [year, month, day] = value.split('-').map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day + days));
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(date.getUTCDate()).padStart(2, '0')}`;
+}
+
+function cleanSensitiveReason(value) {
+  return String(value || '').replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim();
+}
+
+function applyEmploymentStatus(employee, statusValue, endDate, reason, actor, { audit = true } = {}) {
+  const status = normalizeEmploymentStatus(statusValue);
+  if (!status) return { error: 'Choose a valid employment status.' };
+  const now = new Date();
+  const today = istDate(now);
+  const previousStatus = employee.employmentStatus || (employee.active ? 'Active' : 'Inactive');
+  const previousEndDate = employee.endDate || '';
+  const previousReason = employee.endReason || '';
+  if (status.label === 'Resigned' || status.label === 'Terminated') {
+    const lastWorkingDay = endDate || today;
+    const joined = database.employeeDetails[employee.id]?.joiningDate || employee.joiningDate || '';
+    const safeReason = cleanSensitiveReason(reason);
+    if (!validDateOnly(lastWorkingDay) || lastWorkingDay < (joined || '0000-00-00')
+      || lastWorkingDay > addCalendarDays(today, 90) || safeReason.length > 300) {
+      return { error: 'Enter a last working day from the joining date through 90 days from today, and a reason of 300 characters or fewer.' };
+    }
+    employee.employmentStatus = status.label;
+    employee.endDate = lastWorkingDay;
+    employee.endReason = safeReason;
+    employee.active = lastWorkingDay >= today;
+  } else {
+    employee.employmentStatus = status.label;
+    employee.active = status.active;
+    if (status.label === 'Active') {
+      delete employee.endDate;
+      delete employee.endReason;
+    }
+  }
+  employee.statusChangedAt = now.toISOString();
+  employee.statusChangedBy = actor?.id || 'system';
+  if (!employee.active) {
+    for (const session of sessions.values()) {
+      if (session.userId === employee.id) session.revoked = true;
+    }
+  }
+  if (audit && (previousStatus !== employee.employmentStatus
+    || previousEndDate !== (employee.endDate || '')
+    || previousReason !== (employee.endReason || ''))) {
+    appendAuditEntry({
+      actorId: actor?.id || 'system',
+      actorName: actor?.name || 'System',
+      action: 'employee.employment_change',
+      targetType: 'employee',
+      targetId: employee.id,
+      summary: `Employment changed from ${previousStatus} to ${employee.employmentStatus}${employee.endDate ? `; last working day ${employee.endDate}` : ''}.`,
+      at: now.toISOString(),
+    });
+  }
+  return { employee };
 }
 
 function validateXlsxArchive(buffer) {
@@ -771,6 +1004,50 @@ function sanitiseDocumentName(value) {
   return cleaned || 'attachment';
 }
 
+function sendEmployeeDetailsDisabled(response) {
+  return sendCodedError(
+    response,
+    503,
+    'Employee details are disabled. Ask an administrator to configure DOCS_ENCRYPTION_KEY.',
+    'DOCUMENTS_DISABLED',
+  );
+}
+
+function checkProfileUploadLimit(employeeId) {
+  const now = Date.now();
+  const recent = (profileUploadEvents.get(employeeId) || []).filter((time) => now - time < 60 * 60 * 1000);
+  if (recent.length >= 20) {
+    throw Object.assign(new Error('The upload limit is 20 files per hour. Try again later.'), { statusCode: 429, code: 'UPLOAD_RATE_LIMIT' });
+  }
+  recent.push(now);
+  profileUploadEvents.set(employeeId, recent);
+}
+
+function profileDocumentBytes(details, excludingKind = '') {
+  return Object.entries(details.documents || {}).reduce((total, [kind, item]) => (
+    kind === excludingKind ? total : total + (Number(item.size) || 0)
+  ), 0);
+}
+
+async function writeProfileDocument(response, document, filename, download) {
+  const disposition = download || document.mime === 'application/pdf' || document.mime.startsWith('image/')
+    ? (download ? 'attachment' : 'inline')
+    : 'attachment';
+  const safeName = sanitiseDocumentName(filename || 'employee-document');
+  const headers = {
+    'Content-Type': document.mime,
+    'Content-Length': String(document.buffer.length),
+    'X-Content-Type-Options': 'nosniff',
+    'Cache-Control': 'private, no-store',
+    'Content-Disposition': `${disposition}; filename="${safeName}"`,
+  };
+  if (document.mime === 'application/pdf' && disposition === 'inline') {
+    headers['Content-Security-Policy'] = "sandbox; default-src 'none'";
+  }
+  response.writeHead(200, headers);
+  response.end(document.buffer);
+}
+
 function announcementExpiry(body, startsAt) {
   const durationDays = body.durationDays ?? body.duration;
   let expiresAt;
@@ -831,7 +1108,8 @@ function requireRole(request, response, role) {
     sendCodedError(response, 401, 'Your session has ended. Please sign in again to continue.', 'SESSION_EXPIRED');
     return null;
   }
-  if (!auth.user.active || auth.session.revoked) {
+  if (!auth.user.active || auth.session.revoked
+    || (auth.user.role === 'employee' && !isEmployedOn(auth.user, istDate()))) {
     sessions.delete(auth.token);
     const status = auth.user.employmentStatus || 'Inactive';
     sendJson(response, 401, {
@@ -851,6 +1129,7 @@ function requireRole(request, response, role) {
 }
 
 function cleanEmployee(user) {
+  const active = user.role === 'employee' ? user.active === true && isEmployedOn(user, istDate()) : user.active;
   return {
     id: user.id,
     name: user.name,
@@ -862,7 +1141,10 @@ function cleanEmployee(user) {
     emergencyContactRelation: user.emergencyContactRelation || '',
     emergencyContactPhone: user.emergencyContactPhone || '',
     employmentStatus: user.employmentStatus || (user.active ? 'Active' : 'Inactive'),
-    active: user.active,
+    joiningDate: database.employeeDetails?.[user.id]?.joiningDate || user.joiningDate || '',
+    endDate: user.endDate || '',
+    statusChangedAt: user.statusChangedAt || null,
+    active,
   };
 }
 
@@ -1024,19 +1306,41 @@ function isStateMutationRequest(request, pathname) {
     '/api/attendance',
     '/api/admin/locations',
     '/api/admin/announcements',
+    '/api/admin/profile-completion/remind',
+    '/api/admin/profile-enforcement',
     '/api/admin/attendance/review',
     '/api/admin/attendance/review/bulk-approve',
   ].includes(pathname)) return true;
-  if (request.method === 'GET' && pathname === '/api/admin/password-resets') return true;
+  if (request.method === 'GET' && (
+    pathname === '/api/admin/password-resets'
+    || /^\/api\/admin\/employees\/[^/]+\/details$/.test(pathname)
+    || pathname === '/api/bootstrap'
+  )) return true;
   if (request.method === 'PATCH' && (
     /^\/api\/employees\/[^/]+$/.test(pathname)
     || /^\/api\/employees\/[^/]+\/profile-picture$/.test(pathname)
     || /^\/api\/admin\/locations\/[^/]+$/.test(pathname)
     || pathname === '/api/admin/profile'
     || pathname === '/api/profile/picture'
+    || pathname === '/api/profile/details'
     || /^\/api\/admin\/announcements\/[^/]+$/.test(pathname)
   )) return true;
   if (request.method === 'PUT' && /^\/api\/admin\/announcements\/[^/]+\/attachment$/.test(pathname)) return true;
+  if (request.method === 'PUT' && (
+    pathname === '/api/profile/details'
+    || pathname === '/api/profile/photo'
+    || /^\/api\/profile\/documents\/[^/]+$/.test(pathname)
+    || /^\/api\/admin\/employees\/[^/]+\/(?:details|documents\/[^/]+|photo)$/.test(pathname)
+  )) return true;
+  if (request.method === 'DELETE' && (
+    /^\/api\/profile\/documents\/[^/]+$/.test(pathname)
+    || /^\/api\/admin\/employees\/[^/]+\/documents\/[^/]+$/.test(pathname)
+  )) return true;
+  if (request.method === 'POST' && (
+    pathname === '/api/profile/details/submit'
+    || /^\/api\/admin\/employees\/[^/]+\/(?:unlock|extend)$/.test(pathname)
+    || /^\/api\/admin\/employees\/[^/]+\/employment$/.test(pathname)
+  )) return true;
   if (request.method === 'POST' && (
     /^\/api\/notifications\/[^/]+\/(?:read|ack)$/.test(pathname)
     || pathname === '/api/notifications/read-all'
@@ -1138,6 +1442,25 @@ async function handleApiInternal(request, response, url) {
         changed = true;
       }
     }
+    if (encryptionAvailable() && database.employeeDetails[auth.user.id]) {
+      const details = employeeDetailsRecord(auth.user.id);
+      if (details.status !== 'submitted' && !details.deadlineReadAt) {
+        details.deadlineReadAt = now;
+        changed = true;
+      }
+      for (const reminder of details.reminders) {
+        if (!reminder.readAt) {
+          reminder.readAt = now;
+          changed = true;
+        }
+      }
+      for (const update of details.adminUpdates) {
+        if (!update.readAt) {
+          update.readAt = now;
+          changed = true;
+        }
+      }
+    }
     if (changed) {
       await saveDatabase({ bumpRevision: false });
       notificationReadRevision += 1;
@@ -1149,7 +1472,31 @@ async function handleApiInternal(request, response, url) {
   if (request.method === 'POST' && notificationAction) {
     const auth = requireRole(request, response, 'employee');
     if (!auth) return;
-    const announcement = database.announcements.find((item) => item.id === decodeURIComponent(notificationAction[1]));
+    const notificationId = decodeURIComponent(notificationAction[1]);
+    if (encryptionAvailable() && notificationId.startsWith('virtual:employee-details-')) {
+      const details = employeeDetailsRecord(auth.user.id);
+      const now = new Date().toISOString();
+      let updated = false;
+      if (notificationId === 'virtual:employee-details-deadline' && notificationAction[2] === 'read') {
+        details.deadlineReadAt = now;
+        updated = true;
+      } else {
+        const reminderMatch = /^virtual:employee-details-reminder:([0-9a-f-]+)$/.exec(notificationId);
+        const updateMatch = /^virtual:employee-details-updated:([0-9a-f-]+)$/.exec(notificationId);
+        const target = reminderMatch
+          ? details.reminders.find((item) => item.id === reminderMatch[1])
+          : updateMatch ? details.adminUpdates.find((item) => item.id === updateMatch[1]) : null;
+        if (target && notificationAction[2] === 'read') {
+          target.readAt = now;
+          updated = true;
+        }
+      }
+      if (!updated) return sendJson(response, 404, { error: 'Notification not found.' });
+      await saveDatabase({ bumpRevision: false });
+      notificationReadRevision += 1;
+      return sendJson(response, 200, { ok: true });
+    }
+    const announcement = database.announcements.find((item) => item.id === notificationId);
     if (!announcement || !activeForEmployee(announcement, auth.user.id, new Date())) {
       return sendJson(response, 404, { error: 'Notification not found.' });
     }
@@ -1260,7 +1607,8 @@ async function handleApiInternal(request, response, url) {
           : 'This belongs to an administrator account. Use the Administrator sign-in option to continue.',
         'ROLE_MISMATCH');
     }
-    if (!matchingIdentity.active || matchingIdentity.session?.revoked) {
+    if (!matchingIdentity.active || matchingIdentity.session?.revoked
+      || (matchingIdentity.role === 'employee' && !isEmployedOn(matchingIdentity, istDate()))) {
       const status = matchingIdentity.employmentStatus || 'Inactive';
       return sendCodedError(response, 403,
         `Your account is marked "${status}" and sign-in is not available. Please contact the administrator.`,
@@ -1548,6 +1896,14 @@ async function handleApiInternal(request, response, url) {
         pendingCount: 0,
       });
     }
+    if (!isAdmin && encryptionAvailable() && ['warn', 'block'].includes(database.profileEnforcement)) {
+      const details = employeeDetailsRecord(auth.user.id);
+      if (details.status !== 'submitted' && !details.firstPromptedAt
+        && !isProfileDeadlineExempt(auth.user)) {
+        details.firstPromptedAt = new Date().toISOString();
+        await saveDatabase({ bumpRevision: false });
+      }
+    }
     const ownRecords = database.records.filter((record) => isAdmin || record.employeeId === auth.user.id);
     const data = {
       user: publicUser(auth.user),
@@ -1566,6 +1922,578 @@ async function handleApiInternal(request, response, url) {
       data.pendingCount = pendingAttendanceItems().length;
     }
     return sendJson(response, 200, data);
+  }
+
+  if (request.method === 'GET' && pathname === '/api/profile/details') {
+    const auth = requireRole(request, response, 'employee');
+    if (!auth) return;
+    if (!encryptionAvailable()) return sendEmployeeDetailsDisabled(response);
+    const now = new Date();
+    const details = employeeDetailsRecord(auth.user.id);
+    if (['warn', 'block'].includes(database.profileEnforcement)
+      && details.status !== 'submitted' && !details.firstPromptedAt
+      && !isProfileDeadlineExempt(auth.user)) {
+      details.firstPromptedAt = now.toISOString();
+      await saveDatabase({ bumpRevision: false });
+    }
+    return sendJson(response, 200, profileDetailsView(auth.user, details, now));
+  }
+
+  if (request.method === 'PUT' && pathname === '/api/profile/details') {
+    const auth = requireRole(request, response, 'employee');
+    if (!auth) return;
+    if (!encryptionAvailable()) return sendEmployeeDetailsDisabled(response);
+    const details = employeeDetailsRecord(auth.user.id);
+    if (details.status === 'submitted') {
+      return sendCodedError(response, 409, 'Your details have been submitted and can no longer be edited.', 'PROFILE_DETAILS_LOCKED');
+    }
+    const body = await readRequestBody(request);
+    if (!isObject(body)) return sendCodedError(response, 400, 'Enter valid employee details.', 'INVALID_PROFILE_DETAILS');
+    let existingAadhaar = '';
+    try { existingAadhaar = decryptAadhaar(details.encryptedAadhaar); } catch {
+      return sendCodedError(response, 503, 'Employee details could not be decrypted.', 'EMPLOYEE_DETAILS_UNAVAILABLE');
+    }
+    const validation = validateProfileFields({
+      dateOfBirth: details.dateOfBirth || '',
+      bloodGroup: details.bloodGroup || '',
+      joiningDate: details.joiningDate || '',
+      aadhaarNumber: existingAadhaar,
+      consent: details.consent === true,
+      ...body,
+    }, new Date(), false);
+    if (validation.error) return sendCodedError(response, 400, validation.error, 'INVALID_PROFILE_DETAILS');
+    const allowed = ['dateOfBirth', 'bloodGroup', 'joiningDate', 'aadhaarNumber', 'consent'];
+    if (Object.keys(body).some((key) => !allowed.includes(key))) {
+      return sendCodedError(response, 400, 'Enter valid employee details.', 'INVALID_PROFILE_DETAILS');
+    }
+    for (const field of ['dateOfBirth', 'bloodGroup', 'joiningDate', 'consent']) {
+      if (Object.hasOwn(body, field)) details[field] = body[field] === '' ? '' : validation.fields[field];
+    }
+    if (Object.hasOwn(body, 'aadhaarNumber')) {
+      if (!body.aadhaarNumber) delete details.encryptedAadhaar;
+      else details.encryptedAadhaar = encryptAadhaar(validation.fields.aadhaarNumber);
+    }
+    auth.user.joiningDate = details.joiningDate || '';
+    details.status = 'draft';
+    details.version += 1;
+    details.updatedAt = new Date().toISOString();
+    details.updatedBy = auth.user.id;
+    await saveDatabase();
+    return sendJson(response, 200, profileDetailsView(auth.user, details));
+  }
+
+  if (request.method === 'POST' && pathname === '/api/profile/details/submit') {
+    const auth = requireRole(request, response, 'employee');
+    if (!auth) return;
+    if (!encryptionAvailable()) return sendEmployeeDetailsDisabled(response);
+    const details = employeeDetailsRecord(auth.user.id);
+    if (details.status === 'submitted') {
+      return sendCodedError(response, 409, 'Your details have already been submitted.', 'PROFILE_DETAILS_LOCKED');
+    }
+    let aadhaarNumber = '';
+    try {
+      aadhaarNumber = decryptAadhaar(details.encryptedAadhaar);
+    } catch {
+      return sendCodedError(response, 503, 'Employee details could not be decrypted.', 'EMPLOYEE_DETAILS_UNAVAILABLE');
+    }
+    const validation = validateProfileFields({
+      dateOfBirth: details.dateOfBirth,
+      bloodGroup: details.bloodGroup,
+      joiningDate: details.joiningDate,
+      aadhaarNumber,
+      consent: details.consent,
+    }, new Date(), true);
+    if (validation.error || Object.keys(EMPLOYEE_DOCUMENT_KINDS).some((kind) => !details.documents[kind])) {
+      return sendCodedError(response, 400, validation.error || 'Upload all three required documents before submitting.', 'PROFILE_DETAILS_INCOMPLETE');
+    }
+    details.status = 'submitted';
+    details.version += 1;
+    details.updatedAt = new Date().toISOString();
+    details.updatedBy = auth.user.id;
+    await saveDatabase();
+    return sendJson(response, 200, profileDetailsView(auth.user, details));
+  }
+
+  const ownProfileDocument = /^\/api\/profile\/documents\/([^/]+)$/.exec(pathname);
+  if (ownProfileDocument && ['GET', 'PUT', 'DELETE'].includes(request.method)) {
+    const auth = requireRole(request, response, 'employee');
+    if (!auth) return;
+    if (!encryptionAvailable()) return sendEmployeeDetailsDisabled(response);
+    const kind = decodeURIComponent(ownProfileDocument[1]);
+    if (!Object.hasOwn(EMPLOYEE_DOCUMENT_KINDS, kind)) return sendJson(response, 404, { error: 'Document type not found.' });
+    const details = employeeDetailsRecord(auth.user.id);
+    if (request.method === 'GET') {
+      const metadata = details.documents[kind];
+      if (!metadata) return sendJson(response, 404, { error: 'Document not found.' });
+      const document = await documentStore.readDocument(metadata.docId);
+      if (!document) return sendJson(response, 404, { error: 'Document not found.' });
+      await writeProfileDocument(response, document, metadata.name, true);
+      return;
+    }
+    if (details.status === 'submitted') {
+      return sendCodedError(response, 409, 'Your details have been submitted and can no longer be edited.', 'PROFILE_DETAILS_LOCKED');
+    }
+    if (request.method === 'DELETE') {
+      const previous = details.documents[kind];
+      if (previous) await documentStore.deleteDocument(previous.docId);
+      delete details.documents[kind];
+      details.status = 'draft';
+      details.version += 1;
+      details.updatedAt = new Date().toISOString();
+      details.updatedBy = auth.user.id;
+      await saveDatabase();
+      return sendJson(response, 200, profileDetailsView(auth.user, details));
+    }
+    checkProfileUploadLimit(auth.user.id);
+    const buffer = await readRawRequestBody(request);
+    if (profileDocumentBytes(details, kind) + buffer.length > 8 * 1024 * 1024) {
+      return sendCodedError(response, 413, 'Employee documents must total 8 MB or less.', 'PROFILE_DOCUMENT_LIMIT');
+    }
+    const name = sanitiseDocumentName(request.headers['x-file-name'] || EMPLOYEE_DOCUMENT_KINDS[kind]);
+    const docId = await documentStore.saveDocument({
+      ownerId: auth.user.id,
+      kind: `employee-${kind}`,
+      buffer,
+      encrypt: true,
+    });
+    const previous = details.documents[kind];
+    const document = await documentStore.readDocument(docId);
+    details.documents[kind] = {
+      docId,
+      name,
+      mime: document.mime,
+      size: document.size,
+      createdAt: document.createdAt,
+    };
+    details.status = 'draft';
+    details.version += 1;
+    details.updatedAt = new Date().toISOString();
+    details.updatedBy = auth.user.id;
+    await saveDatabase();
+    if (previous) await documentStore.deleteDocument(previous.docId);
+    return sendJson(response, 200, profileDetailsView(auth.user, details));
+  }
+
+  if (request.method === 'PUT' && pathname === '/api/profile/photo') {
+    const auth = requireRole(request, response, 'employee');
+    if (!auth) return;
+    const body = await readRequestBody(request);
+    if (!isObject(body) || Object.keys(body).length !== 1
+      || !Object.hasOwn(body, 'profilePicture') || !validProfilePicture(body.profilePicture)) {
+      return sendCodedError(response, 400, 'Choose a valid profile picture before saving.', 'INVALID_PROFILE_PICTURE');
+    }
+    auth.user.profilePicture = body.profilePicture;
+    auth.user.updatedAt = new Date().toISOString();
+    await saveDatabase();
+    return sendJson(response, 200, { user: publicUser(auth.user) });
+  }
+
+  const adminProfileCompletion = request.method === 'GET'
+    && pathname === '/api/admin/profile-completion';
+  if (adminProfileCompletion) {
+    const auth = requireRole(request, response, 'admin');
+    if (!auth) return;
+    const now = new Date();
+    const today = istDate(now);
+    const rows = database.users.filter((user) => user.role === 'employee').map((employee) => {
+      const details = employeeDetailsRecord(employee.id);
+      const deadline = profileDeadlineState(employee, details, now);
+      const ended = !isEmployedOn(employee, today);
+      return {
+        employeeId: employee.id,
+        name: employee.name,
+        profilePicture: employee.profilePicture || null,
+        status: details.status,
+        dueAt: deadline.dueAt,
+        extendedUntil: details.extendedUntil || null,
+        employmentStatus: employee.employmentStatus || (employee.active ? 'Active' : 'Inactive'),
+        endDate: employee.endDate || '',
+        ended,
+        deadlineState: deadline.deadlineState,
+      };
+    });
+    const summary = {
+      completed: rows.filter((item) => item.status === 'submitted').length,
+      inProgress: rows.filter((item) => item.status === 'draft').length,
+      notStarted: rows.filter((item) => item.status === 'not_started').length,
+      overdue: rows.filter((item) => item.status !== 'submitted' && item.deadlineState === 'overdue').length,
+      ended: rows.filter((item) => item.ended).length,
+    };
+    return sendJson(response, 200, {
+      enabled: encryptionAvailable(),
+      disabledMessage: encryptionAvailable() ? '' : 'Employee details are disabled. Configure DOCS_ENCRYPTION_KEY to enable secure storage.',
+      profileEnforcement: database.profileEnforcement,
+      serverNow: now.toISOString(),
+      summary,
+      employees: rows,
+    });
+  }
+
+  if (request.method === 'POST' && pathname === '/api/admin/profile-enforcement') {
+    const auth = requireRole(request, response, 'admin');
+    if (!auth) return;
+    if (!encryptionAvailable()) return sendEmployeeDetailsDisabled(response);
+    const body = await readRequestBody(request);
+    if (!isObject(body) || Object.keys(body).length !== 1
+      || !['off', 'warn', 'block'].includes(body.profileEnforcement)) {
+      return sendCodedError(response, 400, 'Choose Off, Warn only, or Block attendance after the deadline.', 'INVALID_PROFILE_ENFORCEMENT');
+    }
+    const previous = database.profileEnforcement;
+    database.profileEnforcement = body.profileEnforcement;
+    appendAuditEntry({
+      actorId: auth.user.id,
+      actorName: auth.user.name,
+      action: 'employee.profile_enforcement',
+      targetType: 'profile_completion',
+      targetId: 'settings',
+      summary: `Profile completion enforcement changed from ${previous} to ${body.profileEnforcement}.`,
+    });
+    await saveDatabase();
+    return sendJson(response, 200, { profileEnforcement: database.profileEnforcement });
+  }
+
+  if (request.method === 'POST' && pathname === '/api/admin/profile-completion/remind') {
+    const auth = requireRole(request, response, 'admin');
+    if (!auth) return;
+    if (!encryptionAvailable()) return sendEmployeeDetailsDisabled(response);
+    const body = await readRequestBody(request);
+    if (!isObject(body) || Object.keys(body).some((key) => key !== 'employeeIds')) {
+      return sendCodedError(response, 400, 'Choose valid employee IDs to remind.', 'INVALID_REMINDER_TARGETS');
+    }
+    const requestedIds = body.employeeIds === undefined ? null : body.employeeIds;
+    if (requestedIds !== null && (!Array.isArray(requestedIds) || requestedIds.length > 1000
+      || requestedIds.some((id) => typeof id !== 'string'))) {
+      return sendCodedError(response, 400, 'Choose valid employee IDs to remind.', 'INVALID_REMINDER_TARGETS');
+    }
+    const selected = database.users.filter((employee) => employee.role === 'employee'
+      && (!requestedIds || requestedIds.includes(employee.id))
+      && employee.active === true
+      && isEmployedOn(employee, istDate())
+      && employeeDetailsRecord(employee.id).status !== 'submitted');
+    const now = new Date().toISOString();
+    for (const employee of selected) {
+      const details = employeeDetailsRecord(employee.id);
+      details.reminders.push({ id: crypto.randomUUID(), createdAt: now, readAt: null });
+      details.reminders = details.reminders.slice(-20);
+    }
+    appendAuditEntry({
+      actorId: auth.user.id,
+      actorName: auth.user.name,
+      action: 'employee.profile_reminder',
+      targetType: 'profile_completion',
+      targetId: 'selected',
+      summary: `Sent profile completion reminders to ${selected.length} employee(s).`,
+    });
+    await saveDatabase();
+    return sendJson(response, 200, { remindedCount: selected.length });
+  }
+
+  const adminEmployeeDetails = /^\/api\/admin\/employees\/([^/]+)\/details$/.exec(pathname);
+  if (adminEmployeeDetails && request.method === 'GET') {
+    const auth = requireRole(request, response, 'admin');
+    if (!auth) return;
+    if (!encryptionAvailable()) return sendEmployeeDetailsDisabled(response);
+    const employeeId = decodeURIComponent(adminEmployeeDetails[1]);
+    const employee = database.users.find((item) => item.role === 'employee' && item.id === employeeId);
+    if (!employee) return sendJson(response, 404, { error: 'Employee not found.' });
+    const now = new Date();
+    const priorView = database.auditLog.some((entry) => entry.action === 'details.view'
+      && entry.actorId === auth.user.id && entry.targetId === employee.id
+      && Date.parse(entry.at) > now.getTime() - 60 * 60 * 1000);
+    if (!priorView) {
+      appendAuditEntry({
+        actorId: auth.user.id,
+        actorName: auth.user.name,
+        action: 'details.view',
+        targetType: 'employee',
+        targetId: employee.id,
+        summary: `Viewed details for employee ${employee.id}.`,
+        at: now.toISOString(),
+      });
+      await saveDatabase();
+    }
+    const details = employeeDetailsRecord(employee.id);
+    const allowedActivity = new Set([
+      'details.view', 'employee.details_edit', 'employee.details_unlock',
+      'employee.details_extend', 'employee.document_change', 'employee.employment_change',
+      'employee.profile_reminder', 'employee.profile_enforcement',
+    ]);
+    const history = database.auditLog.filter((entry) => entry.targetId === employee.id
+      && allowedActivity.has(entry.action)).slice(-100).reverse().map((entry) => ({
+      at: entry.at,
+      actorName: entry.actorName,
+      action: entry.action,
+      summary: entry.summary,
+    }));
+    return sendJson(response, 200, {
+      ...profileDetailsView(employee, details, now),
+      employee: { ...cleanEmployee(employee), endReason: employee.endReason || '' },
+      history,
+    });
+  }
+
+  if (adminEmployeeDetails && request.method === 'PUT') {
+    const auth = requireRole(request, response, 'admin');
+    if (!auth) return;
+    if (!encryptionAvailable()) return sendEmployeeDetailsDisabled(response);
+    const employeeId = decodeURIComponent(adminEmployeeDetails[1]);
+    const employee = database.users.find((item) => item.role === 'employee' && item.id === employeeId);
+    if (!employee) return sendJson(response, 404, { error: 'Employee not found.' });
+    const body = await readRequestBody(request);
+    const { version, ...input } = body || {};
+    if (!Number.isSafeInteger(version)) return sendCodedError(response, 400, 'A current employee details version is required.', 'VERSION_REQUIRED');
+    const details = employeeDetailsRecord(employeeId);
+    if (version !== details.version) {
+      return sendCodedError(response, 409, 'This record was changed by someone else. Reload to continue.', 'VERSION_CONFLICT', {
+        latest: profileDetailsView(employee, details),
+      });
+    }
+    const allowed = ['dateOfBirth', 'bloodGroup', 'joiningDate', 'aadhaarNumber'];
+    if (!isObject(input) || Object.keys(input).some((key) => !allowed.includes(key))) {
+      return sendCodedError(response, 400, 'Enter valid employee details.', 'INVALID_PROFILE_DETAILS');
+    }
+    let existingAadhaar = '';
+    try { existingAadhaar = decryptAadhaar(details.encryptedAadhaar); } catch {
+      return sendCodedError(response, 503, 'Employee details could not be decrypted.', 'EMPLOYEE_DETAILS_UNAVAILABLE');
+    }
+    const validation = validateProfileFields({
+      dateOfBirth: details.dateOfBirth || '',
+      bloodGroup: details.bloodGroup || '',
+      joiningDate: details.joiningDate || '',
+      aadhaarNumber: existingAadhaar,
+      ...input,
+    }, new Date(), false);
+    if (validation.error) return sendCodedError(response, 400, validation.error, 'INVALID_PROFILE_DETAILS');
+    const previousValues = {
+      dateOfBirth: details.dateOfBirth || '',
+      bloodGroup: details.bloodGroup || '',
+      joiningDate: details.joiningDate || '',
+    };
+    const changed = [];
+    for (const field of ['dateOfBirth', 'bloodGroup', 'joiningDate']) {
+      if (!Object.hasOwn(input, field)) continue;
+      const next = input[field] === '' ? '' : validation.fields[field];
+      const previous = details[field] || '';
+      if (next !== previous) {
+        details[field] = next;
+        changed.push(field);
+      }
+    }
+    if (Object.hasOwn(input, 'aadhaarNumber')) {
+      let previous = '';
+      try { previous = decryptAadhaar(details.encryptedAadhaar); } catch {
+        return sendCodedError(response, 503, 'Employee details could not be decrypted.', 'EMPLOYEE_DETAILS_UNAVAILABLE');
+      }
+      const next = input.aadhaarNumber ? validation.fields.aadhaarNumber : '';
+      if (next !== previous) {
+        if (next) details.encryptedAadhaar = encryptAadhaar(next);
+        else delete details.encryptedAadhaar;
+        changed.push('aadhaarNumber');
+      }
+    }
+    if (changed.length) {
+      const safeChanges = changed.filter((field) => field !== 'aadhaarNumber').map((field) => (
+        `${field} changed from "${previousValues[field]}" to "${details[field] || ''}"`
+      ));
+      const summaryParts = changed.includes('aadhaarNumber') ? [...safeChanges, 'aadhaarNumber changed'] : safeChanges;
+      details.version += 1;
+      details.updatedAt = new Date().toISOString();
+      details.updatedBy = auth.user.id;
+      details.lastAdminEditAt = details.updatedAt;
+      details.lastAdminEditBy = auth.user.name;
+      employee.joiningDate = details.joiningDate || '';
+      addEmployeeAdminUpdate(details);
+      appendAuditEntry({
+        actorId: auth.user.id,
+        actorName: auth.user.name,
+        action: 'employee.details_edit',
+        targetType: 'employee',
+        targetId: employee.id,
+        summary: `Updated employee details: ${summaryParts.join('; ')}.`,
+      });
+      await saveDatabase();
+    }
+    return sendJson(response, 200, profileDetailsView(employee, details));
+  }
+
+  const adminProfileDocument = /^\/api\/admin\/employees\/([^/]+)\/documents\/([^/]+)$/.exec(pathname);
+  if (adminProfileDocument && ['GET', 'PUT', 'DELETE'].includes(request.method)) {
+    const auth = requireRole(request, response, 'admin');
+    if (!auth) return;
+    if (!encryptionAvailable()) return sendEmployeeDetailsDisabled(response);
+    const employeeId = decodeURIComponent(adminProfileDocument[1]);
+    const kind = decodeURIComponent(adminProfileDocument[2]);
+    const employee = database.users.find((item) => item.role === 'employee' && item.id === employeeId);
+    if (!employee) return sendJson(response, 404, { error: 'Employee not found.' });
+    if (!Object.hasOwn(EMPLOYEE_DOCUMENT_KINDS, kind)) return sendJson(response, 404, { error: 'Document type not found.' });
+    const details = employeeDetailsRecord(employeeId);
+    if (request.method === 'GET') {
+      const metadata = details.documents[kind];
+      if (!metadata) return sendJson(response, 404, { error: 'Document not found.' });
+      const document = await documentStore.readDocument(metadata.docId);
+      if (!document) return sendJson(response, 404, { error: 'Document not found.' });
+      appendAuditEntry({
+        actorId: auth.user.id,
+        actorName: auth.user.name,
+        action: 'document.view',
+        targetType: 'employee',
+        targetId: employee.id,
+        summary: `Viewed ${kind} document for employee ${employee.id}.`,
+      });
+      await saveDatabase();
+      await writeProfileDocument(response, document, metadata.name, url.searchParams.get('download') === '1');
+      return;
+    }
+    if (request.method === 'DELETE') {
+      const previous = details.documents[kind];
+      if (previous) await documentStore.deleteDocument(previous.docId);
+      delete details.documents[kind];
+      details.version += 1;
+      details.updatedAt = new Date().toISOString();
+      details.updatedBy = auth.user.id;
+      details.lastAdminEditAt = details.updatedAt;
+      details.lastAdminEditBy = auth.user.name;
+      addEmployeeAdminUpdate(details);
+      appendAuditEntry({
+        actorId: auth.user.id,
+        actorName: auth.user.name,
+        action: 'employee.document_change',
+        targetType: 'employee',
+        targetId: employee.id,
+        summary: `${kind} document removed.`,
+      });
+      await saveDatabase();
+      return sendJson(response, 200, profileDetailsView(employee, details));
+    }
+    checkProfileUploadLimit(employee.id);
+    const buffer = await readRawRequestBody(request);
+    if (profileDocumentBytes(details, kind) + buffer.length > 8 * 1024 * 1024) {
+      return sendCodedError(response, 413, 'Employee documents must total 8 MB or less.', 'PROFILE_DOCUMENT_LIMIT');
+    }
+    const name = sanitiseDocumentName(request.headers['x-file-name'] || EMPLOYEE_DOCUMENT_KINDS[kind]);
+    const docId = await documentStore.saveDocument({
+      ownerId: employee.id,
+      kind: `employee-${kind}`,
+      buffer,
+      encrypt: true,
+    });
+    const previous = details.documents[kind];
+    const document = await documentStore.readDocument(docId);
+    details.documents[kind] = {
+      docId,
+      name,
+      mime: document.mime,
+      size: document.size,
+      createdAt: document.createdAt,
+    };
+    details.version += 1;
+    details.updatedAt = new Date().toISOString();
+    details.updatedBy = auth.user.id;
+    details.lastAdminEditAt = details.updatedAt;
+    details.lastAdminEditBy = auth.user.name;
+    addEmployeeAdminUpdate(details);
+    appendAuditEntry({
+      actorId: auth.user.id,
+      actorName: auth.user.name,
+      action: 'employee.document_change',
+      targetType: 'employee',
+      targetId: employee.id,
+      summary: `${kind} document ${previous ? 'replaced' : 'uploaded'}.`,
+    });
+    await saveDatabase();
+    if (previous) await documentStore.deleteDocument(previous.docId);
+    return sendJson(response, 200, profileDetailsView(employee, details));
+  }
+
+  const adminEmployeePhoto = /^\/api\/admin\/employees\/([^/]+)\/photo$/.exec(pathname);
+  if (request.method === 'PUT' && adminEmployeePhoto) {
+    const auth = requireRole(request, response, 'admin');
+    if (!auth) return;
+    const employee = database.users.find((item) => item.role === 'employee'
+      && item.id === decodeURIComponent(adminEmployeePhoto[1]));
+    if (!employee) return sendJson(response, 404, { error: 'Employee not found.' });
+    const body = await readRequestBody(request);
+    if (!isObject(body) || Object.keys(body).length !== 1
+      || !Object.hasOwn(body, 'profilePicture') || !validProfilePicture(body.profilePicture)) {
+      return sendCodedError(response, 400, 'Choose a valid profile picture before saving.', 'INVALID_PROFILE_PICTURE');
+    }
+    employee.profilePicture = body.profilePicture;
+    employee.updatedAt = new Date().toISOString();
+    await saveDatabase();
+    return sendJson(response, 200, { employee: cleanEmployee(employee) });
+  }
+
+  const adminEmployeeAction = /^\/api\/admin\/employees\/([^/]+)\/(unlock|extend|employment)$/.exec(pathname);
+  if (request.method === 'POST' && adminEmployeeAction) {
+    const auth = requireRole(request, response, 'admin');
+    if (!auth) return;
+    const employeeId = decodeURIComponent(adminEmployeeAction[1]);
+    const employee = database.users.find((item) => item.role === 'employee' && item.id === employeeId);
+    if (!employee) return sendJson(response, 404, { error: 'Employee not found.' });
+    const body = await readRequestBody(request);
+    const details = employeeDetailsRecord(employeeId);
+    const action = adminEmployeeAction[2];
+    if (action !== 'employment' && !encryptionAvailable()) return sendEmployeeDetailsDisabled(response);
+    if (action === 'employment') {
+      if (!isObject(body) || Object.keys(body).some((key) => !['status', 'endDate', 'reason'].includes(key))
+        || typeof body.status !== 'string'
+        || (body.endDate !== undefined && typeof body.endDate !== 'string')
+        || (body.reason !== undefined && typeof body.reason !== 'string')) {
+        return sendCodedError(response, 400, 'Provide a valid employment status, last working day, and reason.', 'INVALID_EMPLOYMENT');
+      }
+      const result = applyEmploymentStatus(employee, body.status, body.endDate, body.reason, auth.user);
+      if (result.error) return sendCodedError(response, 400, result.error, 'INVALID_EMPLOYMENT');
+      await saveDatabase();
+      return sendJson(response, 200, { employee: cleanEmployee(employee), endReason: employee.endReason || '' });
+    }
+    if (action === 'unlock') {
+      if (!isObject(body) || typeof body.reason !== 'string' || cleanSensitiveReason(body.reason).length < 1
+        || cleanSensitiveReason(body.reason).length > 300) {
+        return sendCodedError(response, 400, 'Enter a reason of 1 to 300 characters.', 'INVALID_UNLOCK_REASON');
+      }
+      details.status = 'draft';
+      details.version += 1;
+      details.updatedAt = new Date().toISOString();
+      details.updatedBy = auth.user.id;
+      details.lastAdminEditAt = details.updatedAt;
+      details.lastAdminEditBy = auth.user.name;
+      addEmployeeAdminUpdate(details);
+      appendAuditEntry({
+        actorId: auth.user.id,
+        actorName: auth.user.name,
+        action: 'employee.details_unlock',
+        targetType: 'employee',
+        targetId: employee.id,
+        summary: 'Unlocked employee details for editing.',
+      });
+      await saveDatabase();
+      return sendJson(response, 200, profileDetailsView(employee, details));
+    }
+    if (!isObject(body) || !Number.isInteger(body.days) || body.days < 1 || body.days > 14
+      || Object.keys(body).some((key) => key !== 'days')) {
+      return sendCodedError(response, 400, 'Choose an extension from 1 to 14 days.', 'INVALID_DEADLINE_EXTENSION');
+    }
+    if (details.status === 'submitted' || !isEmployedOn(employee, istDate())) {
+      return sendCodedError(response, 409, 'This employee does not have an active completion deadline.', 'NO_ACTIVE_DEADLINE');
+    }
+    const now = new Date();
+    if (!details.firstPromptedAt) details.firstPromptedAt = now.toISOString();
+    const due = Date.parse(deadlineFor(details) || now.toISOString());
+    details.extendedUntil = new Date(Math.max(due, now.getTime()) + body.days * 86400000).toISOString();
+    details.version += 1;
+    details.updatedAt = now.toISOString();
+    details.updatedBy = auth.user.id;
+    appendAuditEntry({
+      actorId: auth.user.id,
+      actorName: auth.user.name,
+      action: 'employee.details_extend',
+      targetType: 'employee',
+      targetId: employee.id,
+      summary: `Extended the employee details deadline by ${body.days} day(s).`,
+      at: now.toISOString(),
+    });
+    await saveDatabase();
+    return sendJson(response, 200, profileDetailsView(employee, details, now));
   }
 
   const announcementAttachmentUpload = /^\/api\/admin\/announcements\/([^/]+)\/attachment$/.exec(pathname);
@@ -1678,7 +2606,7 @@ async function handleApiInternal(request, response, url) {
         .filter((read) => read.announcementId === announcement.id && read.readAt)
         .map((read) => read.employeeId));
       const activeReadCount = database.users.filter((user) => user.role === 'employee'
-        && user.active === true && readEmployeeIds.has(user.id)).length;
+        && user.active === true && isEmployedOn(user, istDate(now)) && readEmployeeIds.has(user.id)).length;
       return {
         ...announcement,
         status: announcementStatus(announcement, now),
@@ -2128,8 +3056,6 @@ async function handleApiInternal(request, response, url) {
         designation: row.designation,
         emergencyContactRelation: row.emergencyContactRelation,
         emergencyContactPhone: row.emergencyContactPhone,
-        employmentStatus: row.status,
-        active: row.active,
       };
       if (userIndex >= 0) {
         nextDatabase.users[userIndex] = { ...nextDatabase.users[userIndex], ...profile };
@@ -2139,13 +3065,14 @@ async function handleApiInternal(request, response, url) {
           id: row.id,
           ...profile,
           role: 'employee',
+          employmentStatus: 'Active',
+          active: true,
           mustChangePassword: true,
           ...created.passwordRecord,
           createdAt: new Date().toISOString(),
         });
       }
       const employee = nextDatabase.users.find((user) => user.role === 'employee' && user.id.toLowerCase() === row.id.toLowerCase());
-      importedEmployees.push(cleanEmployee(employee));
       const sequenceMatch = /^YIT-ARA-(\d+)$/i.exec(row.id);
       if (sequenceMatch) nextDatabase.employeeIdSequence = Math.max(nextDatabase.employeeIdSequence || 0, Number(sequenceMatch[1]));
     }
@@ -2153,17 +3080,34 @@ async function handleApiInternal(request, response, url) {
     const previousDatabase = database;
     database = nextDatabase;
     try {
+      for (const row of preview.rows) {
+        const employee = database.users.find((user) => user.role === 'employee'
+          && user.id.toLowerCase() === row.id.toLowerCase());
+        const previous = previousDatabase.users.find((user) => user.role === 'employee'
+          && user.id.toLowerCase() === row.id.toLowerCase());
+        const sameStatus = previous
+          && (previous.employmentStatus || (previous.active ? 'Active' : 'Inactive')) === row.status;
+        const result = applyEmploymentStatus(
+          employee,
+          row.status,
+          sameStatus ? previous.endDate : undefined,
+          sameStatus ? previous.endReason : '',
+          auth.user,
+          { audit: Boolean(previous && !sameStatus) },
+        );
+        if (result.error) {
+          database = previousDatabase;
+          return sendCodedError(response, 422, result.error, 'INVALID_EMPLOYMENT');
+        }
+        importedEmployees.push(cleanEmployee(employee));
+      }
       await saveDatabase();
     } catch (error) {
       database = previousDatabase;
       throw error;
     }
-    for (const row of preview.rows) {
-      if (!row.active) {
-        for (const session of sessions.values()) {
-          if (session.userId.toLowerCase() === row.id.toLowerCase()) session.revoked = true;
-        }
-      }
+    for (const employee of database.users.filter((user) => user.role === 'employee' && !user.active)) {
+      for (const session of sessions.values()) if (session.userId === employee.id) session.revoked = true;
     }
     return sendJson(response, 200, {
       ...preview.summary,
@@ -2232,6 +3176,8 @@ async function handleApiInternal(request, response, url) {
       ...passwordRecord,
       createdAt: new Date().toISOString(),
     };
+    const employmentResult = applyEmploymentStatus(employee, status.label, undefined, '', auth.user, { audit: false });
+    if (employmentResult.error) return sendCodedError(response, 400, employmentResult.error, 'INVALID_EMPLOYMENT');
     database.employeeIdSequence = Number(id.slice('YIT-ARA-'.length));
     database.users.push(employee);
     await saveDatabase();
@@ -2271,8 +3217,14 @@ async function handleApiInternal(request, response, url) {
     if (!employee) return sendJson(response, 404, { error: 'Employee not found.' });
     const body = await readRequestBody(request);
     if (isObject(body) && Object.keys(body).length === 1 && typeof body.active === 'boolean') {
-      employee.active = body.active;
-      employee.employmentStatus = body.active ? 'Active' : 'Inactive';
+      const employmentResult = applyEmploymentStatus(
+        employee,
+        body.active ? 'Active' : 'Inactive',
+        undefined,
+        '',
+        auth.user,
+      );
+      if (employmentResult.error) return sendCodedError(response, 400, employmentResult.error, 'INVALID_EMPLOYMENT');
     } else {
       const fields = [
         'name', 'phone', 'email', 'address', 'designation',
@@ -2313,13 +3265,17 @@ async function handleApiInternal(request, response, url) {
         designation,
         emergencyContactRelation,
         emergencyContactPhone,
-        employmentStatus: status.label,
-        active: status.active,
         updatedAt: new Date().toISOString(),
       });
-    }
-    if (!employee.active) {
-      for (const session of sessions.values()) if (session.userId === employee.id) session.revoked = true;
+      const statusUnchanged = (employee.employmentStatus || (employee.active ? 'Active' : 'Inactive')) === status.label;
+      const employmentResult = applyEmploymentStatus(
+        employee,
+        status.label,
+        statusUnchanged ? employee.endDate : undefined,
+        statusUnchanged ? employee.endReason : '',
+        auth.user,
+      );
+      if (employmentResult.error) return sendCodedError(response, 400, employmentResult.error, 'INVALID_EMPLOYMENT');
     }
     await saveDatabase();
     return sendJson(response, 200, { employee: cleanEmployee(employee) });
@@ -2331,8 +3287,25 @@ async function handleApiInternal(request, response, url) {
     const employeeId = decodeURIComponent(employeeMatch[1]);
     const index = database.users.findIndex((user) => user.role === 'employee' && user.id === employeeId);
     if (index < 0) return sendJson(response, 404, { error: 'Employee not found.' });
+    const employee = database.users[index];
+    const details = database.employeeDetails[employeeId];
+    if (details) {
+      for (const document of Object.values(details.documents || {})) {
+        await documentStore.deleteDocument(document.docId);
+      }
+    }
+    appendAuditEntry({
+      actorId: auth.user.id,
+      actorName: auth.user.name,
+      action: 'employee.delete',
+      targetType: 'employee',
+      targetId: employeeId,
+      summary: `Deleted employee ${employeeId}, their private details, and stored documents.`,
+    });
     database.users.splice(index, 1);
+    delete database.employeeDetails[employeeId];
     database.passwordResetRequests = database.passwordResetRequests.filter((item) => item.employeeId !== employeeId);
+    database.notificationReads = database.notificationReads.filter((item) => item.employeeId !== employeeId);
     for (const [token, session] of sessions) if (session.userId === employeeId) sessions.delete(token);
     await saveDatabase();
     return sendJson(response, 200, { ok: true, attendanceHistoryPreserved: true });
@@ -2366,6 +3339,13 @@ async function handleApiInternal(request, response, url) {
     const body = await readRequestBody(request);
     if (!isObject(body)) return sendJson(response, 400, { error: 'Choose check-in or check-out.' });
     if (!['check-in', 'check-out'].includes(body.action)) return sendJson(response, 400, { error: 'Choose check-in or check-out.' });
+    if (body.action === 'check-in' && database.profileEnforcement === 'block' && encryptionAvailable()) {
+      const details = employeeDetailsRecord(auth.user.id);
+      const dueAt = profileDeadlineState(auth.user, details).dueAt;
+      if (details.status !== 'submitted' && dueAt && Date.parse(dueAt) <= Date.now()) {
+        return sendCodedError(response, 403, 'Complete your employee details before checking in.', 'PROFILE_INCOMPLETE', { dueAt });
+      }
+    }
     if (typeof body.photo !== 'string' || !/^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(body.photo) || body.photo.length > 1_000_000) {
       return sendJson(response, 400, { error: 'Take a live camera selfie to continue.' });
     }
@@ -2494,7 +3474,7 @@ async function handleApiInternal(request, response, url) {
 }
 
 const STATIC_ALLOWED = new Set([
-  'index.html', 'styles.css', 'app.js', 'theme-init.js', 'boot.js', 'holiday-lists.js',
+  'index.html', 'styles.css', 'app.js', 'theme-init.js', 'boot.js', 'holiday-lists.js', 'employee-details-shared.js',
   'manifest.webmanifest', 'sw.js', 'offline.html',
   'assets/yitran-logo-light.png', 'assets/yitran-logo-dark.png', 'assets/yitran-favicon.png',
   'assets/icons/icon-192.png', 'assets/icons/icon-512.png',

@@ -86,6 +86,18 @@ let editingAnnouncementId = null;
 let selectedAnnouncementFile = null;
 let removeAnnouncementAttachment = false;
 let initialAnnouncementExpiryDate = '';
+let employeeDetailsData = null;
+let profileDeadlineOffsetMs = 0;
+let profileDeadlineTimer = null;
+let profileDeadlineMilestones = new Set();
+let employeeDetailsSheetWasOpen = false;
+let employeeDetailsAdminData = null;
+let employeeDetailsAdminRecord = null;
+let employeeDetailsAdminEmployeeId = '';
+let employeeDetailsAdminFilter = 'all';
+let employeeDetailsAdminTab = 'details';
+let selectedProfileReminderIds = new Set();
+let employeeDetailsPhotoEditId = '';
 
 function loadLeaflet() {
   if (typeof window.L !== 'undefined') return Promise.resolve(window.L);
@@ -130,6 +142,11 @@ async function api(path, options = {}) {
     headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
   });
   const payload = await response.json().catch(() => ({}));
+  if (payload.serverNow) {
+    const serverTime = Date.parse(payload.serverNow);
+    if (Number.isFinite(serverTime)) profileDeadlineOffsetMs = serverTime - Date.now();
+    updateProfileDeadlineCountdown();
+  }
   if (!response.ok) {
     const nearest = payload.nearestLocation
       ? ` Nearest site: ${payload.nearestLocation.name}, ${payload.nearestLocation.distanceMeters} m away.`
@@ -141,7 +158,19 @@ async function api(path, options = {}) {
       destroyReviewMaps();
       if ($('#fieldAttendanceDialog').open) $('#fieldAttendanceDialog').close();
       if ($('#reviewDialog').open) $('#reviewDialog').close();
+      if ($('#employeeDetailsSheet').open) $('#employeeDetailsSheet').close();
+      if ($('#employeeDetailsPromptDialog').open) $('#employeeDetailsPromptDialog').close();
       currentUser = null;
+      employeeDetailsData = null;
+      employeeDetailsAdminData = null;
+      employeeDetailsAdminRecord = null;
+      employeeDetailsAdminEmployeeId = '';
+      $('#profileCompletionDetail').replaceChildren();
+      profileDeadlineMilestones.clear();
+      if (profileDeadlineTimer) window.clearInterval(profileDeadlineTimer);
+      profileDeadlineTimer = null;
+      $('#employeeDetailsForm').reset();
+      $('#employeeDetailsError').textContent = '';
       updateInstallExperience();
       renderProfile();
       records = [];
@@ -805,7 +834,10 @@ async function openWorkspaceShell() {
     void runPostLoginDialogQueue();
   } else {
     await showPasswordReminderIfDue(currentUser.passwordReminderDue);
-    if (currentUser.role === 'employee') void refreshNotifications({ silentError: true });
+    if (currentUser.role === 'employee') {
+      void refreshNotifications({ silentError: true });
+      void refreshEmployeeDetails({ quiet: true });
+    }
   }
 }
 
@@ -818,6 +850,7 @@ async function refreshWorkspaceData() {
     applyWorkspaceData(data);
     updateDateLabels();
     render();
+    if (currentUser?.role === 'employee') void refreshEmployeeDetails({ quiet: true });
     if (currentUser.role === 'admin' && activePage === 'locations') renderLocationsPage();
     if (currentUser.role === 'admin' && activePage === 'fieldReview') await refreshFieldReview();
   })();
@@ -839,6 +872,8 @@ async function checkWorkspaceForUpdates() {
     if (data.revision !== workspaceRevision) {
       await refreshWorkspaceData();
       if (currentUser?.role === 'employee') await refreshNotifications({ silentError: true });
+    } else if (notificationRevisionChanged && currentUser?.role === 'employee') {
+      await refreshNotifications({ silentError: true });
     } else if (notificationRevisionChanged && currentUser?.role === 'admin'
       && $('.page.active')?.id === 'announcements') await refreshAnnouncementAdminList();
   } catch (error) {
@@ -881,6 +916,7 @@ function render() {
   renderAllRecords();
   renderEmployeeTable();
   renderProfile();
+  if (employeeDetailsData && currentUser?.role === 'employee') renderEmployeeDetailsForm();
   renderCalendar();
   renderEvents();
   renderHolidayList();
@@ -909,6 +945,9 @@ function renderProfile() {
   $('#profileEmployeeDesignation').textContent = display(profile.designation);
   $('#profileEmployeeStatus').textContent = profile.employmentStatus
     || (profile.active === undefined ? '—' : profile.active ? 'Active' : 'Inactive');
+  $('#profileEmployeeStatus').className = `account-status ${profile.employmentStatus === 'Resigned' ? 'resigned-account' : profile.employmentStatus === 'Terminated' ? 'terminated-account' : profile.active ? 'active-account' : 'inactive-account'}`;
+  $('#profileEmployeeEndDate').textContent = profile.endDate ? `Last working day: ${displayDate(profile.endDate)}` : '—';
+  $('#profileEmployeeTenure').textContent = employeeTenure(profile) || '—';
   $('#profileEmployeePhone').textContent = display(profile.phone);
   $('#profileEmployeeEmail').textContent = display(profile.email);
   $('#profileEmployeeEmergency').textContent = display([
@@ -1200,9 +1239,9 @@ function openProfilePictureDialog(employeeId = null) {
       try {
         const picture = await normalizeProfilePicture(input.files[0], cropController);
         const endpoint = isAdminEditingEmployee
-          ? `/api/employees/${encodeURIComponent(employee.id)}/profile-picture`
-          : '/api/profile/picture';
-        const result = await api(endpoint, requestOptions('PATCH', { profilePicture: picture }));
+          ? `/api/admin/employees/${encodeURIComponent(employee.id)}/photo`
+          : '/api/profile/photo';
+        const result = await api(endpoint, requestOptions('PUT', { profilePicture: picture }));
         if (isAdminEditingEmployee) {
           employees = employees.map((item) => item.id === employee.id ? result.employee : item);
         } else {
@@ -1268,10 +1307,19 @@ function renderStats() {
   const checkedIn = todayRecords().filter((record) => record.checkIn).length;
   $('#presentCount').textContent = checkedIn;
   $('#teamCount').textContent = employees.filter((employee) => employee.active).length;
-  $('#absentCount').textContent = isDayOff(dateKey()) ? '—' : Math.max(0, employees.filter((employee) => employee.active).length - checkedIn);
+  $('#absentCount').textContent = isDayOff(dateKey()) ? '—' : Math.max(0, employees.filter((employee) => employeeExpectedOn(employee, dateKey())).length - checkedIn);
   const nextHoliday = holidays.filter((holiday) => holiday.date >= dateKey()).sort((left, right) => left.date.localeCompare(right.date))[0];
   $('#nextHoliday').textContent = nextHoliday?.name || 'No holiday scheduled';
   $('#nextHolidayDate').textContent = nextHoliday ? displayDate(nextHoliday.date) : 'Add a date to the holiday calendar';
+}
+
+function employeeExpectedOn(employee, ymd) {
+  const status = String(employee.employmentStatus || '').toLowerCase();
+  if ((!employee.active && !['resigned', 'terminated'].includes(status))
+    || ['inactive', 'retired'].includes(status)) return false;
+  if (employee.joiningDate && ymd < employee.joiningDate) return false;
+  if (employee.endDate && ymd > employee.endDate) return false;
+  return true;
 }
 
 function renderTodayTable() {
@@ -1450,7 +1498,8 @@ function renderAttendanceSummary() {
     const pending = dayRecords.reduce((count, record) => count
       + [record.checkIn, record.checkOut].filter((punch) => punch?.reviewStatus === 'pending').length, 0);
     const recordedEmployees = new Set(dayRecords.map((record) => record.employeeId));
-    const missing = employees.filter((employee) => employee.active && !recordedEmployees.has(employee.id)).length;
+    const missing = employees.filter((employee) => employeeExpectedOn(employee, attendanceSelectedDate)
+      && !recordedEmployees.has(employee.id)).length;
     const dayOff = attendanceDayOffLabel(attendanceSelectedDate);
     $('#attendanceSummary').textContent = `Present ${present} · Pending review ${pending} · ${dayOff || `No record ${missing}`}`;
     return;
@@ -1589,12 +1638,18 @@ function fieldActivityShortLabel(punch) {
   return FIELD_ACTIVITY_SHORT_LABELS[punch.fieldActivity] || punch.fieldReason || '';
 }
 
-function showEmployeeDetails(employeeId) {
+async function showEmployeeDetails(employeeId) {
   if (currentUser?.role !== 'admin') return;
   const employee = employees.find((item) => item.id === employeeId);
   if (!employee) {
     showToast('This employee account is no longer available.');
     return;
+  }
+  let securedDetails = null;
+  try {
+    securedDetails = await api(`/api/admin/employees/${encodeURIComponent(employeeId)}/details`);
+  } catch (error) {
+    if (error.payload?.code !== 'DOCUMENTS_DISABLED') showToast(error.message);
   }
   const employeeRecords = records
     .filter((record) => record.employeeId === employee.id)
@@ -1609,12 +1664,13 @@ function showEmployeeDetails(employeeId) {
     <header class="employee-details-hero">
       ${avatarMarkup(employee, 'employee-details-avatar')}
       <div class="employee-details-identity"><h2>${value(employee.name)}</h2><p>${value(employee.id)}${employee.designation ? ` · ${value(employee.designation)}` : ''}</p>
-        <span class="account-status ${employee.active ? 'active-account' : 'inactive-account'}">${value(status)}</span>
+        <span class="account-status ${status === 'Resigned' ? 'resigned-account' : status === 'Terminated' ? 'terminated-account' : employee.active ? 'active-account' : 'inactive-account'}">${value(status)}</span>
       </div>
     </header>
     <div class="employee-details-body">
-      <section class="employee-details-section"><h3>Employment details</h3><dl>${detail('Employee ID', employee.id)}${detail('Employment status', status)}${detail('Designation', employee.designation)}${detail('Account access', employee.active ? 'Active' : 'Inactive')}</dl></section>
+      <section class="employee-details-section"><h3>Employment details</h3><dl>${detail('Employee ID', employee.id)}${detail('Employment status', status)}${detail('Joining date', employee.joiningDate ? displayDate(employee.joiningDate) : '')}${detail('Last working day', employee.endDate ? displayDate(employee.endDate) : '')}${detail('Tenure', employeeTenure(employee))}${detail('Designation', employee.designation)}${detail('Account access', employee.active ? 'Active' : 'Inactive')}</dl></section>
       <section class="employee-details-section"><h3>Contact details</h3><dl>${detail('Phone number', employee.phone)}${detail('Email address', employee.email)}</dl></section>
+      ${securedDetails ? `<section class="employee-details-section"><h3>Secure HR details</h3><dl>${detail('Date of birth', securedDetails.fields.dateOfBirth ? displayDate(securedDetails.fields.dateOfBirth) : '')}${detail('Blood group', securedDetails.fields.bloodGroup)}${detail('Aadhaar number', securedDetails.fields.aadhaarNumber)}</dl><p>${securedDetails.documents.filter((item) => item.name).map((item) => `${escapeHtml(item.label)} · ${escapeHtml(item.name)}`).join('<br>') || 'No documents uploaded.'}</p></section>` : ''}
       <section class="employee-details-section"><h3>Emergency contact</h3><dl>${detail('Relationship', employee.emergencyContactRelation)}${detail('Phone number', employee.emergencyContactPhone)}</dl></section>
       <section class="employee-details-section"><h3>Address</h3><dl>${detail('Home address', employee.address, 'employee-details-address')}</dl></section>
       <section class="employee-details-summary" aria-label="Attendance summary"><div><strong>${employeeRecords.length}</strong><span>Attendance days</span></div><div><strong>${employeeRecords[0] ? escapeHtml(displayDate(employeeRecords[0].date)) : '—'}</strong><span>Most recent record</span></div></section>
@@ -1661,13 +1717,23 @@ function renderEmployeeTable() {
   $('#employeeSummary').textContent = `${activeEmployees.length} active · ${employees.length} total${query ? ` · ${visibleEmployees.length} match${visibleEmployees.length === 1 ? '' : 'es'}` : ''}`;
   $('#employeeRows').innerHTML = visibleEmployees.map((employee) => {
     const statusLabel = employee.employmentStatus || (employee.active ? 'Active' : 'Inactive');
-    const status = `<span class="account-status ${employee.active ? 'active-account' : 'inactive-account'}">${escapeHtml(statusLabel)}</span>`;
+    const statusClass = statusLabel === 'Active' ? 'active-account'
+      : statusLabel === 'Resigned' ? 'resigned-account'
+        : statusLabel === 'Terminated' ? 'terminated-account' : 'inactive-account';
+    const status = `<span class="account-status ${statusClass}">${escapeHtml(statusLabel)}</span>`;
     const contact = [employee.phone, employee.email].filter(Boolean).join(' · ');
     const emergencyContact = [employee.emergencyContactRelation, employee.emergencyContactPhone].filter(Boolean).join(' · ');
-    return `<tr><td class="checkbox-cell" data-label="Select"><input class="employee-select-checkbox" type="checkbox" data-id="${escapeHtml(employee.id)}" aria-label="Select employee ${escapeHtml(employee.id)}" ${selectedEmployees.has(employee.id) ? 'checked' : ''}></td><td class="name" data-label="Employee details"><button class="employee-details-trigger" data-id="${escapeHtml(employee.id)}" type="button" aria-label="View ${escapeHtml(employee.name)}’s full profile"><div class="employee-profile-details"><div class="employee-name-with-avatar">${avatarMarkup(employee)}<strong>${escapeHtml(employee.name)}</strong></div>${employee.designation ? `<small>${escapeHtml(employee.designation)}</small>` : ''}<small>${escapeHtml(contact || 'Contact details not provided')}</small>${employee.address ? `<small>${escapeHtml(employee.address)}</small>` : ''}${emergencyContact ? `<small>Emergency: ${escapeHtml(emergencyContact)}</small>` : ''}</div></button></td><td data-label="Employee ID">${escapeHtml(employee.id)}</td><td data-label="Account status">${status}</td><td class="employee-actions" data-label="Actions"><button class="event-action employee-history-button" data-id="${escapeHtml(employee.id)}">History</button><button class="event-action edit-employee" data-id="${escapeHtml(employee.id)}">Edit</button><button class="event-action delete-employee" data-id="${escapeHtml(employee.id)}">Delete</button></td></tr>`;
+    const employmentSummary = employee.endDate
+      ? `<small>Last working day: ${escapeHtml(displayDate(employee.endDate))}</small>` : '';
+    const tenure = employeeTenure(employee);
+    return `<tr><td class="checkbox-cell" data-label="Select"><input class="employee-select-checkbox" type="checkbox" data-id="${escapeHtml(employee.id)}" aria-label="Select employee ${escapeHtml(employee.id)}" ${selectedEmployees.has(employee.id) ? 'checked' : ''}></td><td class="name" data-label="Employee details"><button class="employee-details-trigger" data-id="${escapeHtml(employee.id)}" type="button" aria-label="View ${escapeHtml(employee.name)}’s full profile"><div class="employee-profile-details"><div class="employee-name-with-avatar">${avatarMarkup(employee)}<strong>${escapeHtml(employee.name)}</strong></div>${employee.designation ? `<small>${escapeHtml(employee.designation)}</small>` : ''}<small>${escapeHtml(contact || 'Contact details not provided')}</small>${employee.address ? `<small>${escapeHtml(employee.address)}</small>` : ''}${emergencyContact ? `<small>Emergency: ${escapeHtml(emergencyContact)}</small>` : ''}${employmentSummary}${tenure ? `<small>Tenure: ${escapeHtml(tenure)}</small>` : ''}</div></button></td><td data-label="Employee ID">${escapeHtml(employee.id)}</td><td data-label="Account status">${status}</td><td class="employee-actions" data-label="Actions"><button class="event-action employee-history-button" data-id="${escapeHtml(employee.id)}">History</button><button class="event-action employment-status-button" data-id="${escapeHtml(employee.id)}">Employment</button><button class="event-action edit-employee" data-id="${escapeHtml(employee.id)}">Edit</button><button class="event-action delete-employee" data-id="${escapeHtml(employee.id)}">Delete</button></td></tr>`;
   }).join('') || `<tr><td colspan="5" class="empty-state">${employees.length ? 'No employees match your search.' : 'No employee accounts yet. Add an employee to get started.'}</td></tr>`;
   $$('.employee-details-trigger').forEach((button) => button.addEventListener('click', () => showEmployeeDetails(button.dataset.id)));
   $$('.employee-history-button').forEach((button) => button.addEventListener('click', () => showEmployeeAttendanceHistory(button.dataset.id)));
+  $$('.employment-status-button').forEach((button) => button.addEventListener('click', () => {
+    const employee = employees.find((item) => item.id === button.dataset.id);
+    if (employee) openEmploymentStatusDialog(employee);
+  }));
   $$('.edit-employee').forEach((button) => button.addEventListener('click', () => editEmployee(button.dataset.id)));
   $$('.delete-employee').forEach((button) => button.addEventListener('click', () => deleteEmployee(button.dataset.id)));
   $$('.employee-select-checkbox').forEach((checkbox) => checkbox.addEventListener('change', () => {
@@ -2104,6 +2170,23 @@ function renderNotificationPanel() {
     body.className = 'notification-message';
     body.textContent = item.body || '';
     card.append(body);
+    if (item.type === 'profile_deadline' && item.dueAt) {
+      const countdown = document.createElement('strong');
+      countdown.className = 'notification-deadline-countdown';
+      countdown.textContent = EmployeeDetailsShared.formatCountdown(
+        Date.parse(item.dueAt) - (Date.now() + profileDeadlineOffsetMs),
+      );
+      card.append(countdown);
+      const complete = document.createElement('button');
+      complete.type = 'button';
+      complete.className = 'text-button notification-complete-details';
+      complete.textContent = 'Complete details';
+      complete.addEventListener('click', async () => {
+        closeNotificationPanel();
+        await showEmployeeDetailsSheet();
+      });
+      card.append(complete);
+    }
     if (item.attachment) {
       const link = document.createElement('a');
       link.className = 'notification-attachment';
@@ -2114,7 +2197,7 @@ function renderNotificationPanel() {
       link.textContent = `Download · ${type} · ${formatNotificationBytes(item.attachment.size)}`;
       card.append(link);
     }
-    if (!item.read && item.type === 'announcement') {
+    if (!item.read && item.type !== 'profile_deadline') {
       const markRead = document.createElement('button');
       markRead.type = 'button';
       markRead.className = 'notification-mark-read text-button';
@@ -2155,6 +2238,7 @@ function closeNotificationPanel() {
   $('#notificationsPanel').hidden = true;
   $('#notificationBell').setAttribute('aria-expanded', 'false');
   $('#notificationBell').classList.remove('is-open');
+  syncProfileDeadlineTicker();
 }
 
 async function toggleNotificationPanel() {
@@ -2166,6 +2250,7 @@ async function toggleNotificationPanel() {
   panel.hidden = false;
   $('#notificationBell').setAttribute('aria-expanded', 'true');
   $('#notificationBell').classList.add('is-open');
+  syncProfileDeadlineTicker();
   await refreshNotifications();
 }
 
@@ -2220,8 +2305,1011 @@ async function showImportantAnnouncement(item) {
   });
 }
 
+const PROFILE_DOCUMENT_LABELS = Object.freeze({
+  aadhaarCard: 'Aadhaar card',
+  qualification: 'Latest qualification',
+  resume: 'Resume',
+});
+
+function profileTodayIST() {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(new Date(Date.now() + profileDeadlineOffsetMs));
+  const get = (type) => parts.find((part) => part.type === type).value;
+  return `${get('year')}-${get('month')}-${get('day')}`;
+}
+
+function profileAgeOn(dateOfBirth, now = profileTodayIST()) {
+  if (!dateOfBirth || !/^\d{4}-\d{2}-\d{2}$/.test(dateOfBirth)) return null;
+  const [birthYear, birthMonth, birthDay] = dateOfBirth.split('-').map(Number);
+  const [year, month, day] = now.split('-').map(Number);
+  let age = year - birthYear;
+  if (month < birthMonth || (month === birthMonth && day < birthDay)) age -= 1;
+  return age;
+}
+
+function profileFormValues() {
+  return {
+    dateOfBirth: $('#employeeDateOfBirth').value,
+    bloodGroup: $('#employeeBloodGroup').value,
+    joiningDate: $('#employeeJoiningDate').value,
+    aadhaarNumber: $('#employeeAadhaarNumber').value,
+    consent: $('#employeeDetailsConsent').checked,
+  };
+}
+
+function validateProfileForm(requireComplete = true) {
+  const values = profileFormValues();
+  const digits = values.aadhaarNumber.replace(/\D/g, '');
+  if (values.dateOfBirth) {
+    const age = profileAgeOn(values.dateOfBirth);
+    if (age === null || age < 18 || age > 70 || values.dateOfBirth > profileTodayIST()) {
+      return 'Date of birth must show an age from 18 to 70.';
+    }
+  } else if (requireComplete) return 'Enter a date of birth.';
+  if (!values.bloodGroup && requireComplete) return 'Choose a blood group.';
+  if (values.bloodGroup && !['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-', 'Not known'].includes(values.bloodGroup)) {
+    return 'Choose a valid blood group.';
+  }
+  if (values.joiningDate) {
+    if (values.joiningDate > profileTodayIST()) return 'Joining date must not be in the future.';
+    if (values.dateOfBirth) {
+      const [year, month, day] = values.dateOfBirth.split('-').map(Number);
+      const minDate = new Date(Date.UTC(year + 16, month - 1, day)).toISOString().slice(0, 10);
+      if (values.joiningDate < minDate) return 'Joining date must be at least 16 years after the date of birth.';
+    }
+  } else if (requireComplete) return 'Enter a joining date.';
+  if (digits.length < 12 && (requireComplete || values.aadhaarNumber)) return 'Enter all 12 digits of your Aadhaar number.';
+  if (digits && digits[0] < '2') return 'Enter a valid Aadhaar number.';
+  if (digits.length === 12 && !EmployeeDetailsShared.isValidAadhaar(digits)) {
+    return "This Aadhaar number doesn't look right. Please check and try again.";
+  }
+  if (requireComplete && digits.length !== 12) return 'Enter all 12 digits of your Aadhaar number.';
+  if (requireComplete && !values.consent) return 'Confirm your details and consent before submitting.';
+  const missingDocument = Object.keys(PROFILE_DOCUMENT_LABELS).find((kind) => (
+    !employeeDetailsData?.documents?.find((item) => item.kind === kind && item.name)
+  ));
+  if (requireComplete && missingDocument) return `Upload your ${PROFILE_DOCUMENT_LABELS[missingDocument].toLowerCase()}.`;
+  return '';
+}
+
+function profileCompletionCount() {
+  const values = profileFormValues();
+  return [
+    Boolean(values.dateOfBirth && profileAgeOn(values.dateOfBirth) >= 18 && profileAgeOn(values.dateOfBirth) <= 70),
+    Boolean(values.bloodGroup),
+    Boolean(values.joiningDate),
+    EmployeeDetailsShared.isValidAadhaar(values.aadhaarNumber),
+    ...Object.keys(PROFILE_DOCUMENT_LABELS).map((kind) => Boolean(
+      employeeDetailsData?.documents?.find((item) => item.kind === kind && item.name),
+    )),
+    values.consent,
+  ].filter(Boolean).length;
+}
+
+function profileDeadlineTone(milliseconds) {
+  if (milliseconds < 0 || milliseconds <= 6 * 60 * 60 * 1000) return 'deadline-urgent';
+  if (milliseconds <= 24 * 60 * 60 * 1000) return 'deadline-warning';
+  return '';
+}
+
+function updateProfileDeadlineCountdown() {
+  updateAdminProfileDeadlineCountdown();
+  const dueAt = employeeDetailsData?.dueAt;
+  const targets = [
+    $('#profileDetailsCountdown'),
+    $('#homeProfileDeadlineCountdown'),
+    $('#profileDeadlineDialogCountdown'),
+    $('#profileDeadlineRing'),
+  ].filter(Boolean);
+  if (!dueAt || employeeDetailsData?.status === 'submitted') {
+    $('#profileDeadlineBanner').hidden = true;
+    targets.forEach((element) => { element.hidden = true; });
+    syncProfileDeadlineTicker();
+    return;
+  }
+  const remaining = Date.parse(dueAt) - (Date.now() + profileDeadlineOffsetMs);
+  if ($('#employeeDetailsSheet')) {
+    const mandatory = isProfileBlockMandatory();
+    $('#closeEmployeeDetailsSheet').hidden = mandatory;
+    $('#employeeDetailsSheetSignOut').hidden = !mandatory;
+  }
+  if ($('#employeeDetailsPromptDialog').open && isProfileBlockMandatory()) {
+    $('#employeeDetailsLater').hidden = true;
+    $('#employeeDetailsPromptSignOut').hidden = false;
+  }
+  const formatted = EmployeeDetailsShared.formatCountdown(remaining);
+  const incomplete = employeeDetailsData?.enabled !== false;
+  $('#profileDeadlineBanner').hidden = !incomplete || currentUser?.role !== 'employee';
+  $('#profileDetailsCountdown').hidden = false;
+  $('#profileDetailsCountdown').textContent = formatted;
+  $('#homeProfileDeadlineCountdown').textContent = formatted;
+  $('#profileDeadlineDialogCountdown').textContent = formatted;
+  $$('.notification-deadline-countdown').forEach((element) => { element.textContent = formatted; });
+  $('#profileDeadlineRing').hidden = false;
+  const tone = profileDeadlineTone(remaining);
+  $('#profileDeadlineBanner').classList.remove('deadline-warning', 'deadline-urgent');
+  if (tone) $('#profileDeadlineBanner').classList.add(tone);
+  targets.forEach((element) => {
+    element.classList.remove('deadline-warning', 'deadline-urgent');
+    if (tone) element.classList.add(tone);
+  });
+  if (remaining <= 24 * 60 * 60 * 1000) {
+    const milestones = [24, 6, 1].filter((hours) => remaining <= hours * 3600000);
+    milestones.forEach((hour) => {
+      if (profileDeadlineMilestones.has(hour)) return;
+      profileDeadlineMilestones.add(hour);
+      $('#profileDeadlineMilestone').textContent = `${hour} hour${hour === 1 ? '' : 's'} remaining.`;
+    });
+  }
+  if (remaining < 0 && !profileDeadlineMilestones.has('overdue')) {
+    profileDeadlineMilestones.add('overdue');
+    $('#profileDeadlineMilestone').textContent = 'The completion deadline has passed.';
+  }
+  syncProfileDeadlineTicker();
+}
+
+function profileDeadlineViewIsVisible() {
+  if (document.hidden) return false;
+  if (currentUser?.role === 'admin') return $('.page.active')?.id === 'employeeDetails';
+  return Boolean(currentUser?.role === 'employee'
+    && (['overview', 'profile'].includes($('.page.active')?.id)
+      || !$('#notificationsPanel').hidden
+      || $('#employeeDetailsPromptDialog').open
+      || $('#employeeDetailsSheet').open));
+}
+
+function syncProfileDeadlineTicker() {
+  const hasEmployeeDeadline = currentUser?.role === 'employee' && employeeDetailsData?.dueAt;
+  const hasAdminDeadline = currentUser?.role === 'admin'
+    && employeeDetailsAdminData?.employees?.some((employee) => employee.dueAt);
+  if (profileDeadlineViewIsVisible() && (hasEmployeeDeadline || hasAdminDeadline)) {
+    if (!profileDeadlineTimer) {
+      profileDeadlineTimer = window.setInterval(updateProfileDeadlineCountdown, 1000);
+    }
+  } else if (profileDeadlineTimer) {
+    window.clearInterval(profileDeadlineTimer);
+    profileDeadlineTimer = null;
+  }
+}
+
+function updateAdminProfileDeadlineCountdown() {
+  const offset = profileDeadlineOffsetMs;
+  $$('.admin-profile-countdown').forEach((element) => {
+    const remaining = Date.parse(element.dataset.dueAt) - (Date.now() + offset);
+    element.textContent = EmployeeDetailsShared.formatCountdown(remaining);
+    element.classList.remove('deadline-warning', 'deadline-urgent');
+    const tone = profileDeadlineTone(remaining);
+    if (tone) element.classList.add(tone);
+  });
+}
+
+function renderEmployeeDetailsForm() {
+  const details = employeeDetailsData;
+  if (!details) return;
+  const disabled = details.enabled === false;
+  $('#employeeDetailsDisabled').hidden = !disabled;
+  $('#employeeDetailsDisabled').textContent = disabled
+    ? 'Secure employee details are unavailable. Please contact your administrator.'
+    : '';
+  $('#employeeDetailsForm').hidden = disabled;
+  if (disabled) {
+    $('#employeeDetailsProgress').textContent = 'Secure details are currently unavailable.';
+    return;
+  }
+  const fields = details.fields || {};
+  $('#employeeDateOfBirth').value = fields.dateOfBirth || '';
+  $('#employeeBloodGroup').value = fields.bloodGroup || '';
+  $('#employeeJoiningDate').value = fields.joiningDate || '';
+  $('#employeeAadhaarNumber').value = EmployeeDetailsShared.formatAadhaar(fields.aadhaarNumber || '');
+  $('#employeeDetailsConsent').checked = fields.consent === true;
+  const documents = new Map((details.documents || []).map((item) => [item.kind, item]));
+  Object.keys(PROFILE_DOCUMENT_LABELS).forEach((kind) => {
+    const card = $(`[data-profile-document="${kind}"]`);
+    const document = documents.get(kind);
+    card.querySelector('.profile-document-status').textContent = document?.name
+      ? `${document.mime === 'application/pdf' ? 'PDF' : document.mime === 'image/jpeg' ? 'JPG' : 'PNG'} · ${formatNotificationBytes(document.size)}`
+      : 'Not uploaded';
+    card.querySelector('.profile-document-name').textContent = document?.name || '';
+    card.querySelector('.profile-document-remove').hidden = !document?.name;
+    card.dataset.documentId = document?.name ? 'present' : '';
+  });
+  const count = profileCompletionCount();
+  $('#employeeDetailsProgress').textContent = `${count} of 8 done`;
+  $('#employeeDetailsSummary').hidden = details.status !== 'submitted';
+  $('#employeeDetailsReadOnlyMessage').hidden = details.status !== 'submitted';
+  $('#employeeDetailsActions').hidden = details.status === 'submitted';
+  $('#openEmployeeDetailsButton').textContent = details.status === 'submitted' ? 'View details' : 'Complete details';
+  const mandatory = isProfileBlockMandatory();
+  $('#closeEmployeeDetailsSheet').hidden = mandatory;
+  $('#employeeDetailsSheetSignOut').hidden = !mandatory;
+  if (details.status === 'submitted') {
+    const submitted = details.updatedAt
+      ? new Date(details.updatedAt).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric' })
+      : '—';
+    const edited = details.lastAdminEditAt
+      ? ` Last updated by administrator on ${new Date(details.lastAdminEditAt).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric' })}.`
+      : '';
+    $('#employeeDetailsSummary').textContent = `Submitted on ${submitted}.${edited}`;
+  }
+  const locked = details.status === 'submitted';
+  $$('#employeeDetailsForm input, #employeeDetailsForm select').forEach((input) => { input.disabled = locked; });
+  $$('.profile-document-choose, .profile-document-remove').forEach((button) => { button.disabled = locked; });
+  $('#submitEmployeeDetails').disabled = Boolean(validateProfileForm(true)) || locked;
+  $('#saveEmployeeDetailsDraft').disabled = locked;
+  updateProfileDeadlineCountdown();
+}
+
+function updateEmployeeDetailsInputState() {
+  if (!employeeDetailsData || employeeDetailsData.status === 'submitted') return;
+  const count = profileCompletionCount();
+  $('#employeeDetailsProgress').textContent = `${count} of 8 done`;
+  $('#submitEmployeeDetails').disabled = Boolean(validateProfileForm(true));
+  if ($('#employeeDetailsError').textContent) {
+    $('#employeeDetailsError').textContent = validateProfileForm(false);
+  }
+}
+
+async function refreshEmployeeDetails({ quiet = false } = {}) {
+  if (currentUser?.role !== 'employee') return null;
+  try {
+    employeeDetailsData = await api('/api/profile/details');
+    renderEmployeeDetailsForm();
+    return employeeDetailsData;
+  } catch (error) {
+    if (error.payload?.code === 'DOCUMENTS_DISABLED') {
+      employeeDetailsData = { enabled: false, status: 'not_started' };
+      renderEmployeeDetailsForm();
+      return employeeDetailsData;
+    }
+    if (!quiet) showToast(error.message);
+    throw error;
+  }
+}
+
+async function saveEmployeeDetailsDraft() {
+  if (!employeeDetailsData || employeeDetailsData.status === 'submitted') return false;
+  const values = profileFormValues();
+  const error = validateProfileForm(false);
+  if (error) {
+    $('#employeeDetailsError').textContent = error;
+    return false;
+  }
+  try {
+    employeeDetailsData = await api('/api/profile/details', requestOptions('PUT', values));
+    $('#employeeDetailsError').textContent = '';
+    renderEmployeeDetailsForm();
+    return true;
+  } catch (requestError) {
+    $('#employeeDetailsError').textContent = requestError.message;
+    return false;
+  }
+}
+
+async function normalizeProfileDocument(file) {
+  if (!file || !file.type.startsWith('image/')) return file;
+  if (!window.createImageBitmap) return file;
+  const image = await createImageBitmap(file);
+  const ratio = Math.min(1, 1600 / Math.max(image.width, image.height));
+  if (ratio === 1 && file.type === 'image/jpeg') {
+    image.close();
+    return file;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(image.width * ratio));
+  canvas.height = Math.max(1, Math.round(image.height * ratio));
+  canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+  image.close();
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.75));
+  if (!blob) throw new Error('The image could not be prepared for upload.');
+  return new File([blob], file.name.replace(/\.[^.]+$/, '.jpg'), { type: 'image/jpeg' });
+}
+
+async function uploadEmployeeDocument(kind, file) {
+  if (!file) return;
+  const card = $(`[data-profile-document="${kind}"]`);
+  const progress = card.querySelector('progress');
+  const status = card.querySelector('.profile-document-status');
+  try {
+    const uploadFile = await normalizeProfileDocument(file);
+    if (uploadFile.size > 2 * 1024 * 1024) throw new Error('Choose a document no larger than 2 MB.');
+    progress.hidden = false;
+    progress.removeAttribute('value');
+    status.textContent = 'Uploading securely…';
+    employeeDetailsData = await api(`/api/profile/documents/${encodeURIComponent(kind)}`, {
+      method: 'PUT',
+      body: uploadFile,
+      headers: { 'Content-Type': uploadFile.type, 'X-File-Name': uploadFile.name.replace(/[^A-Za-z0-9._ -]/g, '_') },
+    });
+    renderEmployeeDetailsForm();
+    $('#employeeDetailsError').textContent = '';
+  } catch (error) {
+    status.textContent = 'Upload failed · choose to retry';
+    $('#employeeDetailsError').textContent = error.message;
+  } finally {
+    progress.hidden = true;
+    progress.setAttribute('value', '0');
+  }
+}
+
+async function removeEmployeeDocument(kind) {
+  try {
+    employeeDetailsData = await api(`/api/profile/documents/${encodeURIComponent(kind)}`, { method: 'DELETE' });
+    renderEmployeeDetailsForm();
+  } catch (error) {
+    $('#employeeDetailsError').textContent = error.message;
+  }
+}
+
+function isProfileBlockMandatory() {
+  return employeeDetailsData?.profileEnforcement === 'block'
+    && Boolean(employeeDetailsData?.dueAt)
+    && Date.parse(employeeDetailsData.dueAt) <= Date.now() + profileDeadlineOffsetMs
+    && employeeDetailsData?.status !== 'submitted';
+}
+
+async function showEmployeeDetailsSheet() {
+  if (currentUser?.role !== 'employee') return Promise.resolve();
+  if ($('#employeeDetailsSheet').open) return waitForDialogClose($('#employeeDetailsSheet'));
+  setPage('profile');
+  await refreshEmployeeDetails({ quiet: true });
+  const panel = $('#employeeDetailsPanel');
+  const mount = $('#employeeDetailsPanelMount');
+  if (panel.parentElement !== $('#employeeDetailsSheetBody')) {
+    $('#employeeDetailsSheetBody').append(panel);
+  }
+  const dialog = $('#employeeDetailsSheet');
+  const mandatory = isProfileBlockMandatory();
+  $('#closeEmployeeDetailsSheet').hidden = mandatory;
+  $('#employeeDetailsSheetSignOut').hidden = !mandatory;
+  dialog.showModal();
+  syncProfileDeadlineTicker();
+  return new Promise((resolve) => {
+    const preventCancel = (event) => {
+      if (isProfileBlockMandatory()) event.preventDefault();
+    };
+    const signOut = () => { void signOutUserFromProfileSheet(); };
+    const restore = () => {
+      dialog.removeEventListener('cancel', preventCancel);
+      $('#employeeDetailsSheetSignOut').removeEventListener('click', signOut);
+      if (panel.parentElement === $('#employeeDetailsSheetBody')) mount.after(panel);
+      syncProfileDeadlineTicker();
+      resolve();
+    };
+    dialog.addEventListener('cancel', preventCancel);
+    $('#employeeDetailsSheetSignOut').addEventListener('click', signOut);
+    dialog.addEventListener('close', restore, { once: true });
+  });
+}
+
+async function signOutUserFromProfileSheet() {
+  if ($('#employeeDetailsSheet').open) $('#employeeDetailsSheet').close();
+  await signOut();
+}
+
+function hideEmployeeDetailsSheet() {
+  const dialog = $('#employeeDetailsSheet');
+  if (dialog.open) dialog.close();
+}
+
 async function queueEmployeeDetailsDialog() {
-  // Reserved priority slot for the future employee-details prompt.
+  if (currentUser?.role !== 'employee' || !freshSignInPending) return;
+  const details = await refreshEmployeeDetails({ quiet: true });
+  if (!details || !details.enabled || details.status === 'submitted') return;
+  const dialog = $('#employeeDetailsPromptDialog');
+  const blocked = isProfileBlockMandatory();
+  $('#employeeDetailsPromptMessage').textContent = blocked
+    ? 'Your completion deadline has passed. Submit your details before recording attendance.'
+    : 'Please finish before the timer ends. After that you can’t check in until your details are submitted.';
+  $('#employeeDetailsLater').hidden = blocked;
+  $('#employeeDetailsPromptSignOut').hidden = !blocked;
+  $('#profileDeadlineMilestone').textContent = '';
+  updateProfileDeadlineCountdown();
+  const complete = $('#employeeDetailsCompleteNow');
+  const later = $('#employeeDetailsLater');
+  const signOutButton = $('#employeeDetailsPromptSignOut');
+  return new Promise((resolve) => {
+    const finish = async (action) => {
+      complete.removeEventListener('click', completeNow);
+      later.removeEventListener('click', doLater);
+      signOutButton.removeEventListener('click', signOutNow);
+      dialog.removeEventListener('cancel', cancel);
+      dialog.removeEventListener('close', closed);
+      if (dialog.open) dialog.close();
+      if (action === 'complete') await showEmployeeDetailsSheet();
+      if (action === 'signout') await signOut();
+      resolve();
+    };
+    const completeNow = () => { void finish('complete'); };
+    const doLater = () => { void finish('later'); };
+    const signOutNow = () => { void finish('signout'); };
+    const cancel = (event) => {
+      if (blocked) event.preventDefault();
+      else void finish('later');
+    };
+    const closed = () => resolve();
+    complete.addEventListener('click', completeNow);
+    later.addEventListener('click', doLater);
+    signOutButton.addEventListener('click', signOutNow);
+    dialog.addEventListener('cancel', cancel);
+    dialog.addEventListener('close', closed, { once: true });
+    dialog.showModal();
+    syncProfileDeadlineTicker();
+  });
+}
+
+function addProfileText(parent, tag, text, className = '') {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  element.textContent = text;
+  parent.append(element);
+  return element;
+}
+
+function profileStatusLabel(status) {
+  return ({ not_started: 'Not started', draft: 'In progress', submitted: 'Completed' })[status] || status;
+}
+
+function employeeIsOverdue(employee) {
+  return employee.status !== 'submitted' && employee.deadlineState === 'overdue' && !employee.ended;
+}
+
+function renderProfileCompletionAdmin() {
+  const data = employeeDetailsAdminData;
+  if (!data) return;
+  const disabled = !data.enabled;
+  $('#profileCompletionDisabled').hidden = !disabled;
+  $('#profileCompletionDisabled').textContent = disabled
+    ? data.disabledMessage || 'Employee details are disabled. Configure DOCS_ENCRYPTION_KEY to enable secure storage.'
+    : '';
+  $('#profileCompletedCount').textContent = data.summary?.completed ?? '0';
+  $('#profileInProgressCount').textContent = data.summary?.inProgress ?? '0';
+  $('#profileNotStartedCount').textContent = data.summary?.notStarted ?? '0';
+  $('#profileOverdueCount').textContent = data.summary?.overdue ?? '0';
+  const query = $('#profileCompletionSearch').value.trim().toLocaleLowerCase();
+  const employeesToShow = (data.employees || []).filter((employee) => {
+    const matchesQuery = !query || `${employee.name} ${employee.employeeId}`.toLocaleLowerCase().includes(query);
+    if (!matchesQuery) return false;
+    if (employeeDetailsAdminFilter === 'all') return true;
+    if (employeeDetailsAdminFilter === 'overdue') return employeeIsOverdue(employee);
+    if (employeeDetailsAdminFilter === 'ended') return employee.ended;
+    return employee.status === employeeDetailsAdminFilter;
+  });
+  const list = $('#profileCompletionEmployeeList');
+  list.replaceChildren();
+  employeesToShow.forEach((employee) => {
+    const row = document.createElement('div');
+    row.className = 'profile-completion-row';
+    const select = document.createElement('input');
+    select.type = 'checkbox';
+    select.checked = selectedProfileReminderIds.has(employee.employeeId);
+    select.disabled = employee.status === 'submitted' || employee.ended || disabled;
+    select.setAttribute('aria-label', `Select ${employee.name} for a reminder`);
+    select.addEventListener('change', () => {
+      if (select.checked) selectedProfileReminderIds.add(employee.employeeId);
+      else selectedProfileReminderIds.delete(employee.employeeId);
+      $('#remindSelectedEmployeesButton').hidden = selectedProfileReminderIds.size === 0;
+    });
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'profile-completion-employee';
+    button.setAttribute('aria-current', String(employee.employeeId === employeeDetailsAdminEmployeeId));
+    const avatar = document.createElement('span');
+    avatar.className = 'person-avatar';
+    setAvatarContent(avatar, { name: employee.name, profilePicture: employee.profilePicture, role: 'employee' });
+    const copy = document.createElement('span');
+    addProfileText(copy, 'strong', employee.name);
+    addProfileText(copy, 'small', `${employee.employeeId} · ${employee.employmentStatus}`);
+    if (employee.dueAt) {
+      const countdown = addProfileText(copy, 'small', 'Deadline', 'admin-profile-countdown');
+      countdown.dataset.dueAt = employee.dueAt;
+      if (employee.ended) countdown.textContent = 'Ended';
+    } else addProfileText(copy, 'small', employee.ended ? 'Ended' : profileStatusLabel(employee.status));
+    button.append(avatar, copy);
+    button.addEventListener('click', () => { void loadAdminEmployeeDetails(employee.employeeId); });
+    row.append(select, button);
+    list.append(row);
+  });
+  if (!employeesToShow.length) addProfileText(list, 'p', 'No employees match this filter.', 'empty-state');
+  updateAdminProfileDeadlineCountdown();
+  syncProfileDeadlineTicker();
+}
+
+async function refreshProfileCompletionAdmin() {
+  if (currentUser?.role !== 'admin') return;
+  try {
+    employeeDetailsAdminData = await api('/api/admin/profile-completion');
+    renderProfileCompletionAdmin();
+    if (employeeDetailsAdminEmployeeId) await loadAdminEmployeeDetails(employeeDetailsAdminEmployeeId, { quiet: true });
+  } catch (error) {
+    showToast(error.message);
+  }
+}
+
+async function loadAdminEmployeeDetails(employeeId, { quiet = false } = {}) {
+  if (currentUser?.role !== 'admin') return;
+  try {
+    employeeDetailsAdminEmployeeId = employeeId;
+    employeeDetailsAdminRecord = await api(`/api/admin/employees/${encodeURIComponent(employeeId)}/details`);
+    renderProfileCompletionAdmin();
+    renderAdminEmployeeDetails();
+  } catch (error) {
+    if (!quiet) showToast(error.message);
+    $('#profileCompletionDetail').textContent = error.message;
+  }
+}
+
+function employeeTenure(employee) {
+  const start = employee.joiningDate;
+  if (!start) return '';
+  const end = employee.endDate || profileTodayIST();
+  const [sy, sm] = start.split('-').map(Number);
+  const [ey, em] = end.split('-').map(Number);
+  let months = Math.max(0, (ey - sy) * 12 + em - sm);
+  if (end.slice(8, 10) < start.slice(8, 10)) months = Math.max(0, months - 1);
+  const years = Math.floor(months / 12);
+  const rest = months % 12;
+  return `${years ? `${years} y ` : ''}${rest} m`;
+}
+
+function addProfileCalendarDays(value, days) {
+  const [year, month, day] = value.split('-').map(Number);
+  return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10);
+}
+
+function renderAdminEmployeeDetails() {
+  const data = employeeDetailsAdminRecord;
+  const root = $('#profileCompletionDetail');
+  root.replaceChildren();
+  if (!data) {
+    addProfileText(root, 'p', 'Choose an employee to review their details.', 'empty-state');
+    return;
+  }
+  const employee = data.employee;
+  const header = document.createElement('header');
+  header.className = 'employee-details-admin-header';
+  const avatar = document.createElement('span');
+  avatar.className = 'person-avatar employee-details-avatar';
+  setAvatarContent(avatar, employee);
+  const identity = document.createElement('div');
+  addProfileText(identity, 'h2', employee.name);
+  addProfileText(identity, 'p', `${employee.id}${employee.designation ? ` · ${employee.designation}` : ''}`);
+  const status = addProfileText(identity, 'span', employee.employmentStatus, `account-status ${employee.employmentStatus === 'Active' ? 'active-account' : employee.employmentStatus === 'Terminated' ? 'terminated-account' : employee.employmentStatus === 'Resigned' ? 'resigned-account' : 'inactive-account'}`);
+  header.append(avatar, identity, status);
+  root.append(header);
+  if (employee.endDate) addProfileText(root, 'p', `Last working day: ${displayDate(employee.endDate)}${employeeTenure(employee) ? ` · Tenure ${employeeTenure(employee)}` : ''}`, 'muted');
+  const actions = document.createElement('div');
+  actions.className = 'profile-detail-actions';
+  const addAction = (label, action) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'button';
+    button.textContent = label;
+    button.addEventListener('click', action);
+    actions.append(button);
+  };
+  addAction('Remind', () => { void sendProfileReminder([employee.id]); });
+  addAction('Extend', () => openProfileDeadlineExtension(employee.id));
+  if (data.status === 'submitted') addAction('Unlock', () => openProfileUnlock(employee.id));
+  addAction('Edit all', () => openAdminDetailsEditor(['dateOfBirth', 'bloodGroup', 'joiningDate', 'aadhaarNumber']));
+  addAction('Edit employee', () => editEmployee(employee.id));
+  root.append(actions);
+  const tabs = document.createElement('div');
+  tabs.className = 'profile-admin-tabs';
+  ['details', 'documents', 'employment', 'activity'].forEach((tabName) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = tabName[0].toUpperCase() + tabName.slice(1);
+    button.classList.toggle('active', employeeDetailsAdminTab === tabName);
+    button.setAttribute('aria-selected', String(employeeDetailsAdminTab === tabName));
+    button.addEventListener('click', () => {
+      employeeDetailsAdminTab = tabName;
+      renderAdminEmployeeDetails();
+    });
+    tabs.append(button);
+  });
+  root.append(tabs);
+  const content = document.createElement('section');
+  content.className = 'employee-details-admin-tab-content';
+  root.append(content);
+  if (employeeDetailsAdminTab === 'details') renderAdminDetailsTab(content, data);
+  if (employeeDetailsAdminTab === 'documents') renderAdminDocumentsTab(content, data);
+  if (employeeDetailsAdminTab === 'employment') renderAdminEmploymentTab(content, data);
+  if (employeeDetailsAdminTab === 'activity') renderAdminActivityTab(content, data);
+}
+
+function renderAdminDetailsTab(container, data) {
+  const fields = data.fields || {};
+  const definitions = [
+    ['dateOfBirth', 'Date of birth', fields.dateOfBirth],
+    ['bloodGroup', 'Blood group', fields.bloodGroup],
+    ['joiningDate', 'Joining date', fields.joiningDate],
+    ['aadhaarNumber', 'Aadhaar number', fields.aadhaarNumber],
+  ];
+  const grid = document.createElement('div');
+  grid.className = 'employee-details-fields';
+  definitions.forEach(([key, label, value]) => {
+    const row = document.createElement('div');
+    const name = addProfileText(row, 'span', label);
+    const displayValue = key.endsWith('Date') && value ? displayDate(value) : value || 'Not provided';
+    addProfileText(row, 'strong', displayValue);
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.className = 'text-button';
+    edit.textContent = 'Edit';
+    edit.setAttribute('aria-label', `Edit ${label}`);
+    edit.addEventListener('click', () => openAdminDetailsEditor([key]));
+    row.append(name, edit);
+    grid.append(row);
+  });
+  container.append(grid);
+  addProfileText(container, 'p', `Completion status: ${profileStatusLabel(data.status)} · Version ${data.version}`, 'muted');
+  if (data.lastAdminEditAt) {
+    addProfileText(container, 'p', `Last updated by administrator${data.lastAdminEditBy ? `, ${data.lastAdminEditBy}` : ''}, ${new Date(data.lastAdminEditAt).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' })}.`, 'muted');
+  }
+}
+
+function renderAdminDocumentsTab(container, data) {
+  const documents = new Map((data.documents || []).map((document) => [document.kind, document]));
+  Object.entries(PROFILE_DOCUMENT_LABELS).forEach(([kind, label]) => {
+    const documentInfo = documents.get(kind);
+    const card = document.createElement('article');
+    card.className = 'admin-profile-document';
+    addProfileText(card, 'h3', label);
+    addProfileText(card, 'p', documentInfo?.name
+      ? `${documentInfo.name} · ${formatNotificationBytes(documentInfo.size)} · ${documentInfo.mime === 'application/pdf' ? 'PDF' : documentInfo.mime === 'image/jpeg' ? 'JPG' : 'PNG'}`
+      : 'No document uploaded.');
+    if (documentInfo?.name) {
+      const base = `/api/admin/employees/${encodeURIComponent(data.employee.id)}/documents/${encodeURIComponent(kind)}`;
+      const links = document.createElement('div');
+      links.className = 'admin-profile-document-links';
+      const view = document.createElement('a');
+      view.href = base;
+      view.target = '_blank';
+      view.rel = 'noopener';
+      view.textContent = 'View';
+      const download = document.createElement('a');
+      download.href = `${base}?download=1`;
+      download.download = documentInfo.name;
+      download.textContent = 'Download';
+      links.append(view, download);
+      card.append(links);
+    }
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'application/pdf,image/jpeg,image/png';
+    input.className = 'sr-only';
+    input.addEventListener('change', () => {
+      if (input.files[0]) void uploadAdminProfileDocument(data.employee.id, kind, input.files[0]);
+    });
+    const upload = document.createElement('button');
+    upload.type = 'button';
+    upload.className = 'button';
+    upload.textContent = documentInfo?.name ? 'Replace' : 'Upload';
+    upload.addEventListener('click', () => input.click());
+    card.append(input, upload);
+    if (documentInfo?.name) {
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'button';
+      remove.textContent = 'Remove';
+      remove.addEventListener('click', () => {
+        if (window.confirm(`Remove the ${label.toLowerCase()} document?`)) {
+          void deleteAdminProfileDocument(data.employee.id, kind);
+        }
+      });
+      card.append(remove);
+    }
+    container.append(card);
+  });
+}
+
+function renderAdminEmploymentTab(container, data) {
+  const employee = data.employee;
+  const joined = employee.joiningDate ? displayDate(employee.joiningDate) : 'Joining date not recorded';
+  const statusDate = employee.endDate ? `, last working day ${displayDate(employee.endDate)}` : '';
+  addProfileText(container, 'p', `Joined ${joined}, then ${employee.employmentStatus}${statusDate}.`);
+  if (employee.endReason) addProfileText(container, 'p', `Administrator reason: ${employee.endReason}`, 'muted');
+  addProfileText(container, 'p', 'Attendance history is kept. Access ends after the last working day.', 'muted');
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'button primary';
+  button.textContent = employee.endDate ? 'Reinstate' : 'Change status';
+  button.addEventListener('click', () => openEmploymentStatusDialog(employee));
+  container.append(button);
+}
+
+function renderAdminActivityTab(container, data) {
+  (data.history || []).forEach((entry) => {
+    const row = document.createElement('article');
+    row.className = 'profile-admin-activity';
+    addProfileText(row, 'strong', entry.action);
+    addProfileText(row, 'p', entry.summary);
+    addProfileText(row, 'small', `${entry.actorName} · ${new Date(entry.at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' })}`);
+    container.append(row);
+  });
+  if (!(data.history || []).length) addProfileText(container, 'p', 'No activity is recorded yet.', 'empty-state');
+}
+
+function openAdminDetailsEditor(fields) {
+  const data = employeeDetailsAdminRecord;
+  if (!data) return;
+  const dialog = $('#formDialog');
+  const form = $('#formDialogContent');
+  form.replaceChildren();
+  dialog.classList.remove('employee-create-dialog', 'employee-details-dialog', 'employee-history-dialog', 'profile-picture-dialog');
+  addProfileText(form, 'h2', 'Edit employee details');
+  const descriptions = {
+    dateOfBirth: 'Date of birth',
+    bloodGroup: 'Blood group',
+    joiningDate: 'Joining date',
+    aadhaarNumber: 'Aadhaar number',
+  };
+  const inputMap = new Map();
+  fields.forEach((field) => {
+    const label = document.createElement('label');
+    label.className = 'field-label';
+    label.textContent = descriptions[field];
+    let input;
+    if (field === 'bloodGroup') {
+      input = document.createElement('select');
+      input.className = 'input';
+      ['', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-', 'Not known'].forEach((value) => {
+        const option = document.createElement('option');
+        option.value = value;
+        option.textContent = value || 'Choose blood group';
+        input.append(option);
+      });
+      input.value = data.fields[field] || '';
+    } else {
+      input = document.createElement('input');
+      input.className = 'input';
+      input.type = field === 'aadhaarNumber' ? 'text' : 'date';
+      input.value = field === 'aadhaarNumber'
+        ? EmployeeDetailsShared.formatAadhaar(data.fields[field])
+        : data.fields[field] || '';
+      if (field === 'aadhaarNumber') {
+        input.inputMode = 'numeric';
+        input.autocomplete = 'off';
+        input.maxLength = 14;
+        input.placeholder = '1234 5678 9012';
+        input.setAttribute('aria-label', 'Aadhaar number');
+        input.spellcheck = false;
+        input.addEventListener('input', formatAadhaarInput);
+      }
+    }
+    label.append(input);
+    form.append(label);
+    inputMap.set(field, input);
+  });
+  const error = addProfileText(form, 'p', '', 'form-error');
+  error.setAttribute('role', 'alert');
+  const actions = document.createElement('div');
+  actions.className = 'dialog-actions';
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.className = 'button';
+  cancel.textContent = 'Cancel';
+  cancel.addEventListener('click', () => dialog.close());
+  const save = document.createElement('button');
+  save.type = 'submit';
+  save.className = 'button primary';
+  save.textContent = 'Save changes';
+  actions.append(cancel, save);
+  form.append(actions);
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    const values = {};
+    fields.forEach((field) => { values[field] = inputMap.get(field).value; });
+    if (values.aadhaarNumber) {
+      const digits = values.aadhaarNumber.replace(/\D/g, '');
+      if (digits.length < 12) { error.textContent = 'Enter all 12 digits of your Aadhaar number.'; return; }
+      if (digits[0] < '2') { error.textContent = 'Enter a valid Aadhaar number.'; return; }
+      if (!EmployeeDetailsShared.isValidAadhaar(digits)) {
+        error.textContent = "This Aadhaar number doesn't look right. Please check and try again.";
+        return;
+      }
+    }
+    try {
+      employeeDetailsAdminRecord = await api(`/api/admin/employees/${encodeURIComponent(data.employee.id)}/details`, requestOptions('PUT', {
+        version: data.version,
+        ...values,
+      }));
+      dialog.close();
+      renderAdminEmployeeDetails();
+      await refreshProfileCompletionAdmin();
+    } catch (requestError) {
+      error.textContent = requestError.message;
+      if (requestError.payload?.code === 'VERSION_CONFLICT'
+        && window.confirm('This record was changed by someone else. Reload to continue.')) {
+        dialog.close();
+        await loadAdminEmployeeDetails(data.employee.id, { quiet: true });
+      }
+    }
+  };
+  dialog.showModal();
+}
+
+function formatAadhaarInput(event) {
+  const input = event.currentTarget;
+  const before = input.value.slice(0, input.selectionStart).replace(/\D/g, '').length;
+  const digits = input.value.replace(/\D/g, '').slice(0, 12);
+  input.value = EmployeeDetailsShared.formatAadhaar(digits);
+  let caret = 0;
+  let seen = 0;
+  while (caret < input.value.length && seen < before) {
+    if (/\d/.test(input.value[caret])) seen += 1;
+    caret += 1;
+  }
+  if (seen === 4 || seen === 8) caret += 1;
+  input.setSelectionRange(Math.min(caret, input.value.length), Math.min(caret, input.value.length));
+}
+
+async function uploadAdminProfileDocument(employeeId, kind, file) {
+  try {
+    const uploadFile = await normalizeProfileDocument(file);
+    if (uploadFile.size > 2 * 1024 * 1024) throw new Error('Choose a document no larger than 2 MB.');
+    await api(`/api/admin/employees/${encodeURIComponent(employeeId)}/documents/${encodeURIComponent(kind)}`, {
+      method: 'PUT',
+      body: uploadFile,
+      headers: { 'Content-Type': uploadFile.type, 'X-File-Name': uploadFile.name.replace(/[^A-Za-z0-9._ -]/g, '_') },
+    });
+    await loadAdminEmployeeDetails(employeeId, { quiet: true });
+    await refreshProfileCompletionAdmin();
+  } catch (error) {
+    showToast(error.message);
+  }
+}
+
+async function deleteAdminProfileDocument(employeeId, kind) {
+  try {
+    await api(`/api/admin/employees/${encodeURIComponent(employeeId)}/documents/${encodeURIComponent(kind)}`, { method: 'DELETE' });
+    await loadAdminEmployeeDetails(employeeId, { quiet: true });
+    await refreshProfileCompletionAdmin();
+  } catch (error) {
+    showToast(error.message);
+  }
+}
+
+async function sendProfileReminder(employeeIds) {
+  try {
+    const result = await api('/api/admin/profile-completion/remind', requestOptions('POST', { employeeIds }));
+    showToast(`Sent a reminder to ${result.remindedCount} employee${result.remindedCount === 1 ? '' : 's'}.`);
+    selectedProfileReminderIds.clear();
+    $('#remindSelectedEmployeesButton').hidden = true;
+    await refreshProfileCompletionAdmin();
+  } catch (error) {
+    showToast(error.message);
+  }
+}
+
+function profileAdminDialog(title, description, fields, onSubmit) {
+  const dialog = $('#formDialog');
+  const form = $('#formDialogContent');
+  form.replaceChildren();
+  dialog.classList.remove('employee-create-dialog', 'employee-details-dialog', 'employee-history-dialog', 'profile-picture-dialog');
+  addProfileText(form, 'h2', title);
+  if (description) addProfileText(form, 'p', description, 'dialog-description');
+  const controls = {};
+  fields.forEach((field) => {
+    const label = document.createElement('label');
+    label.className = 'field-label';
+    label.textContent = field.label;
+    let input;
+    if (field.options) {
+      input = document.createElement('select');
+      input.className = 'input';
+      field.options.forEach((optionValue) => {
+        const option = document.createElement('option');
+        option.value = typeof optionValue === 'string' ? optionValue : optionValue.value;
+        option.textContent = typeof optionValue === 'string' ? optionValue : optionValue.label;
+        input.append(option);
+      });
+    } else {
+      input = document.createElement(field.multiline ? 'textarea' : 'input');
+      input.className = 'input';
+      if (!field.multiline) input.type = field.type || 'text';
+      if (field.maxlength) input.maxLength = field.maxlength;
+      if (field.min) input.min = field.min;
+      if (field.max) input.max = field.max;
+    }
+    input.value = field.value || '';
+    label.append(input);
+    form.append(label);
+    controls[field.name] = input;
+  });
+  const error = addProfileText(form, 'p', '', 'form-error');
+  error.setAttribute('role', 'alert');
+  const actions = document.createElement('div');
+  actions.className = 'dialog-actions';
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.className = 'button';
+  cancel.textContent = 'Cancel';
+  cancel.addEventListener('click', () => dialog.close());
+  const submit = document.createElement('button');
+  submit.type = 'submit';
+  submit.className = 'button primary';
+  submit.textContent = 'Save';
+  actions.append(cancel, submit);
+  form.append(actions);
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    try {
+      const values = Object.fromEntries(Object.entries(controls).map(([name, input]) => [name, input.value]));
+      await onSubmit(values);
+      dialog.close();
+      await loadAdminEmployeeDetails(employeeDetailsAdminEmployeeId, { quiet: true });
+      await refreshProfileCompletionAdmin();
+    } catch (requestError) {
+      error.textContent = requestError.message;
+    }
+  };
+  dialog.showModal();
+}
+
+function openProfileDeadlineExtension(employeeId) {
+  profileAdminDialog('Extend completion deadline', 'Choose an extension from 1 to 14 days.', [
+    { name: 'days', label: 'Extension', options: Array.from({ length: 14 }, (_, index) => String(index + 1)) },
+  ], async ({ days }) => {
+    await api(`/api/admin/employees/${encodeURIComponent(employeeId)}/extend`, requestOptions('POST', { days: Number(days) }));
+  });
+}
+
+function openProfileUnlock(employeeId) {
+  profileAdminDialog('Unlock employee details', 'The employee can edit their details again. The submitted record remains available to administrators.', [
+    { name: 'reason', label: 'Reason', multiline: true, maxlength: 300 },
+  ], async ({ reason }) => {
+    await api(`/api/admin/employees/${encodeURIComponent(employeeId)}/unlock`, requestOptions('POST', { reason }));
+  });
+}
+
+function openEmploymentStatusDialog(employee) {
+  const today = profileTodayIST();
+  const latestDate = addProfileCalendarDays(today, 90);
+  profileAdminDialog('Change employment status', 'Attendance history is kept. Access ends after the last working day.', [
+    { name: 'status', label: 'Employment status', options: ['Active', 'Resigned', 'Terminated'], value: employee.endDate ? employee.employmentStatus : 'Active' },
+    { name: 'endDate', label: 'Last working day', type: 'date', value: employee.endDate || today, min: employee.joiningDate, max: latestDate },
+    { name: 'reason', label: 'Reason (administrator only)', multiline: true, maxlength: 300, value: employee.endReason },
+  ], async ({ status, endDate, reason }) => {
+    if (status === 'Active' && employee.endDate
+      && employee.endDate < today && !window.confirm('Reinstate this employee and clear the previous end date and reason?')) {
+      throw new Error('Reinstatement was not confirmed.');
+    }
+    await api(`/api/admin/employees/${encodeURIComponent(employee.id)}/employment`, requestOptions('POST', {
+      status,
+      ...(status === 'Active' ? {} : { endDate, reason }),
+    }));
+  });
+}
+
+function openProfileCompletionSettings() {
+  if (!employeeDetailsAdminData) return;
+  profileAdminDialog('Profile completion enforcement', 'Off: no deadline. Warn only: show reminders. Block: after the deadline, employees cannot check in until they submit; check-out remains available.', [
+    { name: 'profileEnforcement', label: 'Mode', options: [
+      { value: 'off', label: 'Off' },
+      { value: 'warn', label: 'Warn only' },
+      { value: 'block', label: 'Block attendance after the deadline' },
+    ], value: employeeDetailsAdminData.profileEnforcement },
+  ], async ({ profileEnforcement }) => {
+    const labels = { off: 'Off', warn: 'Warn only', block: 'Block attendance after the deadline' };
+    if (!window.confirm(`Set enforcement to ${labels[profileEnforcement]}? This applies to active employees who have not submitted details.`)) {
+      throw new Error('The setting was not changed.');
+    }
+    await api('/api/admin/profile-enforcement', requestOptions('POST', { profileEnforcement }));
+  });
+}
+
+function exportProfileCompletionCsv() {
+  if (currentUser?.role !== 'admin' || !employeeDetailsAdminData) return;
+  const rows = [
+    [{ value: 'Employee ID' }, { value: 'Employee' }, { value: 'Completion status' }, { value: 'Due at' }, { value: 'Employment status' }],
+    ...(employeeDetailsAdminData.employees || []).map((employee) => [
+      { value: employee.employeeId }, { value: employee.name }, { value: profileStatusLabel(employee.status) },
+      { value: employee.dueAt || '' }, { value: employee.employmentStatus },
+    ]),
+  ];
+  downloadCsv('Employee-Profile-Completion.csv', rows);
 }
 
 async function showFreshInstallDialog() {
@@ -2269,7 +3357,7 @@ async function runPostLoginDialogQueue() {
 }
 
 function setPage(pageId) {
-  if (['employees', 'holidays', 'locations', 'announcements', 'fieldReview'].includes(pageId) && currentUser?.role !== 'admin') return;
+  if (['employees', 'employeeDetails', 'holidays', 'locations', 'announcements', 'fieldReview'].includes(pageId) && currentUser?.role !== 'admin') return;
   const returnFocusToMenu = window.matchMedia('(max-width: 760px)').matches
     && $('#sidebar').classList.contains('open');
   const previousPage = $('.page.active')?.id;
@@ -2295,6 +3383,7 @@ function setPage(pageId) {
     holidays: 'Holidays & Sundays',
     locations: 'Locations',
     announcements: 'Announcements',
+    employeeDetails: 'Employee details',
     fieldReview: 'Attendance review',
   })[pageId] || 'Workspace';
   setSidebarOpen(false);
@@ -2302,7 +3391,10 @@ function setPage(pageId) {
   window.scrollTo({ top: 0, behavior: 'smooth' });
   if (pageId === 'locations') openLocationsPage();
   if (pageId === 'announcements') refreshAnnouncementAdminList();
+  if (pageId === 'employeeDetails') void refreshProfileCompletionAdmin();
   if (pageId === 'fieldReview') refreshFieldReview();
+  if (pageId === 'profile' && currentUser?.role === 'employee') void refreshEmployeeDetails({ quiet: true });
+  syncProfileDeadlineTicker();
 }
 
 function addAnnouncementText(element, tag, text, className = '') {
@@ -3745,7 +4837,7 @@ async function updateEmployeeStatus(employeeId, active) {
 }
 
 async function deleteEmployee(employeeId) {
-  if (!window.confirm(`Delete the employee account ${employeeId}? Their saved attendance history will remain in reports.`)) return;
+  if (!window.confirm(`Delete the employee account ${employeeId}? Their saved attendance history will remain in reports, but their secure details and documents will be deleted.`)) return;
   try {
     await api(`/api/employees/${encodeURIComponent(employeeId)}`, { method: 'DELETE' });
     employees = employees.filter((employee) => employee.id !== employeeId);
@@ -3879,8 +4971,9 @@ function exportEmployeeRegister() {
     return;
   }
   const headers = [
-    'Sl. No.', 'Emp Status', 'Employee_Name', 'Emp. ID', 'Designation',
+    'Sl. No.', 'Employment status', 'Employee_Name', 'Emp. ID', 'Designation',
     'Phone Number', 'Email', 'Emergency Contact (Relation)', 'Phone', 'Address',
+    'Joining date', 'End date',
   ];
   const rows = [
     [{ value: 'Yitran Technologies India Pvt Ltd (Office, Survey & installation Department)' }],
@@ -3898,6 +4991,8 @@ function exportEmployeeRegister() {
       { value: employee.emergencyContactRelation || '' },
       { value: employee.emergencyContactPhone || '' },
       { value: employee.address || '' },
+      { value: employee.joiningDate || '' },
+      { value: employee.endDate || '' },
     ]);
   });
   downloadCsv('Yitran-Employee-Register.csv', rows);
@@ -3907,11 +5002,22 @@ async function signOut() {
   stopCamera();
   clearFreshSignIn();
   closeInstallDialog();
+  if ($('#employeeDetailsSheet').open) $('#employeeDetailsSheet').close();
   try { await api('/api/logout', requestOptions('POST', {})); } catch (error) { console.warn(error); }
   try { window.localStorage.removeItem('yitran-session-hint'); } catch (_) {}
   destroyLocationsMap();
   destroyReviewMaps();
   currentUser = null;
+  employeeDetailsData = null;
+  employeeDetailsAdminData = null;
+  employeeDetailsAdminRecord = null;
+  employeeDetailsAdminEmployeeId = '';
+  $('#profileCompletionDetail').replaceChildren();
+  profileDeadlineMilestones.clear();
+  if (profileDeadlineTimer) window.clearInterval(profileDeadlineTimer);
+  profileDeadlineTimer = null;
+  $('#employeeDetailsForm').reset();
+  $('#employeeDetailsError').textContent = '';
   updateInstallExperience();
   renderProfile();
   records = [];
@@ -3949,6 +5055,66 @@ function attachEvents() {
     $('#mobileMoreSheet').close();
     setPage('announcements');
   });
+  $('#mobileEmployeeDetailsLink').addEventListener('click', () => {
+    $('#mobileMoreSheet').close();
+    setPage('employeeDetails');
+  });
+  $('#profileDeadlineBanner').addEventListener('click', () => { void showEmployeeDetailsSheet(); });
+  $('#openEmployeeDetailsButton').addEventListener('click', () => { void showEmployeeDetailsSheet(); });
+  $('#closeEmployeeDetailsSheet').addEventListener('click', hideEmployeeDetailsSheet);
+  $('#employeeAadhaarNumber').addEventListener('input', (event) => {
+    formatAadhaarInput(event);
+    updateEmployeeDetailsInputState();
+  });
+  ['employeeDateOfBirth', 'employeeBloodGroup', 'employeeJoiningDate', 'employeeDetailsConsent'].forEach((id) => {
+    $(`#${id}`).addEventListener('input', updateEmployeeDetailsInputState);
+    $(`#${id}`).addEventListener('change', updateEmployeeDetailsInputState);
+  });
+  $('#saveEmployeeDetailsDraft').addEventListener('click', () => { void saveEmployeeDetailsDraft(); });
+  $('#employeeDetailsForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const error = validateProfileForm(true);
+    if (error) {
+      $('#employeeDetailsError').textContent = error;
+      return;
+    }
+    if (!await saveEmployeeDetailsDraft()) return;
+    try {
+      employeeDetailsData = await api('/api/profile/details/submit', requestOptions('POST', {}));
+      renderEmployeeDetailsForm();
+      await refreshNotifications({ silentError: true });
+      $('#employeeDetailsError').textContent = '';
+    } catch (requestError) {
+      $('#employeeDetailsError').textContent = requestError.message;
+    }
+  });
+  $$('.profile-document-card').forEach((card) => {
+    const kind = card.dataset.profileDocument;
+    const input = card.querySelector('.profile-document-input');
+    input.addEventListener('change', () => {
+      if (input.files[0]) void uploadEmployeeDocument(kind, input.files[0]);
+      input.value = '';
+    });
+    card.querySelector('.profile-document-choose').addEventListener('click', () => {
+      input.setAttribute('capture', 'environment');
+      input.click();
+    });
+    card.querySelector('.profile-document-remove').addEventListener('click', () => {
+      void removeEmployeeDocument(kind);
+    });
+  });
+  $('#profileCompletionSettingsButton').addEventListener('click', openProfileCompletionSettings);
+  $('#remindIncompleteEmployeesButton').addEventListener('click', () => { void sendProfileReminder(); });
+  $('#remindSelectedEmployeesButton').addEventListener('click', () => {
+    void sendProfileReminder([...selectedProfileReminderIds]);
+  });
+  $('#exportProfileCompletionButton').addEventListener('click', exportProfileCompletionCsv);
+  $('#profileCompletionSearch').addEventListener('input', renderProfileCompletionAdmin);
+  $$('.profile-completion-filters button').forEach((button) => button.addEventListener('click', () => {
+    employeeDetailsAdminFilter = button.dataset.profileFilter;
+    $$('.profile-completion-filters button').forEach((filter) => filter.classList.toggle('active', filter === button));
+    renderProfileCompletionAdmin();
+  }));
   $('#markAllNotificationsRead').addEventListener('click', async () => {
     try {
       await api('/api/notifications/read-all', requestOptions('POST', {}));
@@ -4321,13 +5487,21 @@ function attachEvents() {
   window.addEventListener('resize', syncNavigationButton);
   window.addEventListener('focus', () => {
     checkWorkspaceForUpdates();
-    if (currentUser?.role === 'employee') void refreshNotifications({ silentError: true });
+    if (currentUser?.role === 'employee') {
+      void refreshNotifications({ silentError: true });
+      void refreshEmployeeDetails({ quiet: true });
+    }
+    syncProfileDeadlineTicker();
   });
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) {
       checkWorkspaceForUpdates();
-      if (currentUser?.role === 'employee') void refreshNotifications({ silentError: true });
+      if (currentUser?.role === 'employee') {
+        void refreshNotifications({ silentError: true });
+        void refreshEmployeeDetails({ quiet: true });
+      }
     }
+    syncProfileDeadlineTicker();
   });
   $('#sidebarBackdrop').addEventListener('click', () => {
     setSidebarOpen(false);

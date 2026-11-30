@@ -58,6 +58,10 @@ The **Import register** button opens a row-by-row preview and does not change an
 
 Administrators also have a read-only audit activity list for location changes and field attendance decisions. New administrative routes are role-protected on the server, independently of navigation visibility.
 
+## Employee details
+
+Employees can submit and update their personal and bank details from **Profile**, with supporting documents and a profile photo. Sensitive values and uploaded documents are encrypted at rest using `DOCS_ENCRYPTION_KEY`; the feature refuses to save sensitive details if the key is not configured. Administrators can review submitted details and manage completion reminders and enforcement from the employee-details page. Incomplete details receive a 72-hour completion deadline after the employee first opens the workspace. Resigned and terminated accounts stop having workspace access on their recorded end date.
+
 ## Announcements and document storage
 
 Administrators can publish employee announcements from **Announcements**. Employees can review them from the notification bell; important items are also shown after a fresh sign-in. PDF, JPEG, and PNG attachments are limited to 2 MB and encrypted with AES-256-GCM. Before uploading attachments, generate a key with `node scripts/generate-docs-key.js` and set the printed `DOCS_ENCRYPTION_KEY` value in the server environment. Keep that key private and backed up; encrypted documents cannot be read without it. Documents are stored outside the main application state, in `data/documents/` for local runs or the PostgreSQL `documents` table when `DATABASE_URL` is configured.

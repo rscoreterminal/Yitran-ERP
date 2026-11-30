@@ -11,6 +11,15 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { test } = require('node:test');
 const { createDocumentStore } = require('../document-store.js');
 const { announcementStatus, activeForEmployee } = require('../announcement-logic.js');
+const {
+  isVerhoeffValid,
+  normaliseAadhaar,
+  formatAadhaar,
+  validateProfileFields,
+  isEmployedOn,
+  deadlineFor,
+} = require('../employee-details-logic.js');
+const { formatCountdown } = require('../employee-details-shared.js');
 
 const ROOT = path.join(__dirname, '..');
 const PHOTO = 'data:image/jpeg;base64,/9j/2Q==';
@@ -28,7 +37,7 @@ async function unusedPort() {
   return port;
 }
 
-async function launchServer(dataDirectory) {
+async function launchServer(dataDirectory, { encryptionKey = true } = {}) {
   const port = await unusedPort();
   const env = {
     ...process.env,
@@ -38,6 +47,7 @@ async function launchServer(dataDirectory) {
   };
   delete env.DATABASE_URL;
   delete env.RENDER;
+  if (!encryptionKey) delete env.DOCS_ENCRYPTION_KEY;
   const child = spawn(process.execPath, [path.join(ROOT, 'server.js')], {
     cwd: ROOT,
     env,
@@ -106,7 +116,7 @@ async function launchServer(dataDirectory) {
   };
 }
 
-async function withServer(t, run, initialState) {
+async function withServer(t, run, initialState, serverOptions) {
   const dataDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'daymark-phase1-'));
   if (initialState) {
     fs.writeFileSync(path.join(dataDirectory, 'attendance.json'), JSON.stringify(initialState));
@@ -116,7 +126,7 @@ async function withServer(t, run, initialState) {
     if (app) await app.stop();
     fs.rmSync(dataDirectory, { recursive: true, force: true });
   });
-  app = await launchServer(dataDirectory);
+  app = await launchServer(dataDirectory, serverOptions);
   await run(app, dataDirectory);
 }
 
@@ -181,6 +191,14 @@ function currentKolkataDate() {
   }).formatToParts(new Date());
   const get = (type) => parts.find((part) => part.type === type).value;
   return `${get('year')}-${get('month')}-${get('day')}`;
+}
+
+function validAadhaar(prefix = '23456789012') {
+  for (let digit = 0; digit < 10; digit += 1) {
+    const candidate = `${prefix}${digit}`;
+    if (isVerhoeffValid(candidate)) return candidate;
+  }
+  throw new Error('Could not generate test Aadhaar checksum.');
 }
 
 function isKolkataDayOff(dateString, holidays) {
@@ -686,7 +704,8 @@ test('administrator roster import previews CSV and Excel, preserves existing acc
       { created: 2, updated: 0, deactivated: 1 },
     );
     assert.equal(imported.payload.createdCredentials.find((item) => item.employeeId === 'YIT-ARA-003').initialPassword, 'Arjun@123');
-    assert.equal(imported.payload.employees.find((employee) => employee.id === 'YIT-ARA-004').active, false);
+    assert.equal(imported.payload.employees.find((employee) => employee.id === 'YIT-ARA-004').active, true);
+    assert.equal(imported.payload.employees.find((employee) => employee.id === 'YIT-ARA-004').endDate, currentKolkataDate());
     assert.equal(imported.payload.employees.find((employee) => employee.id === 'YIT-ARA-003').emergencyContactPhone, '+919876543211');
     assert.equal(imported.payload.employees.find((employee) => employee.id === 'YIT-ARA-003').phone, '+919876543210');
     assert.equal(imported.payload.employees.find((employee) => employee.id === 'YIT-ARA-003').employmentStatus, 'Active');
@@ -694,8 +713,7 @@ test('administrator roster import previews CSV and Excel, preserves existing acc
       method: 'POST',
       body: { username: 'YIT-ARA-004', password: 'Meera@123', role: 'employee' },
     });
-    assert.equal(deactivatedLogin.status, 403);
-    assert.equal(deactivatedLogin.payload.code, 'ACCOUNT_INACTIVE');
+    assert.equal(deactivatedLogin.status, 200);
     assert.equal((await app.request('/api/employees/next-id', { cookie: adminCookie })).payload.id, 'YIT-ARA-005');
 
     const employeeLogin = await app.request('/api/login', {
@@ -1971,8 +1989,9 @@ test('announcement routes enforce roles, audience, active read state, and employ
     assert.equal(employeeTwoNotifications.status, 200, JSON.stringify(employeeTwoNotifications.payload));
     const employeeOneItems = employeeOneNotifications.payload.items;
     const employeeTwoItems = employeeTwoNotifications.payload.items;
-    assert.deepEqual(employeeOneItems.map((item) => item.id).sort(), [all.payload.announcement.id, targeted.payload.announcement.id].sort());
-    assert.deepEqual(employeeTwoItems.map((item) => item.id), [all.payload.announcement.id]);
+    assert.deepEqual(employeeOneItems.filter((item) => item.type === 'announcement').map((item) => item.id).sort(), [all.payload.announcement.id, targeted.payload.announcement.id].sort());
+    assert.deepEqual(employeeTwoItems.filter((item) => item.type === 'announcement').map((item) => item.id), [all.payload.announcement.id]);
+    assert.ok(employeeOneItems.some((item) => item.id === 'virtual:employee-details-deadline'));
     assert.equal(employeeOneItems.find((item) => item.id === all.payload.announcement.id).read, false);
 
     const beforeRead = (await app.request('/api/updates', { cookie: adminCookie })).payload;
@@ -2071,4 +2090,170 @@ test('post-login dialog queue preserves priority and runs only on a fresh sign-i
   assert.ok(priorityOne < priorityTwo && priorityTwo < priorityThree && priorityThree < priorityFour);
   assert.match(queue, /!freshSignInPending/);
   assert.match(source, /freshSignInPending = true;/);
+});
+
+test('employee detail validators use Verhoeff, server dates, and IST employment boundaries', () => {
+  const aadhaar = validAadhaar();
+  assert.equal(isVerhoeffValid(aadhaar), true);
+  assert.equal(isVerhoeffValid(`${aadhaar.slice(0, 11)}${(Number(aadhaar[11]) + 1) % 10}`), false);
+  assert.equal(normaliseAadhaar(` ${aadhaar.slice(0, 4)}-${aadhaar.slice(4, 8)}-${aadhaar.slice(8)} `), aadhaar);
+  assert.equal(formatAadhaar(aadhaar), `${aadhaar.slice(0, 4)} ${aadhaar.slice(4, 8)} ${aadhaar.slice(8)}`);
+  assert.equal(normaliseAadhaar(`1${aadhaar.slice(1)}`), null);
+
+  const today = '2026-12-01';
+  const valid = validateProfileFields({
+    dateOfBirth: '2000-12-01',
+    bloodGroup: 'AB+',
+    joiningDate: '2016-12-01',
+    aadhaarNumber: aadhaar,
+    consent: true,
+  }, new Date('2026-12-01T10:00:00.000Z'), true);
+  assert.equal(valid.error, undefined);
+  assert.equal(validateProfileFields({
+    dateOfBirth: '2010-12-01', bloodGroup: 'A+', joiningDate: '2024-01-01', aadhaarNumber: aadhaar, consent: true,
+  }, new Date('2026-12-01T10:00:00.000Z'), true).error, 'Date of birth must show an age from 18 to 70.');
+  assert.equal(validateProfileFields({
+    dateOfBirth: '2000-12-01', bloodGroup: 'invalid', joiningDate: '2020-01-01', aadhaarNumber: aadhaar, consent: true,
+  }, new Date('2026-12-01T10:00:00.000Z'), true).error, 'Choose a valid blood group.');
+  const details = { status: 'draft', firstPromptedAt: '2026-12-01T00:00:00.000Z' };
+  assert.equal(deadlineFor(details), '2026-12-04T00:00:00.000Z');
+  details.extendedUntil = '2026-12-06T00:00:00.000Z';
+  assert.equal(deadlineFor(details), details.extendedUntil);
+  assert.equal(deadlineFor({ ...details, status: 'submitted' }), null);
+  assert.equal(isEmployedOn({ endDate: today }, today), true);
+  assert.equal(isEmployedOn({ endDate: today }, '2026-12-02'), false);
+
+  assert.equal(formatCountdown(72 * 60 * 60 * 1000), '72 h 0 m 0 s');
+  assert.equal(formatCountdown(71 * 60 * 60 * 1000 + 59 * 60 * 1000 + 59 * 1000), '71 h 59 m 59 s');
+  assert.equal(formatCountdown(59 * 60 * 1000 + 59 * 1000), '59 m 59 s');
+  assert.equal(formatCountdown(-(3 * 60 * 60 * 1000 + 12 * 60 * 1000)), 'Overdue by 3 h 12 m');
+});
+
+test('employee secure details are encrypted, role-scoped, versioned, and deletable', async (t) => {
+  await withServer(t, async (app, dataDirectory) => {
+    const adminCookie = await createAdmin(app);
+    const employeeCookie = await createEmployee(app, adminCookie, 'EMP-DETAILS-1');
+    const employee = (await app.request('/api/me', { cookie: employeeCookie })).payload.user;
+    const initial = await app.request('/api/profile/details', { cookie: employeeCookie });
+    assert.equal(initial.status, 200);
+    assert.equal(initial.payload.status, 'not_started');
+    assert.ok(Date.parse(initial.payload.dueAt) > Date.now());
+    assert.equal((await app.request('/api/admin/employees/unknown/details')).status, 401);
+    assert.equal((await app.request(`/api/admin/employees/${encodeURIComponent(employee.id)}/details`, { cookie: employeeCookie })).status, 403);
+
+    const aadhaar = validAadhaar();
+    const formatted = formatAadhaar(aadhaar);
+    const currentDate = currentKolkataDate();
+    const [year, month, day] = currentDate.split('-').map(Number);
+    const dob = new Date(Date.UTC(year - 26, month - 1, day)).toISOString().slice(0, 10);
+    const joined = new Date(Date.UTC(year - 5, month - 1, day)).toISOString().slice(0, 10);
+    const draft = await app.request('/api/profile/details', {
+      method: 'PUT',
+      cookie: employeeCookie,
+      body: { dateOfBirth: dob, bloodGroup: 'B+', joiningDate: joined, aadhaarNumber: ` ${formatted.replace(/ /g, '-') } `, consent: true },
+    });
+    assert.equal(draft.status, 200, JSON.stringify(draft.payload));
+    assert.equal(draft.payload.status, 'draft');
+    assert.equal(draft.payload.fields.aadhaarNumber, formatted);
+    assert.equal((await app.request('/api/bootstrap', { cookie: employeeCookie })).payload.employees.length, 0);
+
+    const pdf = Buffer.from('%PDF-1.4\nprivate-document-content\n%%EOF', 'utf8');
+    const badPdf = await app.requestRaw(`/api/profile/documents/aadhaarCard`, {
+      method: 'PUT', cookie: employeeCookie, headers: { 'Content-Type': 'application/pdf', 'X-File-Name': 'bad.pdf' },
+      body: Buffer.from('%PDF-1.4\n/JavaScript\n'),
+    });
+    assert.equal(badPdf.status, 400);
+    const badType = await app.requestRaw('/api/profile/documents/resume', {
+      method: 'PUT', cookie: employeeCookie, headers: { 'Content-Type': 'application/pdf' }, body: Buffer.from('not a document'),
+    });
+    assert.equal(badType.status, 415);
+    for (const [kind, body, name, mime] of [
+      ['aadhaarCard', pdf, 'aadhaar.pdf', 'application/pdf'],
+      ['qualification', Buffer.from(profilePicture().split(',')[1], 'base64'), 'qualification.jpg', 'image/jpeg'],
+      ['resume', pdf, 'resume.pdf', 'application/pdf'],
+    ]) {
+      const upload = await app.requestRaw(`/api/profile/documents/${kind}`, {
+        method: 'PUT', cookie: employeeCookie, headers: { 'Content-Type': mime, 'X-File-Name': name }, body,
+      });
+      assert.equal(upload.status, 200, upload.body.toString());
+    }
+
+    const stateText = fs.readFileSync(path.join(dataDirectory, 'attendance.json'), 'utf8');
+    assert.equal(stateText.includes(aadhaar), false);
+    assert.equal(stateText.includes(formatted), false);
+    assert.equal(stateText.includes('private-document-content'), false);
+    const ownDocument = await app.requestRaw('/api/profile/documents/aadhaarCard', { cookie: employeeCookie });
+    assert.equal(ownDocument.status, 200);
+    assert.equal(ownDocument.headers.get('content-type'), 'application/pdf');
+    assert.match(ownDocument.headers.get('content-disposition'), /^attachment;/);
+    assert.equal(ownDocument.headers.get('x-content-type-options'), 'nosniff');
+    assert.match(ownDocument.headers.get('cache-control'), /private/);
+
+    const incompleteSubmit = await app.request('/api/profile/details/submit', { method: 'POST', cookie: employeeCookie });
+    assert.equal(incompleteSubmit.status, 200);
+    assert.equal(incompleteSubmit.payload.status, 'submitted');
+    const lockedDraft = await app.request('/api/profile/details', {
+      method: 'PUT', cookie: employeeCookie, body: { bloodGroup: 'O+' },
+    });
+    assert.equal(lockedDraft.status, 409);
+
+    const adminDetails = await app.request(`/api/admin/employees/${encodeURIComponent(employee.id)}/details`, { cookie: adminCookie });
+    assert.equal(adminDetails.status, 200);
+    assert.equal(adminDetails.payload.fields.aadhaarNumber, formatted);
+    const version = adminDetails.payload.version;
+    const newAadhaar = validAadhaar('34567890123');
+    const adminUpdate = await app.request(`/api/admin/employees/${encodeURIComponent(employee.id)}/details`, {
+      method: 'PUT', cookie: adminCookie,
+      body: { version, dateOfBirth: dob, bloodGroup: 'AB-', joiningDate: joined, aadhaarNumber: formatAadhaar(newAadhaar) },
+    });
+    assert.equal(adminUpdate.status, 200, JSON.stringify(adminUpdate.payload));
+    assert.equal(adminUpdate.payload.status, 'submitted');
+    assert.equal(adminUpdate.payload.fields.aadhaarNumber, formatAadhaar(newAadhaar));
+    const conflict = await app.request(`/api/admin/employees/${encodeURIComponent(employee.id)}/details`, {
+      method: 'PUT', cookie: adminCookie, body: { version, bloodGroup: 'O+' },
+    });
+    assert.equal(conflict.status, 409);
+    assert.equal(conflict.payload.code, 'VERSION_CONFLICT');
+    assert.equal(conflict.payload.latest.fields.bloodGroup, 'AB-');
+
+    const adminDocument = await app.requestRaw(`/api/admin/employees/${encodeURIComponent(employee.id)}/documents/aadhaarCard`, { cookie: adminCookie });
+    assert.equal(adminDocument.status, 200);
+    assert.equal(adminDocument.headers.get('content-type'), 'application/pdf');
+    assert.equal(adminDocument.headers.get('content-security-policy'), "sandbox; default-src 'none'");
+    const deniedAdminDocument = await app.requestRaw(`/api/admin/employees/${encodeURIComponent(employee.id)}/documents/aadhaarCard`, { cookie: employeeCookie });
+    assert.equal(deniedAdminDocument.status, 403);
+    const employeeNotifications = await app.request('/api/notifications', { cookie: employeeCookie });
+    assert.ok(employeeNotifications.payload.items.some((item) => item.body === 'An administrator updated your employee details.'));
+
+    const audit = await app.request('/api/admin/audit', { cookie: adminCookie });
+    const detailViews = audit.payload.entries.filter((entry) => entry.action === 'details.view' && entry.targetId === employee.id);
+    assert.equal(detailViews.length, 1);
+    const detailAudits = audit.payload.entries.filter((entry) => entry.action === 'employee.details_edit');
+    assert.ok(detailAudits.length > 0);
+    assert.equal(JSON.stringify(audit.payload.entries).includes(aadhaar), false);
+    assert.equal(JSON.stringify(audit.payload.entries).includes('private-document-content'), false);
+
+    const completion = await app.request('/api/admin/profile-completion', { cookie: adminCookie });
+    assert.equal(completion.status, 200);
+    assert.equal(completion.payload.summary.completed, 1);
+    const deleted = await app.request(`/api/employees/${encodeURIComponent(employee.id)}`, { method: 'DELETE', cookie: adminCookie });
+    assert.equal(deleted.status, 200);
+    const storedDetails = JSON.parse(fs.readFileSync(path.join(dataDirectory, 'attendance.json'), 'utf8'));
+    assert.equal(Object.hasOwn(storedDetails.employeeDetails, employee.id), false);
+    assert.equal(fs.readdirSync(path.join(dataDirectory, 'documents')).length, 0);
+  });
+});
+
+test('employee detail feature refuses plaintext storage when the encryption key is missing', async (t) => {
+  await withServer(t, async (app) => {
+    const adminCookie = await createAdmin(app);
+    const employeeCookie = await createEmployee(app, adminCookie, 'EMP-DETAILS-NOKEY');
+    const employeeDetails = await app.request('/api/profile/details', { cookie: employeeCookie });
+    assert.equal(employeeDetails.status, 503);
+    assert.equal(employeeDetails.payload.code, 'DOCUMENTS_DISABLED');
+    assert.match(employeeDetails.payload.error, /DOCS_ENCRYPTION_KEY/);
+    const completion = await app.request('/api/admin/profile-completion', { cookie: adminCookie });
+    assert.equal(completion.payload.enabled, false);
+    assert.match(completion.payload.disabledMessage, /DOCS_ENCRYPTION_KEY/);
+  }, undefined, { encryptionKey: false });
 });

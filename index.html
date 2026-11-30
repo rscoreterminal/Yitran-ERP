@@ -19,6 +19,7 @@
     <script src="{{theme-init.js}}"></script>
     <script src="{{boot.js}}"></script>
     <script src="{{holiday-lists.js}}" defer></script>
+    <script src="{{employee-details-shared.js}}" defer></script>
     <script src="{{app.js}}" defer></script>
   </head>
   <body>
@@ -165,6 +166,7 @@
           <button class="nav-button" data-page="attendance" aria-label="Attendance" title="Attendance"><svg class="icon" aria-hidden="true"><use href="#i-clock"></use></svg><span class="nav-label">Attendance</span></button>
           <button class="nav-button" data-page="profile" aria-label="Profile" title="Profile"><svg class="icon" aria-hidden="true"><use href="#i-users"></use></svg><span class="nav-label">Profile</span></button>
           <button class="nav-button admin-only" data-page="employees" aria-label="Employees" title="Employees"><svg class="icon" aria-hidden="true"><use href="#i-users"></use></svg><span class="nav-label">Employees</span></button>
+          <button class="nav-button admin-only" data-page="employeeDetails" aria-label="Employee details" title="Employee details"><svg class="icon" aria-hidden="true"><use href="#i-shield-check"></use></svg><span class="nav-label">Employee details</span></button>
           <button class="nav-button admin-only" data-page="holidays" aria-label="Holidays and Sundays" title="Holidays & Sundays"><svg class="icon" aria-hidden="true"><use href="#i-calendar"></use></svg><span class="nav-label">Holidays & Sundays</span></button>
           <button class="nav-button admin-only" data-page="locations" aria-label="Locations" title="Locations"><svg class="icon" aria-hidden="true"><use href="#i-map-pin"></use></svg><span class="nav-label">Locations</span></button>
           <button class="nav-button admin-only" data-page="announcements" aria-label="Announcements" title="Announcements"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg><span class="nav-label">Announcements</span></button>
@@ -196,6 +198,7 @@
         <div class="content-area">
           <section class="page active" id="overview">
             <div class="page-heading"><div><p class="eyebrow" id="todayLabel"></p><h1 id="overviewTitle">Attendance overview</h1><p class="subheading" id="overviewDescription">A clear view of today’s attendance and team activity.</p></div><button class="button" id="exportButton" title="Exports all attendance records available to you; when Range is active, exports only that range."><svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg> Export report</button></div>
+            <button class="profile-deadline-banner employee-only" id="profileDeadlineBanner" type="button" hidden><span>Complete your details</span><strong id="homeProfileDeadlineCountdown"></strong></button>
             <div class="stats-grid">
               <article class="stat-card stat-card-primary" role="link" tabindex="0" data-open-page="attendance" aria-label="View attendance for employees present today"><div class="stat-label">Present today <span class="stat-icon"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></span></div><strong class="stat-value" id="presentCount">0</strong><small>Employees with a recorded check-in</small></article>
               <article class="stat-card stat-card-blue" role="link" tabindex="0" data-open-page="attendance" aria-label="View employees not yet checked in"><div class="stat-label">Not yet checked in <span class="stat-icon pale-red"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg></span></div><strong class="stat-value" id="absentCount">0</strong><small>Expected on working days</small></article>
@@ -295,11 +298,36 @@
                 <div><span>Full name</span><strong id="profileEmployeeName">—</strong></div>
                 <div><span>Designation</span><strong id="profileEmployeeDesignation">Not provided</strong></div>
                 <div><span>Employment status</span><strong id="profileEmployeeStatus">—</strong></div>
+                <div><span>Last working day</span><strong id="profileEmployeeEndDate">—</strong></div>
+                <div><span>Tenure</span><strong id="profileEmployeeTenure">—</strong></div>
                 <div><span>Phone number</span><strong id="profileEmployeePhone">Not provided</strong></div>
                 <div><span>Email address</span><strong id="profileEmployeeEmail">Not provided</strong></div>
                 <div><span>Emergency contact</span><strong id="profileEmployeeEmergency">Not provided</strong></div>
                 <div class="profile-address"><span>Address</span><strong id="profileEmployeeAddress">Not provided</strong></div>
               </div>
+            </section>
+            <div id="employeeDetailsPanelMount"></div>
+            <section class="panel employee-only profile-details-panel" id="employeeDetailsPanel">
+              <div class="panel-heading"><div><p class="eyebrow">HR RECORDS</p><h2>Employee details</h2><p id="employeeDetailsProgress">Loading your secure details…</p></div><div class="profile-details-panel-actions"><div class="profile-details-countdown" id="profileDetailsCountdown" hidden></div><button class="button" id="openEmployeeDetailsButton" type="button">Complete details</button></div></div>
+              <p class="inline-notice" id="employeeDetailsDisabled" role="status" hidden></p>
+              <p class="inline-notice" id="employeeDetailsSummary" hidden></p>
+              <form id="employeeDetailsForm" novalidate>
+                <div class="profile-details-grid">
+                  <label class="field-label">Date of birth<input class="input" id="employeeDateOfBirth" name="dateOfBirth" type="date" required></label>
+                  <label class="field-label">Blood group<select class="input" id="employeeBloodGroup" name="bloodGroup" required><option value="">Choose blood group</option><option>A+</option><option>A-</option><option>B+</option><option>B-</option><option>AB+</option><option>AB-</option><option>O+</option><option>O-</option><option>Not known</option></select></label>
+                  <label class="field-label">Joining date<input class="input" id="employeeJoiningDate" name="joiningDate" type="date" required></label>
+                  <label class="field-label">Aadhaar number<input class="input" id="employeeAadhaarNumber" name="aadhaarNumber" type="text" inputmode="numeric" autocomplete="off" maxlength="14" placeholder="1234 5678 9012" aria-label="Aadhaar number" spellcheck="false" required></label>
+                </div>
+                <div class="profile-document-list">
+                  <article class="profile-document-card" data-profile-document="aadhaarCard"><div><strong>Aadhaar card</strong><small class="profile-document-status">Not uploaded</small><span class="profile-document-name"></span><progress max="100" value="0" hidden></progress></div><input class="sr-only profile-document-input" type="file" accept="application/pdf,image/jpeg,image/png" aria-label="Choose Aadhaar card"><button class="button profile-document-choose" type="button">Choose file or Take photo</button><button class="text-button profile-document-remove" type="button" hidden>Remove</button></article>
+                  <article class="profile-document-card" data-profile-document="qualification"><div><strong>Latest qualification</strong><small class="profile-document-status">Not uploaded</small><span class="profile-document-name"></span><progress max="100" value="0" hidden></progress></div><input class="sr-only profile-document-input" type="file" accept="application/pdf,image/jpeg,image/png" aria-label="Choose latest qualification"><button class="button profile-document-choose" type="button">Choose file or Take photo</button><button class="text-button profile-document-remove" type="button" hidden>Remove</button></article>
+                  <article class="profile-document-card" data-profile-document="resume"><div><strong>Resume</strong><small class="profile-document-status">Not uploaded</small><span class="profile-document-name"></span><progress max="100" value="0" hidden></progress></div><input class="sr-only profile-document-input" type="file" accept="application/pdf,image/jpeg,image/png" aria-label="Choose resume"><button class="button profile-document-choose" type="button">Choose file or Take photo</button><button class="text-button profile-document-remove" type="button" hidden>Remove</button></article>
+                </div>
+                <label class="profile-consent"><input id="employeeDetailsConsent" name="consent" type="checkbox"><span>I confirm these details are correct and I agree to Yitran storing them for HR records. Only administrators can view them.</span></label>
+                <p class="form-error" id="employeeDetailsError" role="alert"></p>
+                <div class="profile-details-sticky-actions" id="employeeDetailsActions"><button class="button" id="saveEmployeeDetailsDraft" type="button">Save draft</button><button class="button primary" id="submitEmployeeDetails" type="submit" disabled>Submit details</button></div>
+              </form>
+              <p class="muted" id="employeeDetailsReadOnlyMessage" hidden>To change anything, contact your administrator.</p>
             </section>
             <section class="panel"><div class="panel-heading"><div><h2>Password &amp; security</h2><p>Use your current password to set a new password for this account.</p></div><button class="button primary" id="changePasswordButton" type="button">Change password</button></div></section>
             <section class="panel install-app-panel" id="installAppPanel" hidden><div class="panel-heading"><div><h2>Install Yitran ERP</h2><p>Add Yitran ERP to your home screen for one-tap access.</p></div><button class="button" id="installAppRow" type="button">Install app</button></div></section>
@@ -313,6 +341,18 @@
                 <div class="employee-import-footer"><span id="employeeImportCredentials"></span><button class="button primary" id="confirmEmployeeImportButton" type="button" disabled>Confirm import</button></div>
             </div>
             <div class="table-scroll"><table><thead><tr><th><input id="selectAllEmployeesCheckbox" type="checkbox" aria-label="Select all employees"></th><th>Employee details</th><th>Employee ID</th><th>Account status</th><th>Actions</th></tr></thead><tbody id="employeeRows"></tbody></table></div></section></section>
+
+          <section class="page admin-only" id="employeeDetails">
+            <div class="page-heading"><div><p class="eyebrow">PRIVATE HR RECORDS</p><h1>Employee details</h1><p class="subheading">Review completion, securely manage documents, and maintain employment status.</p></div><div class="employee-details-admin-actions"><button class="button" id="profileCompletionSettingsButton" type="button">Enforcement settings</button><button class="button" id="remindIncompleteEmployeesButton" type="button">Remind incomplete</button><button class="button" id="remindSelectedEmployeesButton" type="button" hidden>Remind selected</button><button class="button" id="exportProfileCompletionButton" type="button">Export completion CSV</button></div></div>
+            <p class="inline-notice" id="profileCompletionDisabled" role="status" hidden></p>
+            <div class="profile-completion-summary">
+              <article><span>Completed</span><strong id="profileCompletedCount">0</strong></article><article><span>In progress</span><strong id="profileInProgressCount">0</strong></article><article><span>Not started</span><strong id="profileNotStartedCount">0</strong></article><article><span>Overdue</span><strong id="profileOverdueCount">0</strong></article>
+            </div>
+            <div class="employee-details-admin-layout">
+              <section class="panel employee-details-directory"><div class="employee-details-filter-row"><input class="input" id="profileCompletionSearch" type="search" aria-label="Search employees" placeholder="Search employee name or ID"><div class="profile-completion-filters" role="group" aria-label="Filter employee details"><button class="active" type="button" data-profile-filter="all">All</button><button type="button" data-profile-filter="not_started">Not started</button><button type="button" data-profile-filter="draft">In progress</button><button type="button" data-profile-filter="submitted">Completed</button><button type="button" data-profile-filter="overdue">Overdue</button><button type="button" data-profile-filter="ended">Ended</button></div></div><div class="profile-completion-employee-list" id="profileCompletionEmployeeList"></div></section>
+              <section class="panel employee-details-admin-content" id="profileCompletionDetail"><p class="empty-state">Choose an employee to review their details.</p></section>
+            </div>
+          </section>
 
           <section class="page admin-only" id="holidays"><div class="page-heading"><div><p class="eyebrow">PLAN AHEAD</p><h1>Holidays & Sundays</h1><p class="subheading">The 2026 Tripura State and Central Government holiday calendars are included. Upcoming holiday dates are highlighted below.</p></div><button class="button primary" id="addHolidayButton"><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg> Add holiday</button></div><div class="holiday-sources"><strong>Included calendars</strong><span>Tripura State public holidays</span><span>Central Government compulsory holidays for Tripura offices</span><small>Holidays on the same date are grouped together. Restricted Central holidays are optional and are not automatically treated as company days off.</small></div><div class="columns"><section class="panel"><div class="panel-heading"><h2 id="holidayListTitle">Upcoming holidays</h2><button class="text-button" id="togglePastHolidays" type="button">View past holidays</button></div><div class="events-list holiday-list" id="holidayRows"></div></section><section class="panel sunday-panel"><div class="panel-heading"><h2>Weekly day off</h2></div><div class="panel-body"><div class="info-note"><strong>Sundays are standard weekly days off.</strong><br>They appear in the calendar and are excluded from the “not yet checked in” count.</div><p class="muted paragraph">Attendance can still be recorded on Sundays when employees are scheduled to work.</p></div></section></div></section>
 
@@ -366,6 +406,7 @@
     <dialog class="simple-dialog mobile-more-sheet" id="mobileMoreSheet" aria-labelledby="mobileMoreTitle">
       <div class="dialog-title-row"><h2 id="mobileMoreTitle">More</h2><button class="icon-button" id="closeMobileMoreSheet" type="button" aria-label="Close More menu"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button></div>
       <button class="button mobile-more-announcements" id="mobileAnnouncementsLink" type="button">Announcements</button>
+      <button class="button" id="mobileEmployeeDetailsLink" type="button">Employee details</button>
     </dialog>
     <dialog class="simple-dialog announcement-editor-dialog" id="announcementEditorDialog" aria-labelledby="announcementEditorTitle">
       <form id="announcementEditorForm">
@@ -396,6 +437,17 @@
       <div class="dialog-title-row"><span class="important-chip">Important</span><button class="icon-button" id="closeImportantAnnouncement" type="button" aria-label="Close dialog"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button></div>
       <h2 id="importantAnnouncementTitle"></h2><p class="important-announcement-body" id="importantAnnouncementBody"></p><a class="notification-attachment" id="importantAnnouncementAttachment" hidden></a>
       <div class="dialog-actions"><button class="button primary" id="acknowledgeImportantAnnouncement" type="button">Got it</button></div>
+    </dialog>
+    <dialog class="simple-dialog profile-deadline-dialog" id="employeeDetailsPromptDialog" aria-labelledby="employeeDetailsPromptTitle">
+      <div class="profile-deadline-ring" id="profileDeadlineRing"><span id="profileDeadlineDialogCountdown"></span></div>
+      <p class="eyebrow">EMPLOYEE DETAILS</p><h2 id="employeeDetailsPromptTitle">Complete your employee details</h2>
+      <p id="employeeDetailsPromptMessage">Please finish before the timer ends. After that you can’t check in until your details are submitted.</p>
+      <p class="profile-deadline-announcement" id="profileDeadlineMilestone" aria-live="polite"></p>
+      <div class="dialog-actions"><button class="button" id="employeeDetailsLater" type="button">Do it later</button><button class="button primary" id="employeeDetailsCompleteNow" type="button">Complete now</button><button class="button" id="employeeDetailsPromptSignOut" type="button" hidden>Sign out</button></div>
+    </dialog>
+    <dialog class="employee-details-sheet" id="employeeDetailsSheet" aria-labelledby="employeeDetailsSheetTitle">
+      <header class="employee-details-sheet-header"><button class="button" id="closeEmployeeDetailsSheet" type="button">Back</button><h2 id="employeeDetailsSheetTitle">Employee details</h2><button class="button" id="employeeDetailsSheetSignOut" type="button" hidden>Sign out</button></header>
+      <div id="employeeDetailsSheetBody"></div>
     </dialog>
     <dialog class="simple-dialog field-attendance-dialog" id="fieldAttendanceDialog" aria-labelledby="fieldAttendanceTitle">
       <form id="fieldAttendanceForm">
