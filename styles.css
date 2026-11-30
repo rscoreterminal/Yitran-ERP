@@ -1830,6 +1830,8 @@ td.name { color: var(--text); font-weight: 700; }
 /* Overview redesign v2 */
 #appRoot.overview-active .today-label { display: none; }
 .daily-quote {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   width: 100%;
   max-width: none;
   margin: -10px 0 22px;
@@ -1842,6 +1844,21 @@ td.name { color: var(--text); font-weight: 700; }
   font-size: 13px;
   line-height: 1.5;
 }
+.daily-quote-text { display: -webkit-box; margin: 0; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.daily-quote-attribution { justify-self: end; margin-top: 3px; color: var(--muted); font-size: 11px; font-style: normal; font-weight: 600; }
+.topbar .notification-bell, .topbar .theme-toggle {
+  width: 44px;
+  height: 44px;
+  flex: 0 0 44px;
+  border: 1px solid var(--border2);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text2);
+}
+.topbar .notification-bell:hover, .topbar .theme-toggle:hover,
+.topbar .notification-bell.is-open { border-color: color-mix(in srgb, var(--blue) 35%, var(--border)); background: var(--surface2); color: var(--blue); }
+.topbar .notification-bell:focus-visible, .topbar .theme-toggle:focus-visible { outline: 3px solid color-mix(in srgb, var(--blue) 32%, transparent); outline-offset: 2px; }
+.topbar .notification-bell .icon, .topbar .theme-toggle .icon { width: 20px; height: 20px; stroke-width: 1.9; }
 .location-status {
   display: flex;
   align-items: center;

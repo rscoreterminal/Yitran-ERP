@@ -913,6 +913,14 @@ async function openWorkspaceShell() {
   render();
   updateInstallExperience();
   setPage('overview');
+  window.dispatchEvent(new CustomEvent('yitran:workspace-opened', {
+    detail: {
+      employeeId: currentUser.id,
+      name: currentUser.name,
+      role: currentUser.role,
+      freshLogin: freshSignInPending,
+    },
+  }));
   if (freshSignInPending) {
     void runPostLoginDialogQueue();
   } else {

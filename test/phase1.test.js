@@ -25,6 +25,56 @@ const PHOTO = 'data:image/jpeg;base64,/9j/2Q==';
 const SITE_ONE = { latitude: 23.842863, longitude: 91.276013 };
 const OUTSIDE = { latitude: 0, longitude: 0 };
 
+test('Overview quotes are original, personalized, and only rotate on fresh sign-in', () => {
+  const listeners = new Map();
+  const saved = new Map();
+  const quoteText = { textContent: '' };
+  const quoteAttribution = { textContent: '' };
+  const quoteElement = { hidden: true };
+  const deterministicMath = Object.create(Math);
+  deterministicMath.random = () => 0.5;
+  const window = {
+    localStorage: {
+      getItem: (key) => saved.get(key) ?? null,
+      setItem: (key, value) => saved.set(key, value),
+    },
+    addEventListener: (name, listener) => listeners.set(name, listener),
+  };
+  const context = {
+    window,
+    document: {
+      getElementById: (id) => ({
+        dailyQuote: quoteElement,
+        dailyQuoteText: quoteText,
+        dailyQuoteAttribution: quoteAttribution,
+      }[id] || null),
+    },
+    console,
+    Math: deterministicMath,
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'daily-quotes.js'), 'utf8'), context);
+  vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'ui-enhancements.js'), 'utf8'), context);
+
+  const quotes = window.YITRAN_DAILY_QUOTES;
+  assert.equal(quotes.length, 192);
+  assert.equal(new Set(quotes).size, quotes.length);
+  const onWorkspaceOpened = listeners.get('yitran:workspace-opened');
+  onWorkspaceOpened({ detail: { employeeId: 'EMP-1', name: 'Asha Rao', role: 'employee', freshLogin: true } });
+  const firstLoginQuote = quoteText.textContent;
+  assert.match(firstLoginQuote, /^Asha, /);
+  assert.equal(quoteAttribution.textContent, '— Yitran ERP');
+  assert.equal(quoteElement.hidden, false);
+
+  onWorkspaceOpened({ detail: { employeeId: 'EMP-1', name: 'Asha Rao', role: 'employee', freshLogin: false } });
+  assert.equal(quoteText.textContent, firstLoginQuote);
+  onWorkspaceOpened({ detail: { employeeId: 'EMP-1', name: 'Asha Rao', role: 'employee', freshLogin: true } });
+  assert.notEqual(quoteText.textContent, firstLoginQuote);
+
+  onWorkspaceOpened({ detail: { employeeId: 'EMP-2', name: 'Ravi Sen', role: 'employee', freshLogin: false } });
+  assert.match(quoteText.textContent, /^Ravi, /);
+  assert.notEqual(quoteText.textContent, `Ravi, ${quotes[0]}`);
+});
+
 async function unusedPort() {
   const listener = net.createServer();
   await new Promise((resolve, reject) => {
