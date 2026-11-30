@@ -183,18 +183,20 @@
           <button class="menu-button" id="menuButton" type="button" aria-label="Collapse navigation" title="Collapse navigation" aria-controls="sidebar" aria-expanded="true"><svg class="icon" aria-hidden="true"><use href="#i-menu"></use></svg></button>
           <div class="breadcrumb"><span class="breadcrumb-root">Workspace</span><span>/</span> <strong id="breadcrumbPage">Overview</strong></div>
           <div class="today-label"><i></i><span id="currentDate"></span></div>
-          <div class="notification-anchor employee-only">
-            <button class="icon-button notification-bell" id="notificationBell" type="button" aria-label="Notifications" aria-expanded="false" aria-controls="notificationsPanel">
-              <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"></path></svg>
-              <span class="notification-badge" id="notificationBadge" hidden></span>
-            </button>
-            <section class="notification-panel" id="notificationsPanel" aria-label="Notifications" hidden>
-              <header class="notification-panel-heading"><h2>Notifications</h2><button class="text-button" id="markAllNotificationsRead" type="button">Mark all as read</button></header>
-              <div class="notification-list" id="notificationList" aria-live="polite"></div>
-            </section>
+          <div class="topbar-actions">
+            <div class="notification-anchor employee-only">
+              <button class="icon-button notification-bell" id="notificationBell" type="button" aria-label="Notifications" aria-expanded="false" aria-controls="notificationsPanel">
+                <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"></path></svg>
+                <span class="notification-badge" id="notificationBadge" hidden></span>
+              </button>
+              <section class="notification-panel" id="notificationsPanel" aria-label="Notifications" hidden>
+                <header class="notification-panel-heading"><h2>Notifications</h2><button class="text-button" id="markAllNotificationsRead" type="button">Mark all as read</button></header>
+                <div class="notification-list" id="notificationList" aria-live="polite"></div>
+              </section>
+            </div>
+            <button class="theme-toggle icon-button" id="themeToggleButton" type="button" aria-label="Switch to dark theme" title="Switch to dark theme"><svg class="icon" aria-hidden="true"><use href="#i-moon"></use></svg></button>
+            <button class="button mobile-more-button admin-only" id="mobileMoreButton" type="button">More</button>
           </div>
-          <button class="theme-toggle icon-button" id="themeToggleButton" type="button" aria-label="Switch to dark theme" title="Switch to dark theme"><svg class="icon" aria-hidden="true"><use href="#i-moon"></use></svg></button>
-          <button class="button mobile-more-button admin-only" id="mobileMoreButton" type="button">More</button>
         </header>
 
         <div class="content-area">
