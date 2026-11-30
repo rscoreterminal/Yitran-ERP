@@ -2,6 +2,7 @@
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
+const profilePictureCropControllers = new WeakMap();
 const cameraDialog = $('#cameraDialog');
 const cameraVideo = $('#cameraVideo');
 const capturedImage = $('#capturedImage');
@@ -961,7 +962,7 @@ function employeeIdentityMarkup(employeeId, name) {
   return `<span class="employee-identity">${avatarMarkup(person)}<span>${escapeHtml(name)}</span></span>`;
 }
 
-async function normalizeProfilePicture(file) {
+async function loadProfilePictureImage(file) {
   const acceptedTypes = ['image/jpeg', 'image/png', 'image/webp'];
   if (!(file instanceof File) || !acceptedTypes.includes(file.type.toLowerCase())) {
     throw new Error('Choose a JPG, PNG, or WebP image.');
@@ -979,18 +980,7 @@ async function normalizeProfilePicture(file) {
     if (!width || !height || width * height > 40_000_000) {
       throw new Error('The selected image dimensions are not supported.');
     }
-    const side = Math.min(width, height);
-    const canvas = document.createElement('canvas');
-    canvas.width = 256;
-    canvas.height = 256;
-    const context = canvas.getContext('2d');
-    if (!context) throw new Error('The selected image could not be processed.');
-    context.fillStyle = '#ffffff';
-    context.fillRect(0, 0, canvas.width, canvas.height);
-    context.drawImage(image, (width - side) / 2, (height - side) / 2, side, side, 0, 0, 256, 256);
-    const picture = canvas.toDataURL('image/jpeg', 0.78);
-    if (picture.length > 140_000) throw new Error('Choose a simpler or smaller image.');
-    return picture;
+    return image;
   } catch (error) {
     if (error instanceof Error && (error.message.startsWith('Choose ')
       || error.message.startsWith('The selected image'))) {
@@ -1015,6 +1005,171 @@ function readProfilePictureSource(file) {
   });
 }
 
+async function normalizeProfilePicture(file, cropController = null) {
+  const image = cropController?.getImage(file) || await loadProfilePictureImage(file);
+  const crop = cropController?.getCrop(file);
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('The selected image could not be processed.');
+  context.fillStyle = '#ffffff';
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  if (crop) {
+    context.drawImage(image, crop.x, crop.y, crop.width, crop.height);
+  } else {
+    const scale = 256 / Math.min(image.naturalWidth, image.naturalHeight);
+    const width = image.naturalWidth * scale;
+    const height = image.naturalHeight * scale;
+    context.drawImage(image, (256 - width) / 2, (256 - height) / 2, width, height);
+  }
+  const picture = canvas.toDataURL('image/jpeg', 0.78);
+  if (picture.length > 140_000) throw new Error('Choose a simpler or smaller image.');
+  return picture;
+}
+
+function profilePictureCropMarkup(id) {
+  const cropId = `${id}Crop`;
+  return `<div class="profile-picture-crop-tools" id="${cropId}Tools" hidden>
+    <canvas class="profile-picture-crop-canvas" id="${cropId}Canvas" width="256" height="256" tabindex="0" role="img" aria-label="Crop profile picture. Drag to reposition, or use arrow keys."></canvas>
+    <div class="profile-picture-crop-controls"><label class="field-label" for="${cropId}Zoom">Zoom</label><input id="${cropId}Zoom" type="range" min="1" max="3" step="0.01" value="1" aria-label="Zoom profile picture"><button class="text-button" id="${cropId}Reset" type="button">Reset crop</button></div>
+    <small class="muted">Drag the image to align it. Use the slider to zoom.</small>
+  </div>`;
+}
+
+function setupProfilePictureCrop(input, preview, cropTools, errorMessage, person) {
+  const canvas = cropTools.querySelector('.profile-picture-crop-canvas');
+  const zoomInput = cropTools.querySelector('input[type="range"]');
+  const resetButton = cropTools.querySelector('button');
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('Profile picture cropping is not supported in this browser.');
+
+  let file = null;
+  let image = null;
+  let zoom = 1;
+  let x = 0;
+  let y = 0;
+  let pointer = null;
+  let pointerX = 0;
+  let pointerY = 0;
+
+  const dimensions = () => {
+    const fit = Math.max(256 / image.naturalWidth, 256 / image.naturalHeight);
+    return { width: image.naturalWidth * fit * zoom, height: image.naturalHeight * fit * zoom };
+  };
+  const clampPosition = (size) => {
+    x = Math.min(0, Math.max(256 - size.width, x));
+    y = Math.min(0, Math.max(256 - size.height, y));
+  };
+  const draw = () => {
+    if (!image) return;
+    const size = dimensions();
+    clampPosition(size);
+    context.fillStyle = '#ffffff';
+    context.fillRect(0, 0, 256, 256);
+    context.drawImage(image, x, y, size.width, size.height);
+
+    const previewCanvas = document.createElement('canvas');
+    previewCanvas.width = 64;
+    previewCanvas.height = 64;
+    const previewContext = previewCanvas.getContext('2d');
+    previewContext.fillStyle = '#ffffff';
+    previewContext.fillRect(0, 0, 64, 64);
+    previewContext.drawImage(image, x / 4, y / 4, size.width / 4, size.height / 4);
+    preview.replaceChildren(previewCanvas);
+  };
+  const setZoom = (value) => {
+    const oldSize = dimensions();
+    const focusX = (128 - x) / oldSize.width;
+    const focusY = (128 - y) / oldSize.height;
+    zoom = Number(value);
+    const newSize = dimensions();
+    x = 128 - focusX * newSize.width;
+    y = 128 - focusY * newSize.height;
+    draw();
+  };
+
+  zoomInput.addEventListener('input', () => setZoom(zoomInput.value));
+  resetButton.addEventListener('click', () => {
+    if (!image) return;
+    zoom = 1;
+    zoomInput.value = '1';
+    const size = dimensions();
+    x = (256 - size.width) / 2;
+    y = (256 - size.height) / 2;
+    draw();
+  });
+  canvas.addEventListener('pointerdown', (event) => {
+    if (!image) return;
+    pointer = event.pointerId;
+    pointerX = event.clientX;
+    pointerY = event.clientY;
+    canvas.setPointerCapture(pointer);
+  });
+  canvas.addEventListener('pointermove', (event) => {
+    if (pointer !== event.pointerId || !image) return;
+    const bounds = canvas.getBoundingClientRect();
+    const factor = 256 / bounds.width;
+    x += (event.clientX - pointerX) * factor;
+    y += (event.clientY - pointerY) * factor;
+    pointerX = event.clientX;
+    pointerY = event.clientY;
+    draw();
+  });
+  canvas.addEventListener('pointerup', (event) => {
+    if (pointer === event.pointerId) pointer = null;
+  });
+  canvas.addEventListener('pointercancel', () => { pointer = null; });
+  canvas.addEventListener('keydown', (event) => {
+    const step = event.shiftKey ? 20 : 5;
+    if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+    event.preventDefault();
+    if (event.key === 'ArrowUp') y += step;
+    if (event.key === 'ArrowDown') y -= step;
+    if (event.key === 'ArrowLeft') x += step;
+    if (event.key === 'ArrowRight') x -= step;
+    draw();
+  });
+  input.addEventListener('change', async () => {
+    file = input.files[0] || null;
+    image = null;
+    cropTools.hidden = true;
+    if (errorMessage) errorMessage.textContent = '';
+    if (!file) {
+      setAvatarContent(preview, person);
+      return;
+    }
+    try {
+      const loadedImage = await loadProfilePictureImage(file);
+      if (input.files[0] !== file) return;
+      image = loadedImage;
+      zoom = 1;
+      zoomInput.value = '1';
+      const size = dimensions();
+      x = (256 - size.width) / 2;
+      y = (256 - size.height) / 2;
+      cropTools.hidden = false;
+      draw();
+    } catch (error) {
+      if (errorMessage) errorMessage.textContent = error.message;
+      file = null;
+      setAvatarContent(preview, person);
+    }
+  });
+
+  return {
+    getImage(selectedFile) {
+      if (selectedFile !== file || !image) throw new Error('Choose a profile picture and adjust its crop before saving.');
+      return image;
+    },
+    getCrop(selectedFile) {
+      if (selectedFile !== file || !image) return null;
+      const size = dimensions();
+      return { x, y, width: size.width, height: size.height };
+    },
+  };
+}
+
 function openProfilePictureDialog(employeeId = null) {
   const isAdminEditingEmployee = employeeId !== null;
   if (isAdminEditingEmployee && currentUser?.role !== 'admin') return;
@@ -1027,43 +1182,17 @@ function openProfilePictureDialog(employeeId = null) {
   }
   const form = $('#formDialogContent');
   $('#formDialog').classList.remove('employee-create-dialog');
+  $('#formDialog').classList.add('profile-picture-dialog');
   form.innerHTML = `<div class="dialog-title-row"><h2>${isAdminEditingEmployee ? `Update ${escapeHtml(employee.name)}’s profile picture` : 'Update your profile picture'}</h2><button class="icon-button dialog-close" type="button" value="cancel" aria-label="Close dialog"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button></div>
     <p class="dialog-description">Choose a clear JPG, PNG, or WebP image. A picture is required to save; it cannot be removed.</p>
-    <div class="profile-picture-editor">${avatarMarkup(employee, 'profile-picture-preview')}<label class="field-label" for="profilePictureFile">Profile picture</label><input class="input" id="profilePictureFile" name="profilePictureFile" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" required><p class="muted">Images are cropped to a square and resized before saving.</p></div>
+    <div class="profile-picture-editor">${avatarMarkup(employee, 'profile-picture-preview')}<label class="field-label" for="profilePictureFile">Profile picture</label><input class="input" id="profilePictureFile" name="profilePictureFile" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" required>${profilePictureCropMarkup('profilePictureFile')}</div>
     <p class="form-error" id="profilePictureError" role="alert"></p>
     <div class="dialog-actions"><button class="button" type="button" value="cancel">Cancel</button><button class="button primary" type="submit">Save picture</button></div>`;
 
   const input = $('#profilePictureFile');
   const preview = $('.profile-picture-preview');
   const errorMessage = $('#profilePictureError');
-  input.addEventListener('change', () => {
-    errorMessage.textContent = '';
-    const file = input.files[0];
-    if (!file) {
-      setAvatarContent(preview, employee);
-      return;
-    }
-    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type.toLowerCase())) {
-      setAvatarContent(preview, employee);
-      errorMessage.textContent = 'Choose a JPG, PNG, or WebP image.';
-      return;
-    }
-    if (file.size < 1 || file.size > 10 * 1024 * 1024) {
-      setAvatarContent(preview, employee);
-      errorMessage.textContent = 'Choose an image smaller than 10 MB.';
-      return;
-    }
-    readProfilePictureSource(file).then((source) => {
-      if (input.files[0] !== file) return;
-      const image = document.createElement('img');
-      image.src = source;
-      image.alt = '';
-      preview.replaceChildren(image);
-    }).catch((error) => {
-      errorMessage.textContent = error.message;
-      setAvatarContent(preview, employee);
-    });
-  });
+  const cropController = setupProfilePictureCrop(input, preview, $('#profilePictureFileCropTools'), errorMessage, employee);
 
   form.onsubmit = async (event) => {
     event.preventDefault();
@@ -1071,7 +1200,7 @@ function openProfilePictureDialog(employeeId = null) {
     const submitButton = event.submitter || form.querySelector('button[type="submit"]');
     await withFormBusy(form, submitButton, 'Saving…', async () => {
       try {
-        const picture = await normalizeProfilePicture(input.files[0]);
+        const picture = await normalizeProfilePicture(input.files[0], cropController);
         const endpoint = isAdminEditingEmployee
           ? `/api/employees/${encodeURIComponent(employee.id)}/profile-picture`
           : '/api/profile/picture';
@@ -1550,8 +1679,11 @@ function editEmployee(employeeId) {
     ],
     submitText: 'Save changes',
     onSubmit: async (values) => {
-      const pictureFile = $('#dialog-profilePictureFile')?.files[0] || null;
-      const profilePicture = pictureFile ? await normalizeProfilePicture(pictureFile) : null;
+      const pictureInput = $('#dialog-profilePictureFile');
+      const pictureFile = pictureInput?.files[0] || null;
+      const profilePicture = pictureFile
+        ? await normalizeProfilePicture(pictureFile, profilePictureCropControllers.get(pictureInput))
+        : null;
       const result = await api(`/api/employees/${encodeURIComponent(employeeId)}`, requestOptions('PATCH', {
         name: values.name,
         phone: values.phone,
@@ -2806,6 +2938,7 @@ async function showPasswordReminderIfDue(isDue) {
 function openFormDialog({ title, description, fields, submitText, onSubmit, variant = '' }) {
   const form = $('#formDialogContent');
   const employeeCreate = variant === 'employee-create';
+  $('#formDialog').classList.remove('profile-picture-dialog');
   $('#formDialog').classList.toggle('employee-create-dialog', employeeCreate);
   let currentSection = '';
   const fieldsMarkup = fields.map((field) => {
@@ -2818,7 +2951,7 @@ function openFormDialog({ title, description, fields, submitText, onSubmit, vari
     const readonly = field.readOnly ? 'readonly' : '';
     const autocomplete = field.autocomplete ? `autocomplete="${escapeHtml(field.autocomplete)}"` : '';
     const input = field.type === 'file'
-      ? `<div class="employee-profile-picture-control"><span class="person-avatar employee-dialog-avatar" data-profile-preview aria-hidden="true"></span><div><input class="input" id="${id}" name="${name}" type="file" accept="${escapeHtml(field.accept || 'image/jpeg,image/png,image/webp')}" ${required === 'required' ? 'required' : ''}><small class="muted">JPG, PNG or WebP · optional</small></div></div>`
+      ? `<div class="employee-profile-picture-control"><span class="person-avatar employee-dialog-avatar" data-profile-preview aria-hidden="true"></span><div><input class="input" id="${id}" name="${name}" type="file" accept="${escapeHtml(field.accept || 'image/jpeg,image/png,image/webp')}" ${required === 'required' ? 'required' : ''}><small class="muted">JPG, PNG or WebP · optional</small></div>${profilePictureCropMarkup(id)}</div>`
       : field.options
       ? `<select class="input" id="${id}" name="${name}" ${required}>${field.options.map((option) => (
         `<option value="${escapeHtml(option.value)}" ${String(option.value) === String(field.value) ? 'selected' : ''}>${escapeHtml(option.label)}</option>`
@@ -2849,23 +2982,12 @@ function openFormDialog({ title, description, fields, submitText, onSubmit, vari
     setAvatarContent(preview, personField?.person || {});
   });
   form.querySelectorAll('input[type="file"]').forEach((input) => {
-    input.addEventListener('change', () => {
-      const preview = input.closest('.employee-profile-picture-control')?.querySelector('[data-profile-preview]');
-      const personField = fields.find((field) => field.id === input.name);
-      const file = input.files[0];
-      if (!preview) return;
-      if (!file) {
-        setAvatarContent(preview, personField?.person || {});
-        return;
-      }
-      readProfilePictureSource(file).then((source) => {
-        if (input.files[0] !== file) return;
-        const image = document.createElement('img');
-        image.src = source;
-        image.alt = '';
-        preview.replaceChildren(image);
-      }).catch(() => setAvatarContent(preview, personField?.person || {}));
-    });
+    const preview = input.closest('.employee-profile-picture-control')?.querySelector('[data-profile-preview]');
+    const cropTools = input.closest('.employee-profile-picture-control')?.querySelector('.profile-picture-crop-tools');
+    const personField = fields.find((field) => field.id === input.name);
+    if (!preview || !cropTools) return;
+    const controller = setupProfilePictureCrop(input, preview, cropTools, $('#dialogError'), personField?.person || {});
+    profilePictureCropControllers.set(input, controller);
   });
   form.onsubmit = async (event) => {
     if (event.submitter?.value === 'cancel') return;
@@ -2917,8 +3039,11 @@ async function addEmployee() {
     submitText: 'Create employee',
     onSubmit: async (values) => {
       let result;
-      const pictureFile = $('#dialog-profilePictureFile')?.files[0] || null;
-      const profilePicture = pictureFile ? await normalizeProfilePicture(pictureFile) : null;
+      const pictureInput = $('#dialog-profilePictureFile');
+      const pictureFile = pictureInput?.files[0] || null;
+      const profilePicture = pictureFile
+        ? await normalizeProfilePicture(pictureFile, profilePictureCropControllers.get(pictureInput))
+        : null;
       try {
         result = await api('/api/employees', requestOptions('POST', {
           employeeId: values.employeeId,
@@ -3374,6 +3499,7 @@ function attachEvents() {
     $('#formDialogContent').onsubmit = null;
     $('#formDialog').classList.remove('employee-create-dialog');
     $('#formDialog').classList.remove('employee-history-dialog');
+    $('#formDialog').classList.remove('profile-picture-dialog');
   });
   $('#signOutButton').addEventListener('click', signOut);
   $('#changePasswordButton').addEventListener('click', openPasswordChangeDialog);
