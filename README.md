@@ -58,6 +58,10 @@ The **Import register** button opens a row-by-row preview and does not change an
 
 Administrators also have a read-only audit activity list for location changes and field attendance decisions. New administrative routes are role-protected on the server, independently of navigation visibility.
 
+## Announcements and document storage
+
+Administrators can publish employee announcements from **Announcements**. Employees can review them from the notification bell; important items are also shown after a fresh sign-in. PDF, JPEG, and PNG attachments are limited to 2 MB and encrypted with AES-256-GCM. Before uploading attachments, generate a key with `node scripts/generate-docs-key.js` and set the printed `DOCS_ENCRYPTION_KEY` value in the server environment. Keep that key private and backed up; encrypted documents cannot be read without it. Documents are stored outside the main application state, in `data/documents/` for local runs or the PostgreSQL `documents` table when `DATABASE_URL` is configured.
+
 ## Install Yitran ERP on your phone
 Android: Open the secure Yitran ERP address in Chrome, sign in, then tap **Install** on the home page.
 iPhone: Open the secure address in Safari, sign in, tap **Share → Add to Home Screen → Add**.

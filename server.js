@@ -9,6 +9,15 @@ const { promisify } = require('node:util');
 const ExcelJS = require('exceljs');
 const { Pool } = require('pg');
 const HOLIDAY_LISTS = require('./holiday-lists.js');
+const { createDocumentStore, configureDocumentStore, MAX_DOCUMENT_BYTES, sniffDocument } = require('./document-store.js');
+const {
+  registerNotificationProvider,
+  notificationProviders,
+  cleanAnnouncementText,
+  audienceMatches,
+  announcementStatus,
+  activeForEmployee,
+} = require('./announcement-logic.js');
 
 const scrypt = promisify(crypto.scrypt);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -29,6 +38,7 @@ const MAX_PROFILE_PICTURE_LENGTH = 140_000;
 const MAX_IMPORT_FILE_BYTES = 1_000_000;
 const MAX_IMPORT_UNCOMPRESSED_BYTES = 20_000_000;
 const MAX_IMPORT_ROWS = 1000;
+const MAX_ANNOUNCEMENT_TEXT = 1000;
 const PASSWORD_BYTES = 64;
 const FIELD_ACTIVITY_CODES = new Set([
   'consumer_survey',
@@ -68,8 +78,10 @@ const CONTENT_TYPES = {
 const sessions = new Map();
 let database;
 let postgresPool;
+let documentStore;
 let mutationQueue = Promise.resolve();
 let databaseRevision = 0;
+let notificationReadRevision = 0;
 
 function emptyDatabase() {
   return {
@@ -79,6 +91,8 @@ function emptyDatabase() {
     passwordResetRequests: [],
     adminPasswordResetRequests: [],
     auditLog: [],
+    announcements: [],
+    notificationReads: [],
     employeeIdSequence: 0,
   };
 }
@@ -88,7 +102,7 @@ function validateDatabase(stored, source) {
     || !Array.isArray(stored.users) || !Array.isArray(stored.records)) {
     throw new Error(`Database at ${source} has an invalid structure.`);
   }
-  for (const key of ['customHolidays', 'passwordResetRequests', 'adminPasswordResetRequests', 'auditLog']) {
+  for (const key of ['customHolidays', 'passwordResetRequests', 'adminPasswordResetRequests', 'auditLog', 'announcements', 'notificationReads']) {
     if (stored[key] === undefined) stored[key] = [];
     else if (!Array.isArray(stored[key])) throw new Error(`Database at ${source} has an invalid ${key} list.`);
   }
@@ -123,6 +137,7 @@ async function readDatabase() {
       throw new Error('DATABASE_URL is required on Render. Configure a PostgreSQL database to keep accounts and attendance data across deploys.');
     }
     fs.mkdirSync(DATA_DIRECTORY, { recursive: true });
+    documentStore = configureDocumentStore(createDocumentStore({ directory: path.join(DATA_DIRECTORY, 'documents') }));
     return readFileDatabase();
   }
 
@@ -142,6 +157,21 @@ async function readDatabase() {
       data JSONB NOT NULL
     )
   `);
+  await postgresPool.query(`
+    CREATE TABLE IF NOT EXISTS documents (
+      id UUID PRIMARY KEY,
+      owner_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      mime TEXT NOT NULL,
+      size INTEGER NOT NULL,
+      sha256 TEXT NOT NULL,
+      iv BYTEA,
+      tag BYTEA,
+      data BYTEA NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL
+    )
+  `);
+  documentStore = configureDocumentStore(createDocumentStore({ pool: postgresPool }));
 
   const existing = await postgresPool.query(`SELECT data FROM ${POSTGRES_TABLE} WHERE id = 1`);
   if (existing.rows.length) return validateDatabase(existing.rows[0].data, 'PostgreSQL');
@@ -163,7 +193,7 @@ async function readDatabase() {
   return validateDatabase(createdByAnotherInstance.rows[0].data, 'PostgreSQL');
 }
 
-async function saveDatabase() {
+async function saveDatabase({ bumpRevision = true } = {}) {
   if (postgresPool) {
     const saveSql = `INSERT INTO ${POSTGRES_TABLE} (id, data)
       VALUES (1, $1::jsonb)
@@ -175,14 +205,14 @@ async function saveDatabase() {
       if (!/connection|terminat|closed|idle/i.test(error.message || '')) throw error;
       await postgresPool.query(saveSql, saveValue);
     }
-    databaseRevision += 1;
+    if (bumpRevision) databaseRevision += 1;
     return;
   }
   fs.mkdirSync(DATA_DIRECTORY, { recursive: true });
   const temporaryFile = `${DATABASE_FILE}.tmp`;
   fs.writeFileSync(temporaryFile, JSON.stringify(database), { mode: 0o600 });
   fs.renameSync(temporaryFile, DATABASE_FILE);
-  databaseRevision += 1;
+  if (bumpRevision) databaseRevision += 1;
 }
 
 function migrateDatabase() {
@@ -249,6 +279,19 @@ function createAuditEntry({ actorId, actorName, action, targetType, targetId, su
 
 function appendAuditEntry(entry) {
   database.auditLog.push(createAuditEntry(entry));
+}
+
+function getNotificationRead(employeeId, announcementId) {
+  return database.notificationReads.find((item) => item.employeeId === employeeId
+    && item.announcementId === announcementId);
+}
+
+function activeEmployeeCount() {
+  return database.users.filter((user) => user.role === 'employee' && user.active === true).length;
+}
+
+function activeAnnouncementItems(employeeId, now) {
+  return database.announcements.filter((item) => activeForEmployee(item, employeeId, now));
 }
 
 function sendJson(response, statusCode, value, extraHeaders = {}) {
@@ -687,6 +730,68 @@ function readRequestBody(request) {
   });
 }
 
+function readRawRequestBody(request, limit = MAX_DOCUMENT_BYTES) {
+  const contentLength = Number(request.headers['content-length']);
+  if (Number.isFinite(contentLength) && contentLength > limit) {
+    request.resume();
+    return Promise.reject(Object.assign(new Error('Documents must be 2 MB or smaller.'), { statusCode: 413 }));
+  }
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    let failed = false;
+    const chunks = [];
+    request.on('data', (chunk) => {
+      if (failed) return;
+      size += chunk.length;
+      if (size > limit) {
+        failed = true;
+        chunks.length = 0;
+        request.resume();
+        reject(Object.assign(new Error('Documents must be 2 MB or smaller.'), { statusCode: 413 }));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    request.on('end', () => {
+      if (!failed) resolve(Buffer.concat(chunks));
+    });
+    request.on('error', (error) => {
+      if (!failed) reject(error);
+    });
+  });
+}
+
+function sanitiseDocumentName(value) {
+  const basename = path.basename(String(value || 'attachment').replace(/\\/g, '/'));
+  const cleaned = basename
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, '')
+    .replace(/[^A-Za-z0-9._ -]/g, '_')
+    .replace(/^[. ]+|[. ]+$/g, '')
+    .slice(0, 120);
+  return cleaned || 'attachment';
+}
+
+function announcementExpiry(body, startsAt) {
+  const durationDays = body.durationDays ?? body.duration;
+  let expiresAt;
+  if ([1, 3, 7, 14, 30].includes(durationDays)) {
+    expiresAt = new Date(startsAt.getTime() + durationDays * 86400000);
+  } else if (typeof body.untilDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.untilDate)) {
+    const [year, month, day] = body.untilDate.split('-').map(Number);
+    const calendarDay = new Date(Date.UTC(year, month - 1, day));
+    if (calendarDay.getUTCFullYear() !== year || calendarDay.getUTCMonth() !== month - 1
+      || calendarDay.getUTCDate() !== day) return null;
+    expiresAt = new Date(Date.UTC(year, month - 1, day, 18, 29, 59, 999));
+  } else if (body.expiresAt !== undefined) {
+    expiresAt = new Date(body.expiresAt);
+  } else {
+    return null;
+  }
+  const span = expiresAt.getTime() - startsAt.getTime();
+  if (Number.isNaN(expiresAt.valueOf()) || span <= 0 || span > 365 * 86400000) return null;
+  return expiresAt;
+}
+
 function requestSession(request) {
   const cookie = request.headers.cookie || '';
   const match = cookie.match(new RegExp(`(?:^|;\\s*)${SESSION_COOKIE}=([a-f0-9]+)`));
@@ -918,6 +1023,7 @@ function isStateMutationRequest(request, pathname) {
     '/api/holidays',
     '/api/attendance',
     '/api/admin/locations',
+    '/api/admin/announcements',
     '/api/admin/attendance/review',
     '/api/admin/attendance/review/bulk-approve',
   ].includes(pathname)) return true;
@@ -928,6 +1034,12 @@ function isStateMutationRequest(request, pathname) {
     || /^\/api\/admin\/locations\/[^/]+$/.test(pathname)
     || pathname === '/api/admin/profile'
     || pathname === '/api/profile/picture'
+    || /^\/api\/admin\/announcements\/[^/]+$/.test(pathname)
+  )) return true;
+  if (request.method === 'PUT' && /^\/api\/admin\/announcements\/[^/]+\/attachment$/.test(pathname)) return true;
+  if (request.method === 'POST' && (
+    /^\/api\/notifications\/[^/]+\/(?:read|ack)$/.test(pathname)
+    || pathname === '/api/notifications/read-all'
   )) return true;
   if (request.method === 'DELETE' && (
     /^\/api\/employees\/[^/]+$/.test(pathname)
@@ -965,6 +1077,133 @@ async function handleApiInternal(request, response, url) {
       );
     }
   }
+  if (request.method === 'GET' && pathname === '/api/notifications') {
+    const auth = requireRole(request, response);
+    if (!auth) return;
+    const now = new Date();
+    const notifications = activeAnnouncementItems(auth.user.id, now).map((announcement) => {
+      const read = getNotificationRead(auth.user.id, announcement.id);
+      return {
+        id: announcement.id,
+        type: 'announcement',
+        title: announcement.title,
+        body: announcement.body,
+        priority: announcement.priority,
+        attachment: announcement.attachment
+          ? { name: announcement.attachment.name, mime: announcement.attachment.mime, size: announcement.attachment.size }
+          : null,
+        createdAt: announcement.createdAt,
+        expiresAt: announcement.expiresAt,
+        read: Boolean(read?.readAt),
+        acknowledged: Boolean(read?.ackAt),
+      };
+    });
+    for (const provider of notificationProviders) {
+      const provided = await provider(auth.user, now);
+      if (!Array.isArray(provided)) throw new Error('Notification providers must return an array.');
+      notifications.push(...provided.map((item) => {
+        if (!isObject(item) || typeof item.id !== 'string' || !item.id) {
+          throw new Error('Notification provider items must include an id.');
+        }
+        return {
+          ...item,
+          id: item.id.startsWith('virtual:') ? item.id : `virtual:${item.id}`,
+          read: Boolean(item.read),
+          acknowledged: Boolean(item.acknowledged),
+        };
+      }));
+    }
+    notifications.sort((left, right) => String(right.createdAt || '').localeCompare(String(left.createdAt || '')));
+    const unreadCount = notifications.filter((item) => !item.read).length;
+    return sendJson(response, 200, {
+      serverNow: now.toISOString(),
+      items: notifications.slice(0, 50),
+      unreadCount,
+    });
+  }
+
+  if (request.method === 'POST' && pathname === '/api/notifications/read-all') {
+    const auth = requireRole(request, response, 'employee');
+    if (!auth) return;
+    const now = new Date().toISOString();
+    let changed = false;
+    for (const announcement of activeAnnouncementItems(auth.user.id, new Date(now))) {
+      let read = getNotificationRead(auth.user.id, announcement.id);
+      if (!read) {
+        read = { employeeId: auth.user.id, announcementId: announcement.id, readAt: now, ackAt: null };
+        database.notificationReads.push(read);
+        changed = true;
+      } else if (!read.readAt) {
+        read.readAt = now;
+        changed = true;
+      }
+    }
+    if (changed) {
+      await saveDatabase({ bumpRevision: false });
+      notificationReadRevision += 1;
+    }
+    return sendJson(response, 200, { ok: true });
+  }
+
+  const notificationAction = /^\/api\/notifications\/([^/]+)\/(read|ack)$/.exec(pathname);
+  if (request.method === 'POST' && notificationAction) {
+    const auth = requireRole(request, response, 'employee');
+    if (!auth) return;
+    const announcement = database.announcements.find((item) => item.id === decodeURIComponent(notificationAction[1]));
+    if (!announcement || !activeForEmployee(announcement, auth.user.id, new Date())) {
+      return sendJson(response, 404, { error: 'Notification not found.' });
+    }
+    const now = new Date().toISOString();
+    let read = getNotificationRead(auth.user.id, announcement.id);
+    let changed = false;
+    if (!read) {
+      read = { employeeId: auth.user.id, announcementId: announcement.id, readAt: now, ackAt: null };
+      database.notificationReads.push(read);
+      changed = true;
+    } else if (!read.readAt) {
+      read.readAt = now;
+      changed = true;
+    }
+    if (notificationAction[2] === 'ack' && !read.ackAt) {
+      read.ackAt = now;
+      changed = true;
+    }
+    if (changed) {
+      await saveDatabase({ bumpRevision: false });
+      notificationReadRevision += 1;
+    }
+    return sendJson(response, 200, { ok: true });
+  }
+
+  const notificationAttachment = /^\/api\/notifications\/([^/]+)\/attachment$/.exec(pathname);
+  if (request.method === 'GET' && notificationAttachment) {
+    const auth = requireRole(request, response);
+    if (!auth) return;
+    const announcement = database.announcements.find((item) => item.id === decodeURIComponent(notificationAttachment[1]));
+    const isAdmin = auth.user.role === 'admin';
+    if (!announcement || !announcement.attachment?.docId
+      || (!isAdmin && !activeForEmployee(announcement, auth.user.id, new Date()))) {
+      return sendJson(response, 404, { error: 'Attachment not found.' });
+    }
+    const document = await documentStore.readDocument(announcement.attachment.docId);
+    if (!document) return sendJson(response, 404, { error: 'Attachment not found.' });
+    const name = sanitiseDocumentName(announcement.attachment.name);
+    const etag = `"${document.sha256}"`;
+    response.writeHead(request.headers['if-none-match'] === etag ? 304 : 200, {
+      'Content-Type': document.mime,
+      'Content-Length': String(document.buffer.length),
+      'Content-Disposition': `attachment; filename="${name}"`,
+      'Cache-Control': 'private, no-cache',
+      'ETag': etag,
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+      'Referrer-Policy': 'same-origin',
+    });
+    if (request.headers['if-none-match'] !== etag) response.end(document.buffer);
+    else response.end();
+    return;
+  }
+
   if (request.method === 'GET' && pathname === '/api/config') {
     return sendJson(response, 200, {
       setupRequired: !database.users.some((user) => user.role === 'admin'),
@@ -1286,6 +1525,7 @@ async function handleApiInternal(request, response, url) {
     if (!auth) return;
     return sendJson(response, 200, {
       revision: databaseRevision,
+      notificationRevision: notificationReadRevision,
       passwordReminderDue: auth.user.role === 'employee'
         && auth.user.mustChangePassword === true
         && auth.user.passwordReminderDate !== kolkataTimestamp().date,
@@ -1326,6 +1566,192 @@ async function handleApiInternal(request, response, url) {
       data.pendingCount = pendingAttendanceItems().length;
     }
     return sendJson(response, 200, data);
+  }
+
+  const announcementAttachmentUpload = /^\/api\/admin\/announcements\/([^/]+)\/attachment$/.exec(pathname);
+  if (request.method === 'PUT' && announcementAttachmentUpload) {
+    const auth = requireRole(request, response, 'admin');
+    if (!auth) return;
+    const announcement = database.announcements.find((item) => item.id === decodeURIComponent(announcementAttachmentUpload[1]));
+    if (!announcement) return sendJson(response, 404, { error: 'Announcement not found.' });
+    const buffer = await readRawRequestBody(request);
+    const name = sanitiseDocumentName(request.headers['x-file-name']);
+    const mime = sniffDocument(buffer);
+    if (!mime) return sendCodedError(response, 415, 'Only PDF, JPEG, and PNG documents are allowed.', 'INVALID_ATTACHMENT');
+    const docId = await documentStore.saveDocument({
+      ownerId: auth.user.id,
+      kind: 'announcement-attachment',
+      buffer,
+      encrypt: true,
+    });
+    const oldAttachment = announcement.attachment;
+    announcement.attachment = { docId, name, mime, size: buffer.length };
+    const now = new Date().toISOString();
+    announcement.updatedAt = now;
+    appendAuditEntry({
+      actorId: auth.user.id,
+      actorName: auth.user.name,
+      action: 'announcement.update',
+      targetType: 'announcement',
+      targetId: announcement.id,
+      summary: `Updated attachment for "${announcement.title}".`,
+      at: now,
+    });
+    try {
+      await saveDatabase();
+    } catch (error) {
+      await documentStore.deleteDocument(docId);
+      throw error;
+    }
+    if (oldAttachment?.docId) await documentStore.deleteDocument(oldAttachment.docId);
+    return sendJson(response, 200, { announcement });
+  }
+
+  const announcementEdit = /^\/api\/admin\/announcements\/([^/]+)$/.exec(pathname);
+  if (request.method === 'PATCH' && announcementEdit) {
+    const auth = requireRole(request, response, 'admin');
+    if (!auth) return;
+    const announcement = database.announcements.find((item) => item.id === decodeURIComponent(announcementEdit[1]));
+    if (!announcement) return sendJson(response, 404, { error: 'Announcement not found.' });
+    const body = await readRequestBody(request);
+    const allowed = ['title', 'body', 'expiresAt', 'endedAt', 'attachment'];
+    if (!isObject(body) || !Object.keys(body).length || Object.keys(body).some((key) => !allowed.includes(key))) {
+      return sendCodedError(response, 400, 'Update the announcement fields or end the announcement.', 'INVALID_ANNOUNCEMENT');
+    }
+    const updates = {};
+    if (Object.hasOwn(body, 'title')) {
+      if (typeof body.title !== 'string') return sendCodedError(response, 400, 'Title must be 1–120 characters.', 'INVALID_ANNOUNCEMENT');
+      const title = cleanAnnouncementText(body.title, false);
+      if (title.length < 1 || title.length > 120) return sendCodedError(response, 400, 'Title must be 1–120 characters.', 'INVALID_ANNOUNCEMENT');
+      updates.title = title;
+    }
+    if (Object.hasOwn(body, 'body')) {
+      if (typeof body.body !== 'string') return sendCodedError(response, 400, 'Message must be 1–1000 characters.', 'INVALID_ANNOUNCEMENT');
+      const message = cleanAnnouncementText(body.body);
+      if (message.length < 1 || message.length > MAX_ANNOUNCEMENT_TEXT) return sendCodedError(response, 400, 'Message must be 1–1000 characters.', 'INVALID_ANNOUNCEMENT');
+      updates.body = message;
+    }
+    if (Object.hasOwn(body, 'expiresAt')) {
+      const expiry = new Date(body.expiresAt);
+      const startsAt = new Date(announcement.startsAt);
+      const span = expiry.getTime() - startsAt.getTime();
+      if (Number.isNaN(expiry.valueOf()) || span <= 0 || span > 365 * 86400000) {
+        return sendCodedError(response, 400, 'Expiry must be after the start and within 365 days.', 'INVALID_ANNOUNCEMENT');
+      }
+      updates.expiresAt = expiry.toISOString();
+    }
+    const ended = Object.hasOwn(body, 'endedAt');
+    if (ended) {
+      if (!body.endedAt) return sendCodedError(response, 400, 'Set endedAt to end the announcement.', 'INVALID_ANNOUNCEMENT');
+      if (announcement.endedAt) return sendJson(response, 409, { error: 'Announcement has already ended.' });
+      updates.endedAt = new Date().toISOString();
+    }
+    if (Object.hasOwn(body, 'attachment') && body.attachment !== null) {
+      return sendCodedError(response, 400, 'Set attachment to null to remove it.', 'INVALID_ANNOUNCEMENT');
+    }
+    const oldAttachment = Object.hasOwn(body, 'attachment') ? announcement.attachment : null;
+    if (Object.hasOwn(body, 'attachment')) updates.attachment = null;
+    const now = new Date().toISOString();
+    Object.assign(announcement, updates);
+    announcement.updatedAt = now;
+    appendAuditEntry({
+      actorId: auth.user.id,
+      actorName: auth.user.name,
+      action: ended ? 'announcement.end' : 'announcement.update',
+      targetType: 'announcement',
+      targetId: announcement.id,
+      summary: ended ? `Ended "${announcement.title}".` : `Updated "${announcement.title}".`,
+      at: now,
+    });
+    await saveDatabase();
+    if (oldAttachment?.docId) await documentStore.deleteDocument(oldAttachment.docId);
+    return sendJson(response, 200, { announcement });
+  }
+
+  if (request.method === 'GET' && pathname === '/api/admin/announcements') {
+    const auth = requireRole(request, response, 'admin');
+    if (!auth) return;
+    const now = new Date();
+    const employeesTotal = activeEmployeeCount();
+    const announcements = database.announcements.map((announcement) => {
+      const readEmployeeIds = new Set(database.notificationReads
+        .filter((read) => read.announcementId === announcement.id && read.readAt)
+        .map((read) => read.employeeId));
+      const activeReadCount = database.users.filter((user) => user.role === 'employee'
+        && user.active === true && readEmployeeIds.has(user.id)).length;
+      return {
+        ...announcement,
+        status: announcementStatus(announcement, now),
+        seenCount: activeReadCount,
+        totalEmployees: employeesTotal,
+      };
+    }).sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+    return sendJson(response, 200, { announcements });
+  }
+
+  if (request.method === 'POST' && pathname === '/api/admin/announcements') {
+    const auth = requireRole(request, response, 'admin');
+    if (!auth) return;
+    const body = await readRequestBody(request);
+    const fields = ['title', 'body', 'priority', 'startsAt', 'duration', 'durationDays', 'untilDate', 'expiresAt', 'audience'];
+    if (!isObject(body) || Object.keys(body).some((key) => !fields.includes(key))
+      || typeof body.title !== 'string' || typeof body.body !== 'string'
+      || !['normal', 'important'].includes(body.priority)) {
+      return sendCodedError(response, 400, 'Enter a title, message, and valid priority.', 'INVALID_ANNOUNCEMENT');
+    }
+    const title = cleanAnnouncementText(body.title, false);
+    const message = cleanAnnouncementText(body.body);
+    if (title.length < 1 || title.length > 120 || message.length < 1 || message.length > MAX_ANNOUNCEMENT_TEXT) {
+      return sendCodedError(response, 400, 'Title must be 1–120 characters and message 1–1000 characters.', 'INVALID_ANNOUNCEMENT');
+    }
+    const now = new Date();
+    const startsAt = body.startsAt === undefined ? now : new Date(body.startsAt);
+    const expiresAt = announcementExpiry(body, startsAt);
+    if (Number.isNaN(startsAt.valueOf()) || !expiresAt) {
+      return sendCodedError(response, 400, 'Choose a valid start and an expiry after the start, within 365 days.', 'INVALID_ANNOUNCEMENT');
+    }
+    let audience = 'all';
+    if (body.audience !== undefined) {
+      if (body.audience === 'all') audience = 'all';
+      else if (isObject(body.audience) && Array.isArray(body.audience.employeeIds)
+        && body.audience.employeeIds.every((id) => typeof id === 'string')) {
+        audience = { employeeIds: [...new Set(body.audience.employeeIds)] };
+      } else {
+        return sendCodedError(response, 400, 'Choose a valid announcement audience.', 'INVALID_ANNOUNCEMENT');
+      }
+    }
+    const existing = database.announcements.filter((item) => announcementStatus(item, now) !== 'ended').length;
+    if (existing >= 200) return sendJson(response, 429, { error: 'The limit of 200 active announcements has been reached.' });
+    const recentCreates = database.auditLog.filter((entry) => entry.action === 'announcement.create'
+      && entry.actorId === auth.user.id && now.getTime() - Date.parse(entry.at) < 60 * 60 * 1000).length;
+    if (recentCreates >= 30) return sendJson(response, 429, { error: 'You have reached the limit of 30 announcements per hour.' });
+    const createdAt = now.toISOString();
+    const announcement = {
+      id: crypto.randomUUID(),
+      title,
+      body: message,
+      priority: body.priority,
+      audience,
+      attachment: null,
+      startsAt: startsAt.toISOString(),
+      expiresAt: expiresAt.toISOString(),
+      endedAt: null,
+      createdBy: auth.user.id,
+      createdAt,
+      updatedAt: createdAt,
+    };
+    appendAuditEntry({
+      actorId: auth.user.id,
+      actorName: auth.user.name,
+      action: 'announcement.create',
+      targetType: 'announcement',
+      targetId: announcement.id,
+      summary: `Created "${title}".`,
+      at: createdAt,
+    });
+    database.announcements.push(announcement);
+    await saveDatabase();
+    return sendJson(response, 201, { announcement });
   }
 
   if (request.method === 'GET' && pathname === '/api/admin/locations') {

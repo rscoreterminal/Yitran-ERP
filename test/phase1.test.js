@@ -9,6 +9,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { setTimeout: delay } = require('node:timers/promises');
 const { test } = require('node:test');
+const { createDocumentStore } = require('../document-store.js');
+const { announcementStatus, activeForEmployee } = require('../announcement-logic.js');
 
 const ROOT = path.join(__dirname, '..');
 const PHOTO = 'data:image/jpeg;base64,/9j/2Q==';
@@ -28,7 +30,12 @@ async function unusedPort() {
 
 async function launchServer(dataDirectory) {
   const port = await unusedPort();
-  const env = { ...process.env, PORT: String(port), DAYMARK_DATA_DIR: dataDirectory };
+  const env = {
+    ...process.env,
+    PORT: String(port),
+    DAYMARK_DATA_DIR: dataDirectory,
+    DOCS_ENCRYPTION_KEY: Buffer.alloc(32, 71).toString('base64'),
+  };
   delete env.DATABASE_URL;
   delete env.RENDER;
   const child = spawn(process.execPath, [path.join(ROOT, 'server.js')], {
@@ -41,7 +48,7 @@ async function launchServer(dataDirectory) {
   child.stderr.on('data', (chunk) => { output += chunk.toString(); });
   const baseUrl = `http://127.0.0.1:${port}`;
   let ready = false;
-  for (let attempt = 0; attempt < 120; attempt += 1) {
+  for (let attempt = 0; attempt < 240; attempt += 1) {
     if (child.exitCode !== null) break;
     try {
       const response = await fetch(`${baseUrl}/api/config`);
@@ -75,6 +82,16 @@ async function launchServer(dataDirectory) {
         status: response.status,
         payload,
         cookie: setCookie ? setCookie.split(';', 1)[0] : null,
+      };
+    },
+    async requestRaw(route, { method = 'GET', body, cookie, headers = {} } = {}) {
+      const requestHeaders = { ...headers };
+      if (cookie) requestHeaders.Cookie = cookie;
+      const response = await fetch(`${baseUrl}${route}`, { method, headers: requestHeaders, body });
+      return {
+        status: response.status,
+        body: Buffer.from(await response.arrayBuffer()),
+        headers: response.headers,
       };
     },
     async stop() {
@@ -1187,6 +1204,7 @@ test('field review is one-way, audited, and exposed with role-filtered bootstrap
         fieldReason: 'Working at a client site',
       }),
     });
+
     const recordId = created.payload.record.id;
     const pending = await app.request('/api/admin/attendance/pending', { cookie: adminCookie });
     assert.equal(pending.status, 200);
@@ -1867,4 +1885,190 @@ test('performance delivery exposes no selfie bytes and serves private photo endp
     assert.equal(health.status, 200);
     assert.deepEqual(await health.json(), { ok: true });
   });
+});
+
+test('document store encrypts, verifies integrity, and refuses encryption without a key', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'yitran-documents-'));
+  const originalKey = process.env.DOCS_ENCRYPTION_KEY;
+  const store = createDocumentStore({ directory });
+  const content = Buffer.from('%PDF-1.4\nprivate-document\n%%EOF');
+  t.after(() => {
+    if (originalKey === undefined) delete process.env.DOCS_ENCRYPTION_KEY;
+    else process.env.DOCS_ENCRYPTION_KEY = originalKey;
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  process.env.DOCS_ENCRYPTION_KEY = Buffer.alloc(32, 19).toString('base64');
+  const id = await store.saveDocument({ ownerId: 'owner-1', kind: 'test', buffer: content, encrypt: true });
+  assert.deepEqual((await store.readDocument(id)).buffer, content);
+  const filename = path.join(directory, `${id}.json`);
+  const stored = JSON.parse(fs.readFileSync(filename, 'utf8'));
+  const ciphertext = Buffer.from(stored.data, 'base64');
+  ciphertext[0] ^= 1;
+  stored.data = ciphertext.toString('base64');
+  fs.writeFileSync(filename, JSON.stringify(stored));
+  await assert.rejects(store.readDocument(id));
+
+  delete process.env.DOCS_ENCRYPTION_KEY;
+  await assert.rejects(
+    store.saveDocument({ ownerId: 'owner-1', kind: 'test', buffer: content, encrypt: true }),
+    /DOCS_ENCRYPTION_KEY is required/,
+  );
+});
+
+test('announcement clock and audience helpers include only scheduled window and matching employees', () => {
+  const now = new Date('2026-11-30T10:00:00.000Z');
+  const announcement = {
+    startsAt: '2026-11-30T10:00:00.000Z',
+    expiresAt: '2026-12-01T10:00:00.000Z',
+    endedAt: null,
+    audience: { employeeIds: ['EMP-1'] },
+  };
+  assert.equal(announcementStatus(announcement, now), 'active');
+  assert.equal(activeForEmployee(announcement, 'EMP-1', now), true);
+  assert.equal(activeForEmployee(announcement, 'EMP-2', now), false);
+  assert.equal(announcementStatus({ ...announcement, startsAt: '2026-12-01T11:00:00.000Z' }, now), 'scheduled');
+  assert.equal(announcementStatus({ ...announcement, endedAt: '2026-11-30T09:00:00.000Z' }, now), 'ended');
+  assert.equal(announcementStatus({ ...announcement, expiresAt: '2026-11-30T09:00:00.000Z' }, now), 'ended');
+});
+
+test('announcement routes enforce roles, audience, active read state, and employee counts', async (t) => {
+  await withServer(t, async (app) => {
+    assert.equal((await app.request('/api/admin/announcements')).status, 401);
+    const adminCookie = await createAdmin(app);
+    const employeeOne = await createEmployee(app, adminCookie, 'EMP-ANNOUNCE-1');
+    const employeeTwo = await createEmployee(app, adminCookie, 'EMP-ANNOUNCE-2');
+    const employeeOneId = (await app.request('/api/me', { cookie: employeeOne })).payload.user.id;
+    const employeeTwoId = (await app.request('/api/me', { cookie: employeeTwo })).payload.user.id;
+    const bootstrapBefore = await app.request('/api/bootstrap', { cookie: employeeOne });
+    const bootstrapPayloadSize = JSON.stringify({ ...bootstrapBefore.payload, revision: 0 }).length;
+    const revisionBeforeCreate = (await app.request('/api/updates', { cookie: adminCookie })).payload.revision;
+    assert.equal((await app.request('/api/admin/announcements', { cookie: employeeOne })).status, 403);
+
+    const create = (body) => app.request('/api/admin/announcements', {
+      method: 'POST', cookie: adminCookie,
+      body: { title: '  Team\u0000 update  ', body: 'Line one\u0001\nLine two', priority: 'normal', durationDays: 7, ...body },
+    });
+    const all = await create({});
+    const targeted = await create({ audience: { employeeIds: [employeeOneId] }, priority: 'important' });
+    const scheduled = await create({ startsAt: new Date(Date.now() + 60_000).toISOString() });
+    const untilDate = new Date(`${currentKolkataDate()}T12:00:00Z`);
+    untilDate.setUTCDate(untilDate.getUTCDate() + 4);
+    const until = await create({ durationDays: undefined, untilDate: untilDate.toISOString().slice(0, 10), audience: { employeeIds: [] } });
+    assert.equal(all.status, 201);
+    assert.equal(all.payload.announcement.title, 'Team update');
+    assert.equal(all.payload.announcement.body, 'Line one\nLine two');
+    const revisionAfterCreate = (await app.request('/api/updates', { cookie: adminCookie })).payload.revision;
+    assert.ok(revisionAfterCreate > revisionBeforeCreate);
+    assert.equal(targeted.status, 201);
+    assert.equal(scheduled.status, 201);
+    assert.equal(until.status, 201);
+    assert.equal(until.payload.announcement.expiresAt, `${untilDate.toISOString().slice(0, 10)}T18:29:59.999Z`);
+
+    const employeeOneNotifications = await app.request('/api/notifications', { cookie: employeeOne });
+    const employeeTwoNotifications = await app.request('/api/notifications', { cookie: employeeTwo });
+    assert.equal(employeeOneNotifications.status, 200, JSON.stringify(employeeOneNotifications.payload));
+    assert.equal(employeeTwoNotifications.status, 200, JSON.stringify(employeeTwoNotifications.payload));
+    const employeeOneItems = employeeOneNotifications.payload.items;
+    const employeeTwoItems = employeeTwoNotifications.payload.items;
+    assert.deepEqual(employeeOneItems.map((item) => item.id).sort(), [all.payload.announcement.id, targeted.payload.announcement.id].sort());
+    assert.deepEqual(employeeTwoItems.map((item) => item.id), [all.payload.announcement.id]);
+    assert.equal(employeeOneItems.find((item) => item.id === all.payload.announcement.id).read, false);
+
+    const beforeRead = (await app.request('/api/updates', { cookie: adminCookie })).payload;
+    await app.request('/api/notifications/read-all', { method: 'POST', cookie: employeeOne });
+    const afterRead = (await app.request('/api/updates', { cookie: adminCookie })).payload;
+    assert.equal(afterRead.revision, beforeRead.revision);
+    assert.ok(afterRead.notificationRevision > beforeRead.notificationRevision);
+    assert.equal((await app.request('/api/notifications', { cookie: employeeOne })).payload.items.every((item) => item.read), true);
+    assert.equal((await app.request('/api/notifications', { cookie: employeeTwo })).payload.items[0].read, false);
+    await app.request('/api/notifications/read-all', { method: 'POST', cookie: employeeTwo });
+
+    const ended = await app.request(`/api/admin/announcements/${scheduled.payload.announcement.id}`, {
+      method: 'PATCH', cookie: adminCookie, body: { endedAt: new Date().toISOString() },
+    });
+    assert.equal(ended.status, 200);
+    const adminList = await app.request('/api/admin/announcements', { cookie: adminCookie });
+    assert.equal(adminList.payload.announcements.find((item) => item.id === scheduled.payload.announcement.id).status, 'ended');
+    assert.equal(adminList.payload.announcements.find((item) => item.id === all.payload.announcement.id).seenCount, 2);
+    assert.equal(adminList.payload.announcements.find((item) => item.id === all.payload.announcement.id).totalEmployees, 2);
+
+    await app.request(`/api/employees/${encodeURIComponent(employeeTwoId)}`, {
+      method: 'PATCH', cookie: adminCookie, body: { active: false },
+    });
+    const afterDeactivate = await app.request('/api/admin/announcements', { cookie: adminCookie });
+    assert.equal(afterDeactivate.payload.announcements.find((item) => item.id === all.payload.announcement.id).seenCount, 1);
+    assert.equal(afterDeactivate.payload.announcements.find((item) => item.id === all.payload.announcement.id).totalEmployees, 1);
+
+    const bootstrap = await app.request('/api/bootstrap', { cookie: employeeOne });
+    assert.equal(JSON.stringify({ ...bootstrap.payload, revision: 0 }).length, bootstrapPayloadSize);
+    assert.equal(Object.hasOwn(bootstrap.payload, 'announcements'), false);
+    assert.equal(Object.hasOwn(bootstrap.payload, 'notifications'), false);
+    const audit = await app.request('/api/admin/audit', { cookie: adminCookie });
+    assert.ok(audit.payload.entries.some((entry) => entry.action === 'announcement.create'));
+    assert.ok(audit.payload.entries.some((entry) => entry.action === 'announcement.end'));
+  });
+});
+
+test('announcement attachment uploads validate bytes and downloads use safe headers', async (t) => {
+  await withServer(t, async (app) => {
+    const adminCookie = await createAdmin(app);
+    const employeeCookie = await createEmployee(app, adminCookie, 'EMP-ATTACHMENT');
+    const created = await app.request('/api/admin/announcements', {
+      method: 'POST', cookie: adminCookie,
+      body: { title: 'Attachment', body: 'Download this', priority: 'normal', durationDays: 7 },
+    });
+    const id = created.payload.announcement.id;
+    const pdf = Buffer.from('%PDF-1.4\n%%EOF');
+    const uploaded = await app.requestRaw(`/api/admin/announcements/${id}/attachment`, {
+      method: 'PUT', cookie: adminCookie, body: pdf,
+      headers: { 'Content-Type': 'application/pdf', 'X-File-Name': '../../Quarterly report.pdf' },
+    });
+    assert.equal(uploaded.status, 200);
+    const downloaded = await app.requestRaw(`/api/notifications/${id}/attachment`, { cookie: employeeCookie });
+    assert.equal(downloaded.status, 200);
+    assert.equal(downloaded.headers.get('content-type'), 'application/pdf');
+    assert.equal(downloaded.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(downloaded.headers.get('cache-control'), 'private, no-cache');
+    assert.match(downloaded.headers.get('content-disposition'), /filename="Quarterly report\.pdf"/);
+    assert.ok(downloaded.headers.get('etag'));
+    assert.deepEqual(downloaded.body, pdf);
+    const audit = await app.request('/api/admin/audit', { cookie: adminCookie });
+    assert.ok(audit.payload.entries.some((entry) => entry.action === 'announcement.update'));
+
+    const unsafe = await app.requestRaw(`/api/admin/announcements/${id}/attachment`, {
+      method: 'PUT', cookie: adminCookie,
+      body: Buffer.from('%PDF-1.4\n/JavaScript\n%%EOF'),
+      headers: { 'Content-Type': 'application/pdf' },
+    });
+    assert.equal(unsafe.status, 400);
+    const wrongType = await app.requestRaw(`/api/admin/announcements/${id}/attachment`, {
+      method: 'PUT', cookie: adminCookie, body: Buffer.from('not an image'),
+      headers: { 'Content-Type': 'image/jpeg' },
+    });
+    assert.equal(wrongType.status, 415);
+    const oversized = await app.requestRaw(`/api/admin/announcements/${id}/attachment`, {
+      method: 'PUT', cookie: adminCookie, body: Buffer.alloc(2 * 1024 * 1024 + 1),
+      headers: { 'Content-Type': 'image/png' },
+    });
+    assert.equal(oversized.status, 413);
+    await app.request(`/api/admin/announcements/${id}`, {
+      method: 'PATCH', cookie: adminCookie, body: { endedAt: new Date().toISOString() },
+    });
+    const endedAttachment = await app.requestRaw(`/api/notifications/${id}/attachment`, { cookie: employeeCookie });
+    assert.equal(endedAttachment.status, 404);
+  });
+});
+
+test('post-login dialog queue preserves priority and runs only on a fresh sign-in', () => {
+  const source = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
+  const queue = source.match(/async function runPostLoginDialogQueue\(\) \{([\s\S]*?)\n\}/)?.[1];
+  assert.ok(queue);
+  const priorityOne = queue.indexOf('showPasswordReminderIfDue');
+  const priorityTwo = queue.indexOf('queueEmployeeDetailsDialog');
+  const priorityThree = queue.indexOf('notificationItems.filter');
+  const priorityFour = queue.indexOf('showFreshInstallDialog');
+  assert.ok(priorityOne < priorityTwo && priorityTwo < priorityThree && priorityThree < priorityFour);
+  assert.match(queue, /!freshSignInPending/);
+  assert.match(source, /freshSignInPending = true;/);
 });

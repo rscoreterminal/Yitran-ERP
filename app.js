@@ -40,6 +40,7 @@ let holidays = [];
 let passwordResetRequests = [];
 let locations = [];
 let workspaceRevision = null;
+let notificationRevision = null;
 let workspaceRefreshPromise = null;
 let checkingWorkspaceUpdates = false;
 let pendingReviewCount = 0;
@@ -73,6 +74,18 @@ let serverRetryTimer = null;
 let deferredInstallPrompt = null;
 let freshSignInPending = false;
 let installPromptWaitTimer = null;
+let installPromptWaitResolve = null;
+let postLoginDialogQueueRunning = false;
+let notificationItems = [];
+let notificationUnreadCount = 0;
+let notificationLoadError = '';
+let notificationLoading = false;
+let announcementItems = [];
+let announcementStatusTab = 'active';
+let editingAnnouncementId = null;
+let selectedAnnouncementFile = null;
+let removeAnnouncementAttachment = false;
+let initialAnnouncementExpiryDate = '';
 
 function loadLeaflet() {
   if (typeof window.L !== 'undefined') return Promise.resolve(window.L);
@@ -436,40 +449,15 @@ function clearFreshSignIn() {
   freshSignInPending = false;
   if (installPromptWaitTimer) window.clearTimeout(installPromptWaitTimer);
   installPromptWaitTimer = null;
+  if (installPromptWaitResolve) {
+    installPromptWaitResolve();
+    installPromptWaitResolve = null;
+  }
 }
 
 function maybeShowFreshInstallDialog() {
-  if (!freshSignInPending) return;
-  if (!currentUser || !$('#authScreen').hidden || isPwaInstalled()) {
-    clearFreshSignIn();
-    return;
-  }
-  const dialog = $('#installInstructionsSheet');
-  if (dialog.open || $('#formDialog').open) return;
-  if (isInstructionInstallBrowser()) {
-    if (hasRecentInstallConfirmation()) {
-      clearFreshSignIn();
-      return;
-    }
-    if (installPromptWaitTimer) window.clearTimeout(installPromptWaitTimer);
-    installPromptWaitTimer = null;
-    updateInstallExperience();
-    dialog.showModal();
-    return;
-  }
-  if (deferredInstallPrompt) {
-    if (installPromptWaitTimer) window.clearTimeout(installPromptWaitTimer);
-    installPromptWaitTimer = null;
-    updateInstallExperience();
-    dialog.showModal();
-    return;
-  }
-  if (!installPromptWaitTimer) {
-    installPromptWaitTimer = window.setTimeout(() => {
-      installPromptWaitTimer = null;
-      if (deferredInstallPrompt) maybeShowFreshInstallDialog();
-      else clearFreshSignIn();
-    }, 3000);
+  if (freshSignInPending && !currentUser?.mustChangePassword && !postLoginDialogQueueRunning) {
+    void runPostLoginDialogQueue();
   }
 }
 
@@ -493,7 +481,6 @@ function removeLegacyInstallDismissal() {
 function closeInstallDialog() {
   const dialog = $('#installInstructionsSheet');
   if (dialog.open) dialog.close();
-  else clearFreshSignIn();
 }
 
 async function triggerInstallPrompt() {
@@ -517,7 +504,6 @@ async function triggerInstallPrompt() {
 
 function attachInstallEvents() {
   removeLegacyInstallDismissal();
-  $('#installInstructionsSheet').addEventListener('close', clearFreshSignIn);
   $('#installInstructionsSheet').addEventListener('cancel', (event) => {
     event.preventDefault();
     closeInstallDialog();
@@ -815,8 +801,12 @@ async function openWorkspaceShell() {
   render();
   updateInstallExperience();
   setPage('overview');
-  await showPasswordReminderIfDue(currentUser.passwordReminderDue);
-  maybeShowFreshInstallDialog();
+  if (freshSignInPending) {
+    void runPostLoginDialogQueue();
+  } else {
+    await showPasswordReminderIfDue(currentUser.passwordReminderDue);
+    if (currentUser.role === 'employee') void refreshNotifications({ silentError: true });
+  }
 }
 
 async function refreshWorkspaceData() {
@@ -844,7 +834,13 @@ async function checkWorkspaceForUpdates() {
   try {
     const data = await api('/api/updates');
     await showPasswordReminderIfDue(data.passwordReminderDue);
-    if (data.revision !== workspaceRevision) await refreshWorkspaceData();
+    const notificationRevisionChanged = data.notificationRevision !== notificationRevision;
+    notificationRevision = data.notificationRevision;
+    if (data.revision !== workspaceRevision) {
+      await refreshWorkspaceData();
+      if (currentUser?.role === 'employee') await refreshNotifications({ silentError: true });
+    } else if (notificationRevisionChanged && currentUser?.role === 'admin'
+      && $('.page.active')?.id === 'announcements') await refreshAnnouncementAdminList();
   } catch (error) {
     if (error.status !== 401) showToast(error.message);
   } finally {
@@ -2019,8 +2015,261 @@ function renderHolidayList() {
   $$('.remove-holiday').forEach((button) => button.addEventListener('click', () => removeHoliday(button.dataset.date)));
 }
 
+function formatRelativeNotificationTime(value) {
+  const timestamp = Date.parse(value);
+  if (Number.isNaN(timestamp)) return '';
+  const seconds = Math.round((timestamp - Date.now()) / 1000);
+  const units = [
+    ['year', 31536000], ['month', 2592000], ['week', 604800],
+    ['day', 86400], ['hour', 3600], ['minute', 60],
+  ];
+  const [unit, size] = units.find(([, secondsPerUnit]) => Math.abs(seconds) >= secondsPerUnit) || ['second', 1];
+  return new Intl.RelativeTimeFormat('en', { numeric: 'auto' }).format(Math.round(seconds / size), unit);
+}
+
+function formatNotificationBytes(size) {
+  if (size >= 1024 * 1024) return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(size / 1024))} KB`;
+}
+
+function renderNotificationPanel() {
+  const badge = $('#notificationBadge');
+  badge.hidden = notificationUnreadCount < 1;
+  badge.textContent = notificationUnreadCount > 99 ? '99+' : String(notificationUnreadCount);
+  badge.setAttribute('aria-label', `${notificationUnreadCount} unread notifications`);
+  const list = $('#notificationList');
+  list.replaceChildren();
+  if (notificationLoading) {
+    for (let index = 0; index < 3; index += 1) {
+      const skeleton = document.createElement('div');
+      skeleton.className = 'notification-skeleton';
+      skeleton.setAttribute('aria-hidden', 'true');
+      list.append(skeleton);
+    }
+    return;
+  }
+  if (notificationLoadError) {
+    const error = document.createElement('div');
+    error.className = 'notification-error';
+    const message = document.createElement('p');
+    message.textContent = notificationLoadError;
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'text-button';
+    retry.textContent = 'Retry';
+    retry.addEventListener('click', () => refreshNotifications());
+    error.append(message, retry);
+    list.append(error);
+    return;
+  }
+  if (!notificationItems.length) {
+    const empty = document.createElement('p');
+    empty.className = 'notification-empty';
+    empty.textContent = "You're all caught up.";
+    list.append(empty);
+    return;
+  }
+  notificationItems.forEach((item) => {
+    const card = document.createElement('article');
+    card.className = `notification-card${item.read ? '' : ' is-unread'}`;
+    const titleRow = document.createElement('div');
+    titleRow.className = 'notification-title-row';
+    const title = document.createElement('h3');
+    title.textContent = item.title || 'Notification';
+    titleRow.append(title);
+    if (!item.read) {
+      const dot = document.createElement('span');
+      dot.className = 'notification-unread-dot';
+      dot.setAttribute('aria-label', 'Unread');
+      titleRow.append(dot);
+    }
+    card.append(titleRow);
+    if (item.priority === 'important') {
+      const chip = document.createElement('span');
+      chip.className = 'important-chip';
+      chip.textContent = 'Important';
+      card.append(chip);
+    }
+    const time = document.createElement('time');
+    time.className = 'notification-time';
+    time.textContent = formatRelativeNotificationTime(item.createdAt);
+    if (item.createdAt) {
+      time.title = new Date(item.createdAt).toLocaleString('en-IN', {
+        timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short',
+      });
+      time.dateTime = item.createdAt;
+    }
+    card.append(time);
+    const body = document.createElement('p');
+    body.className = 'notification-message';
+    body.textContent = item.body || '';
+    card.append(body);
+    if (item.attachment) {
+      const link = document.createElement('a');
+      link.className = 'notification-attachment';
+      link.href = `/api/notifications/${encodeURIComponent(item.id)}/attachment`;
+      link.download = item.attachment.name || 'attachment';
+      const type = item.attachment.mime === 'application/pdf' ? 'PDF'
+        : item.attachment.mime === 'image/jpeg' ? 'JPG' : 'PNG';
+      link.textContent = `Download · ${type} · ${formatNotificationBytes(item.attachment.size)}`;
+      card.append(link);
+    }
+    if (!item.read && item.type === 'announcement') {
+      const markRead = document.createElement('button');
+      markRead.type = 'button';
+      markRead.className = 'notification-mark-read text-button';
+      markRead.textContent = 'Mark as read';
+      markRead.addEventListener('click', async () => {
+        try {
+          await api(`/api/notifications/${encodeURIComponent(item.id)}/read`, requestOptions('POST', {}));
+          await refreshNotifications();
+        } catch (error) {
+          showToast(error.message);
+        }
+      });
+      card.append(markRead);
+    }
+    list.append(card);
+  });
+}
+
+async function refreshNotifications({ silentError = false } = {}) {
+  if (currentUser?.role !== 'employee') return;
+  notificationLoading = true;
+  notificationLoadError = '';
+  renderNotificationPanel();
+  try {
+    const result = await api('/api/notifications');
+    notificationItems = result.items || [];
+    notificationUnreadCount = result.unreadCount || 0;
+  } catch (error) {
+    notificationLoadError = error.message || 'Notifications could not be loaded.';
+    if (!silentError) showToast(notificationLoadError);
+  } finally {
+    notificationLoading = false;
+    renderNotificationPanel();
+  }
+}
+
+function closeNotificationPanel() {
+  $('#notificationsPanel').hidden = true;
+  $('#notificationBell').setAttribute('aria-expanded', 'false');
+  $('#notificationBell').classList.remove('is-open');
+}
+
+async function toggleNotificationPanel() {
+  const panel = $('#notificationsPanel');
+  if (!panel.hidden) {
+    closeNotificationPanel();
+    return;
+  }
+  panel.hidden = false;
+  $('#notificationBell').setAttribute('aria-expanded', 'true');
+  $('#notificationBell').classList.add('is-open');
+  await refreshNotifications();
+}
+
+function waitForDialogClose(dialog) {
+  if (!dialog.open) return Promise.resolve();
+  return new Promise((resolve) => dialog.addEventListener('close', resolve, { once: true }));
+}
+
+async function showImportantAnnouncement(item) {
+  const dialog = $('#importantAnnouncementDialog');
+  $('#importantAnnouncementTitle').textContent = item.title || 'Important announcement';
+  $('#importantAnnouncementBody').textContent = item.body || '';
+  const attachment = $('#importantAnnouncementAttachment');
+  attachment.hidden = !item.attachment;
+  attachment.removeAttribute('href');
+  if (item.attachment) {
+    attachment.href = `/api/notifications/${encodeURIComponent(item.id)}/attachment`;
+    attachment.download = item.attachment.name || 'attachment';
+    attachment.textContent = `Download · ${item.attachment.mime === 'application/pdf' ? 'PDF' : item.attachment.mime === 'image/jpeg' ? 'JPG' : 'PNG'} · ${formatNotificationBytes(item.attachment.size)}`;
+  }
+  return new Promise((resolve) => {
+    const gotIt = $('#acknowledgeImportantAnnouncement');
+    const closeButton = $('#closeImportantAnnouncement');
+    const cleanup = () => {
+      gotIt.removeEventListener('click', acknowledge);
+      closeButton.removeEventListener('click', dismiss);
+      dialog.removeEventListener('close', finish);
+    };
+    const finish = () => {
+      cleanup();
+      resolve();
+    };
+    const dismiss = () => dialog.close();
+    const acknowledge = async () => {
+      gotIt.disabled = true;
+      try {
+        await api(`/api/notifications/${encodeURIComponent(item.id)}/ack`, requestOptions('POST', {}));
+        item.acknowledged = true;
+        item.read = true;
+        dialog.close();
+        await refreshNotifications({ silentError: true });
+      } catch (error) {
+        showToast(error.message);
+      } finally {
+        gotIt.disabled = false;
+      }
+    };
+    gotIt.addEventListener('click', acknowledge);
+    closeButton.addEventListener('click', dismiss);
+    dialog.addEventListener('close', finish, { once: true });
+    dialog.showModal();
+  });
+}
+
+async function queueEmployeeDetailsDialog() {
+  // Reserved priority slot for the future employee-details prompt.
+}
+
+async function showFreshInstallDialog() {
+  if (!currentUser || !$('#authScreen').hidden || isPwaInstalled()) return;
+  if (isInstructionInstallBrowser()) {
+    if (hasRecentInstallConfirmation()) return;
+  } else if (!deferredInstallPrompt) {
+    await new Promise((resolve) => {
+      installPromptWaitResolve = resolve;
+      installPromptWaitTimer = window.setTimeout(() => {
+        installPromptWaitTimer = null;
+        installPromptWaitResolve = null;
+        resolve();
+      }, 3000);
+    });
+    if (!deferredInstallPrompt || !freshSignInPending || !currentUser || currentUser.mustChangePassword) return;
+  }
+  updateInstallExperience();
+  const dialog = $('#installInstructionsSheet');
+  dialog.showModal();
+  await waitForDialogClose(dialog);
+}
+
+async function runPostLoginDialogQueue() {
+  if (!freshSignInPending || postLoginDialogQueueRunning || !currentUser || currentUser.mustChangePassword) return;
+  postLoginDialogQueueRunning = true;
+  try {
+    await showPasswordReminderIfDue(currentUser.passwordReminderDue);
+    await waitForDialogClose($('#formDialog'));
+    await queueEmployeeDetailsDialog();
+    if (currentUser.role === 'employee') {
+      await refreshNotifications({ silentError: true });
+      const important = notificationItems.filter((item) => item.type === 'announcement'
+        && item.priority === 'important' && !item.acknowledged);
+      for (const item of important) {
+        if (!freshSignInPending || !currentUser) break;
+        await showImportantAnnouncement(item);
+      }
+    }
+    if (freshSignInPending) await showFreshInstallDialog();
+  } finally {
+    freshSignInPending = false;
+    postLoginDialogQueueRunning = false;
+  }
+}
+
 function setPage(pageId) {
-  if (['employees', 'holidays', 'locations', 'fieldReview'].includes(pageId) && currentUser?.role !== 'admin') return;
+  if (['employees', 'holidays', 'locations', 'announcements', 'fieldReview'].includes(pageId) && currentUser?.role !== 'admin') return;
   const returnFocusToMenu = window.matchMedia('(max-width: 760px)').matches
     && $('#sidebar').classList.contains('open');
   const previousPage = $('.page.active')?.id;
@@ -2045,13 +2294,266 @@ function setPage(pageId) {
     employees: 'Employees',
     holidays: 'Holidays & Sundays',
     locations: 'Locations',
+    announcements: 'Announcements',
     fieldReview: 'Attendance review',
   })[pageId] || 'Workspace';
   setSidebarOpen(false);
   if (returnFocusToMenu) $('#menuButton').focus();
   window.scrollTo({ top: 0, behavior: 'smooth' });
   if (pageId === 'locations') openLocationsPage();
+  if (pageId === 'announcements') refreshAnnouncementAdminList();
   if (pageId === 'fieldReview') refreshFieldReview();
+}
+
+function addAnnouncementText(element, tag, text, className = '') {
+  const child = document.createElement(tag);
+  if (className) child.className = className;
+  child.textContent = text;
+  element.append(child);
+  return child;
+}
+
+function announcementDateLabel(value) {
+  const timestamp = Date.parse(value);
+  return Number.isNaN(timestamp) ? 'Expiry unavailable' : new Date(timestamp).toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short',
+  });
+}
+
+function renderAnnouncementAdminList() {
+  const list = $('#announcementAdminList');
+  list.replaceChildren();
+  const visible = announcementItems.filter((item) => item.status === announcementStatusTab);
+  if (!visible.length) {
+    addAnnouncementText(list, 'p', `No ${announcementStatusTab} announcements.`, 'empty-state');
+    return;
+  }
+  visible.forEach((announcement) => {
+    const card = document.createElement('article');
+    card.className = 'announcement-admin-card';
+    const header = document.createElement('div');
+    header.className = 'announcement-admin-card-heading';
+    addAnnouncementText(header, 'h2', announcement.title);
+    addAnnouncementText(header, 'span', announcement.status, `announcement-status status-${announcement.status}`);
+    card.append(header);
+    if (announcement.priority === 'important') addAnnouncementText(card, 'span', 'Important', 'important-chip');
+    addAnnouncementText(card, 'p', announcement.body, 'announcement-admin-message');
+    addAnnouncementText(card, 'p', `${announcement.status === 'scheduled' ? 'Starts' : 'Expires'} ${announcementDateLabel(announcement.status === 'scheduled' ? announcement.startsAt : announcement.expiresAt)}`, 'announcement-expiry');
+    addAnnouncementText(card, 'p', `Seen by ${announcement.seenCount} of ${announcement.totalEmployees}`, 'announcement-seen');
+    if (announcement.attachment) addAnnouncementText(card, 'p', `Attachment · ${announcement.attachment.name}`, 'announcement-expiry');
+    const actions = document.createElement('div');
+    actions.className = 'announcement-admin-actions';
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.className = 'button';
+    edit.textContent = 'Edit';
+    edit.addEventListener('click', () => openAnnouncementEditor(announcement));
+    actions.append(edit);
+    if (announcement.status !== 'ended') {
+      const end = document.createElement('button');
+      end.type = 'button';
+      end.className = 'button';
+      end.textContent = 'End now';
+      end.addEventListener('click', async () => {
+        if (!window.confirm(`End “${announcement.title}” now?`)) return;
+        try {
+          await api(`/api/admin/announcements/${encodeURIComponent(announcement.id)}`, requestOptions('PATCH', { endedAt: new Date().toISOString() }));
+          await refreshAnnouncementAdminList();
+        } catch (error) {
+          showToast(error.message);
+        }
+      });
+      actions.append(end);
+    }
+    card.append(actions);
+    list.append(card);
+  });
+}
+
+async function refreshAnnouncementAdminList() {
+  if (currentUser?.role !== 'admin') return;
+  const list = $('#announcementAdminList');
+  list.replaceChildren();
+  addAnnouncementText(list, 'p', 'Loading announcements…', 'empty-state');
+  try {
+    const result = await api('/api/admin/announcements');
+    announcementItems = result.announcements || [];
+    renderAnnouncementAdminList();
+  } catch (error) {
+    list.replaceChildren();
+    const message = addAnnouncementText(list, 'p', error.message, 'form-error');
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'text-button';
+    retry.textContent = 'Retry';
+    retry.addEventListener('click', refreshAnnouncementAdminList);
+    list.append(message, retry);
+  }
+}
+
+function updateAnnouncementPreview() {
+  $('#announcementBodyCounter').textContent = `${$('#announcementBody').value.length} / 1000`;
+  $('#announcementPreviewTitle').textContent = $('#announcementTitle').value || 'Announcement title';
+  $('#announcementPreviewBody').textContent = $('#announcementBody').value || 'Your message preview appears here.';
+  $('#announcementPreviewImportant').hidden = $('#announcementPriority').value !== 'important';
+  const duration = $('#announcementDuration').value;
+  $('#announcementUntilDate').hidden = duration !== 'until';
+  $('#announcementStartsAt').hidden = $('input[name="announcementStart"]:checked').value !== 'scheduled';
+  const file = selectedAnnouncementFile;
+  const filePreview = $('#announcementFilePreview');
+  filePreview.replaceChildren();
+  if (file) {
+    filePreview.hidden = false;
+    addAnnouncementText(filePreview, 'span', `${file.name} · ${formatNotificationBytes(file.size)}`);
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'text-button';
+    remove.textContent = 'Remove';
+    remove.addEventListener('click', () => {
+      selectedAnnouncementFile = null;
+      $('#announcementAttachment').value = '';
+      updateAnnouncementPreview();
+    });
+    filePreview.append(remove);
+  } else if (editingAnnouncementId) {
+    const current = announcementItems.find((item) => item.id === editingAnnouncementId)?.attachment;
+    if (current) {
+      filePreview.hidden = false;
+      addAnnouncementText(filePreview, 'span', removeAnnouncementAttachment
+        ? `Will remove: ${current.name}` : `Attached: ${current.name}`);
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'text-button';
+      remove.textContent = removeAnnouncementAttachment ? 'Undo' : 'Remove';
+      remove.addEventListener('click', () => {
+        removeAnnouncementAttachment = !removeAnnouncementAttachment;
+        updateAnnouncementPreview();
+      });
+      filePreview.append(remove);
+    } else {
+      filePreview.hidden = true;
+    }
+  } else {
+    filePreview.hidden = true;
+  }
+  const endText = duration === 'until' && $('#announcementUntilDate').value
+    ? `Until ${$('#announcementUntilDate').value} (IST)`
+    : `For ${duration === '30' ? '1 month' : `${duration} day${duration === '1' ? '' : 's'}`}`;
+  $('#announcementPreviewExpiry').textContent = endText;
+}
+
+function openAnnouncementEditor(announcement = null) {
+  editingAnnouncementId = announcement?.id || null;
+  selectedAnnouncementFile = null;
+  removeAnnouncementAttachment = false;
+  const form = $('#announcementEditorForm');
+  form.reset();
+  $('#announcementEditorTitle').textContent = announcement ? 'Edit announcement' : 'New announcement';
+  $('#announcementStartFields').hidden = Boolean(announcement);
+  $('#announcementPriority').disabled = Boolean(announcement);
+  $('#announcementEditorError').textContent = '';
+  $('#announcementAttachment').value = '';
+  $('#announcementUntilDate').value = '';
+  $('#announcementStartsAt').value = '';
+  if (announcement) {
+    $('#announcementTitle').value = announcement.title;
+    $('#announcementBody').value = announcement.body;
+    $('#announcementPriority').value = announcement.priority;
+    $('#announcementDuration').value = 'until';
+    const expiry = new Date(announcement.expiresAt);
+    $('#announcementUntilDate').value = dateKey(expiry);
+    initialAnnouncementExpiryDate = $('#announcementUntilDate').value;
+    const start = new Date(announcement.startsAt);
+    if (start > new Date()) {
+      $('input[name="announcementStart"][value="scheduled"]').checked = true;
+      const local = new Date(start.getTime() - start.getTimezoneOffset() * 60000);
+      $('#announcementStartsAt').value = local.toISOString().slice(0, 16);
+    } else {
+      $('input[name="announcementStart"][value="now"]').checked = true;
+    }
+  } else {
+    initialAnnouncementExpiryDate = '';
+  }
+  updateAnnouncementPreview();
+  $('#announcementEditorDialog').showModal();
+}
+
+async function publishAnnouncement(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  if (!form.reportValidity()) return;
+  const editing = Boolean(editingAnnouncementId);
+  const priority = $('#announcementPriority').value;
+  if (!editing && priority === 'important'
+    && !window.confirm('Publish this as an Important announcement? Employees will also see it as a popup after signing in.')) return;
+  const duration = $('#announcementDuration').value;
+  const startMode = $('input[name="announcementStart"]:checked').value;
+  const payload = {
+    title: $('#announcementTitle').value,
+    body: $('#announcementBody').value,
+  };
+  let expiresAt;
+  if (duration === 'until') {
+    if (!$('#announcementUntilDate').value) {
+      $('#announcementEditorError').textContent = 'Choose an end date.';
+      return;
+    }
+    const untilDate = $('#announcementUntilDate').value;
+    if (!editing) payload.untilDate = untilDate;
+    expiresAt = new Date(`${untilDate}T18:29:59.999Z`);
+  } else {
+    if (!editing) payload.durationDays = Number(duration);
+    const existing = editingAnnouncementId && announcementItems.find((item) => item.id === editingAnnouncementId);
+    const start = editing && existing ? new Date(existing.startsAt)
+      : startMode === 'scheduled' ? new Date($('#announcementStartsAt').value) : new Date();
+    expiresAt = new Date(start.getTime() + payload.durationDays * 86400000);
+  }
+  if (!editing && startMode === 'scheduled') {
+    if (!$('#announcementStartsAt').value) {
+      $('#announcementEditorError').textContent = 'Choose the scheduled start date and time.';
+      return;
+    }
+    payload.startsAt = new Date($('#announcementStartsAt').value).toISOString();
+  }
+  if (editing && (duration !== 'until' || $('#announcementUntilDate').value !== initialAnnouncementExpiryDate)) {
+    payload.expiresAt = expiresAt.toISOString();
+  }
+  else payload.priority = priority;
+  if (editing && removeAnnouncementAttachment && !selectedAnnouncementFile) payload.attachment = null;
+  const submit = form.querySelector('button[type="submit"]');
+  submit.disabled = true;
+  $('#announcementEditorError').textContent = '';
+  try {
+    let result;
+    if (editing) {
+      result = await api(`/api/admin/announcements/${encodeURIComponent(editingAnnouncementId)}`, requestOptions('PATCH', payload));
+    } else {
+      result = await api('/api/admin/announcements', requestOptions('POST', payload));
+      editingAnnouncementId = result.announcement.id;
+      announcementItems.push(result.announcement);
+    }
+    if (selectedAnnouncementFile) {
+      if (selectedAnnouncementFile.size > 2 * 1024 * 1024) throw new Error('Attachments must be 2 MB or smaller.');
+      const response = await fetch(`/api/admin/announcements/${encodeURIComponent(result.announcement.id)}/attachment`, {
+        method: 'PUT',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': selectedAnnouncementFile.type || 'application/octet-stream',
+          'X-File-Name': selectedAnnouncementFile.name,
+        },
+        body: selectedAnnouncementFile,
+      });
+      const attachmentResult = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(attachmentResult.error || 'Attachment could not be uploaded.');
+    }
+    $('#announcementEditorDialog').close();
+    await refreshAnnouncementAdminList();
+    showToast(editing ? 'Announcement updated.' : 'Announcement published.');
+  } catch (error) {
+    $('#announcementEditorError').textContent = error.message;
+  } finally {
+    submit.disabled = false;
+  }
 }
 
 function addTileLayer(map, container) {
@@ -3014,6 +3516,7 @@ function openPasswordChangeDialog() {
       }));
       currentUser = result.user;
       render();
+      if (freshSignInPending && $('#appRoot').hidden) await openWorkspace();
       showToast('Your password has been updated.');
       return true;
     },
@@ -3439,6 +3942,59 @@ function attachEvents() {
     $('#bootScreen').hidden = false;
     window.location.reload();
   });
+  $('#notificationBell').addEventListener('click', toggleNotificationPanel);
+  $('#mobileMoreButton').addEventListener('click', () => $('#mobileMoreSheet').showModal());
+  $('#closeMobileMoreSheet').addEventListener('click', () => $('#mobileMoreSheet').close());
+  $('#mobileAnnouncementsLink').addEventListener('click', () => {
+    $('#mobileMoreSheet').close();
+    setPage('announcements');
+  });
+  $('#markAllNotificationsRead').addEventListener('click', async () => {
+    try {
+      await api('/api/notifications/read-all', requestOptions('POST', {}));
+      await refreshNotifications();
+    } catch (error) {
+      showToast(error.message);
+    }
+  });
+  document.addEventListener('click', (event) => {
+    if (!$('#notificationsPanel').hidden
+      && !$('#notificationsPanel').contains(event.target)
+      && !$('#notificationBell').contains(event.target)) closeNotificationPanel();
+  });
+  $('#newAnnouncementButton').addEventListener('click', () => openAnnouncementEditor());
+  $('#announcementEditorForm').addEventListener('submit', publishAnnouncement);
+  $('#closeAnnouncementEditor').addEventListener('click', () => $('#announcementEditorDialog').close());
+  $('#cancelAnnouncementEditor').addEventListener('click', () => $('#announcementEditorDialog').close());
+  $('#announcementEditorDialog').addEventListener('close', () => {
+    editingAnnouncementId = null;
+    selectedAnnouncementFile = null;
+    removeAnnouncementAttachment = false;
+  });
+  ['announcementTitle', 'announcementBody', 'announcementPriority', 'announcementDuration', 'announcementUntilDate', 'announcementStartsAt']
+    .forEach((id) => $(`#${id}`).addEventListener('input', updateAnnouncementPreview));
+  $$('input[name="announcementStart"]').forEach((radio) => radio.addEventListener('change', updateAnnouncementPreview));
+  $('#announcementAttachment').addEventListener('change', (event) => {
+    const file = event.currentTarget.files[0] || null;
+    if (file && file.size > 2 * 1024 * 1024) {
+      event.currentTarget.value = '';
+      selectedAnnouncementFile = null;
+      $('#announcementEditorError').textContent = 'Attachments must be 2 MB or smaller.';
+    } else {
+      selectedAnnouncementFile = file;
+      $('#announcementEditorError').textContent = '';
+    }
+    updateAnnouncementPreview();
+  });
+  $$('.announcement-tab').forEach((tab) => tab.addEventListener('click', () => {
+    announcementStatusTab = tab.dataset.announcementStatus;
+    $$('.announcement-tab').forEach((item) => {
+      const active = item === tab;
+      item.classList.toggle('active', active);
+      item.setAttribute('aria-selected', String(active));
+    });
+    renderAnnouncementAdminList();
+  }));
   $('#toggleLoginPassword').addEventListener('click', () => {
     setLoginPasswordVisibility($('#loginPassword').type === 'password');
   });
@@ -3763,9 +4319,15 @@ function attachEvents() {
   $('#exportAllButton').addEventListener('click', exportCsv);
   $('#menuButton').addEventListener('click', toggleNavigation);
   window.addEventListener('resize', syncNavigationButton);
-  window.addEventListener('focus', checkWorkspaceForUpdates);
+  window.addEventListener('focus', () => {
+    checkWorkspaceForUpdates();
+    if (currentUser?.role === 'employee') void refreshNotifications({ silentError: true });
+  });
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) checkWorkspaceForUpdates();
+    if (!document.hidden) {
+      checkWorkspaceForUpdates();
+      if (currentUser?.role === 'employee') void refreshNotifications({ silentError: true });
+    }
   });
   $('#sidebarBackdrop').addEventListener('click', () => {
     setSidebarOpen(false);
