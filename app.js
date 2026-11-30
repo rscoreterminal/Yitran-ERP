@@ -2778,6 +2778,7 @@ function renderProfileCompletionAdmin() {
     avatar.className = 'person-avatar';
     setAvatarContent(avatar, { name: employee.name, profilePicture: employee.profilePicture, role: 'employee' });
     const copy = document.createElement('span');
+    copy.className = 'profile-completion-copy';
     addProfileText(copy, 'strong', employee.name);
     addProfileText(copy, 'small', `${employee.employeeId} · ${employee.employmentStatus}`);
     if (employee.dueAt) {
@@ -2801,6 +2802,7 @@ async function refreshProfileCompletionAdmin() {
     employeeDetailsAdminData = await api('/api/admin/profile-completion');
     renderProfileCompletionAdmin();
     if (employeeDetailsAdminEmployeeId) await loadAdminEmployeeDetails(employeeDetailsAdminEmployeeId, { quiet: true });
+    else renderAdminEmployeeDetails();
   } catch (error) {
     showToast(error.message);
   }
@@ -2842,7 +2844,21 @@ function renderAdminEmployeeDetails() {
   const root = $('#profileCompletionDetail');
   root.replaceChildren();
   if (!data) {
-    addProfileText(root, 'p', 'Choose an employee to review their details.', 'empty-state');
+    const empty = document.createElement('div');
+    empty.className = 'employee-details-empty';
+    const icon = document.createElement('span');
+    icon.className = 'employee-details-empty-icon';
+    icon.setAttribute('aria-hidden', 'true');
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.classList.add('icon');
+    const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+    use.setAttribute('href', '#i-shield-check');
+    svg.append(use);
+    icon.append(svg);
+    empty.append(icon);
+    addProfileText(empty, 'h2', 'Select an employee');
+    addProfileText(empty, 'p', 'Choose someone from the list to review their details, documents, and completion status.');
+    root.append(empty);
     return;
   }
   const employee = data.employee;
@@ -2860,25 +2876,30 @@ function renderAdminEmployeeDetails() {
   if (employee.endDate) addProfileText(root, 'p', `Last working day: ${displayDate(employee.endDate)}${employeeTenure(employee) ? ` · Tenure ${employeeTenure(employee)}` : ''}`, 'muted');
   const actions = document.createElement('div');
   actions.className = 'profile-detail-actions';
-  const addAction = (label, action) => {
+  const addAction = (label, action, primary = false) => {
     const button = document.createElement('button');
     button.type = 'button';
-    button.className = 'button';
+    button.className = primary ? 'button primary' : 'button';
     button.textContent = label;
     button.addEventListener('click', action);
     actions.append(button);
   };
-  addAction('Remind', () => { void sendProfileReminder([employee.id]); });
-  addAction('Extend', () => openProfileDeadlineExtension(employee.id));
-  if (data.status === 'submitted') addAction('Unlock', () => openProfileUnlock(employee.id));
-  addAction('Edit all', () => openAdminDetailsEditor(['dateOfBirth', 'bloodGroup', 'joiningDate', 'aadhaarNumber']));
+  if (data.status !== 'submitted' && employee.active) {
+    addAction('Send reminder', () => { void sendProfileReminder([employee.id]); });
+    if (data.dueAt) addAction('Extend deadline', () => openProfileDeadlineExtension(employee.id));
+  }
+  if (data.status === 'submitted') addAction('Unlock editing', () => openProfileUnlock(employee.id));
+  addAction('Edit details', () => openAdminDetailsEditor(['dateOfBirth', 'bloodGroup', 'joiningDate', 'aadhaarNumber']), true);
   addAction('Edit employee', () => editEmployee(employee.id));
   root.append(actions);
   const tabs = document.createElement('div');
   tabs.className = 'profile-admin-tabs';
+  tabs.setAttribute('role', 'tablist');
+  tabs.setAttribute('aria-label', 'Employee detail sections');
   ['details', 'documents', 'employment', 'activity'].forEach((tabName) => {
     const button = document.createElement('button');
     button.type = 'button';
+    button.setAttribute('role', 'tab');
     button.textContent = tabName[0].toUpperCase() + tabName.slice(1);
     button.classList.toggle('active', employeeDetailsAdminTab === tabName);
     button.setAttribute('aria-selected', String(employeeDetailsAdminTab === tabName));
@@ -2910,7 +2931,11 @@ function renderAdminDetailsTab(container, data) {
   grid.className = 'employee-details-fields';
   definitions.forEach(([key, label, value]) => {
     const row = document.createElement('div');
-    const name = addProfileText(row, 'span', label);
+    row.className = 'profile-admin-field';
+    const heading = document.createElement('div');
+    heading.className = 'profile-admin-field-heading';
+    addProfileText(heading, 'span', label);
+    row.append(heading);
     const displayValue = key.endsWith('Date') && value ? displayDate(value) : value || 'Not provided';
     addProfileText(row, 'strong', displayValue);
     const edit = document.createElement('button');
@@ -2919,7 +2944,7 @@ function renderAdminDetailsTab(container, data) {
     edit.textContent = 'Edit';
     edit.setAttribute('aria-label', `Edit ${label}`);
     edit.addEventListener('click', () => openAdminDetailsEditor([key]));
-    row.append(name, edit);
+    heading.append(edit);
     grid.append(row);
   });
   container.append(grid);
@@ -3368,7 +3393,7 @@ function setPage(pageId) {
   })[pageId] || 'Workspace';
   setSidebarOpen(false);
   if (returnFocusToMenu) $('#menuButton').focus();
-  window.scrollTo({ top: 0, behavior: 'smooth' });
+  window.scrollTo(0, 0);
   if (pageId === 'locations') openLocationsPage();
   if (pageId === 'announcements') refreshAnnouncementAdminList();
   if (pageId === 'employeeDetails') void refreshProfileCompletionAdmin();

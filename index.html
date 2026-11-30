@@ -347,8 +347,19 @@
               <article><span>Completed</span><strong id="profileCompletedCount">0</strong></article><article><span>In progress</span><strong id="profileInProgressCount">0</strong></article><article><span>Not started</span><strong id="profileNotStartedCount">0</strong></article><article><span>Overdue</span><strong id="profileOverdueCount">0</strong></article>
             </div>
             <div class="employee-details-admin-layout">
-              <section class="panel employee-details-directory"><div class="employee-details-filter-row"><input class="input" id="profileCompletionSearch" type="search" aria-label="Search employees" placeholder="Search employee name or ID"><div class="profile-completion-filters" role="group" aria-label="Filter employee details"><button class="active" type="button" data-profile-filter="all">All</button><button type="button" data-profile-filter="not_started">Not started</button><button type="button" data-profile-filter="draft">In progress</button><button type="button" data-profile-filter="submitted">Completed</button><button type="button" data-profile-filter="overdue">Overdue</button><button type="button" data-profile-filter="ended">Ended</button></div></div><div class="profile-completion-employee-list" id="profileCompletionEmployeeList"></div></section>
-              <section class="panel employee-details-admin-content" id="profileCompletionDetail"><p class="empty-state">Choose an employee to review their details.</p></section>
+              <section class="panel employee-details-directory">
+                <header class="employee-details-directory-heading"><h2>Employees</h2><p>Select a record to review its details.</p></header>
+                <div class="employee-details-filter-row">
+                  <input class="input" id="profileCompletionSearch" type="search" aria-label="Search employees" placeholder="Search employee name or ID">
+                  <div class="profile-completion-filters" role="group" aria-label="Filter employee details">
+                    <button class="active" type="button" data-profile-filter="all">All</button><button type="button" data-profile-filter="not_started">Not started</button><button type="button" data-profile-filter="draft">In progress</button><button type="button" data-profile-filter="submitted">Completed</button><button type="button" data-profile-filter="overdue">Overdue</button><button type="button" data-profile-filter="ended">Ended</button>
+                  </div>
+                </div>
+                <div class="profile-completion-employee-list" id="profileCompletionEmployeeList"></div>
+              </section>
+              <section class="panel employee-details-admin-content" id="profileCompletionDetail">
+                <div class="employee-details-empty"><span class="employee-details-empty-icon" aria-hidden="true"><svg class="icon"><use href="#i-shield-check"></use></svg></span><h2>Select an employee</h2><p>Choose someone from the list to review their details, documents, and completion status.</p></div>
+              </section>
             </div>
           </section>
 
