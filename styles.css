@@ -265,7 +265,7 @@ h1 { margin-bottom: 0; font: 700 32px var(--font-heading); letter-spacing: -1.3p
 .employee-profile-details { display: grid; gap: 4px; min-width: 180px; }
 .employee-profile-details strong { color: var(--text); font-size: 12px; }
 .employee-profile-details small { color: var(--muted); font-size: 10px; font-weight: 400; line-height: 1.4; overflow-wrap: anywhere; }
-.employee-history-dialog { display: flex; width: min(980px, calc(100% - 28px)); height: min(88vh, 820px); height: min(88dvh, 820px); max-height: calc(100vh - 28px); max-height: calc(100dvh - 28px); overflow: hidden; padding: 0; }
+#formDialog.employee-history-dialog { display: flex; width: min(980px, calc(100% - 28px)); height: min(88vh, 820px); height: min(88dvh, 820px); max-height: calc(100vh - 28px); max-height: calc(100dvh - 28px); overflow: hidden; padding: 0; }
 .employee-history-dialog #formDialogContent { display: flex; width: 100%; height: 100%; min-height: 0; flex-direction: column; overflow: hidden; }
 .employee-history-header { display: flex; flex: 0 0 auto; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 22px 26px 16px; border-bottom: 1px solid var(--border2); }
 .employee-history-header h2 { margin: 2px 0 4px; }
@@ -278,7 +278,7 @@ h1 { margin-bottom: 0; font: 700 32px var(--font-heading); letter-spacing: -1.3p
 .employee-history-day-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .employee-history-day-heading div { display: grid; gap: 3px; }
 .employee-history-day-heading span { color: var(--muted); font-size: 9px; font-weight: 800; letter-spacing: .06em; }
-.employee-history-punches { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.employee-history-punches { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 12px; }
 .employee-history-punch { display: grid; min-width: 0; gap: 10px; padding: 12px; border: 1px solid var(--border2); border-radius: 12px; background: var(--surface-2); }
 .employee-history-punch-empty { align-content: center; min-height: 190px; text-align: center; color: var(--muted); }
 .employee-history-punch-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
@@ -286,7 +286,7 @@ h1 { margin-bottom: 0; font: 700 32px var(--font-heading); letter-spacing: -1.3p
 .employee-history-punch-heading span { color: var(--muted); font-size: 11px; }
 .employee-history-photo { width: 100%; max-height: 230px; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 9px; background: #edf2ef; }
 .employee-history-photo-empty { display: grid; place-items: center; color: var(--muted); font-size: 12px; }
-.employee-history-details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px 12px; }
+.employee-history-details { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 9px 12px; }
 .employee-history-details div { display: grid; min-width: 0; gap: 3px; }
 .employee-history-details span { color: var(--muted); font-size: 10px; }
 .employee-history-details strong { font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
@@ -632,7 +632,7 @@ td.name { font-weight: 600; }
   .profile-picture-crop-controls input[type="range"] { width: calc(100% - 4px); min-width: 0; max-width: 100%; min-height: 38px; }
   .profile-picture-crop-controls .text-button { grid-column: 1 / -1; min-height: 44px; padding-inline: 14px; border: 1px solid var(--border2); border-radius: var(--radius2); background: var(--surface2); }
   .profile-picture-dialog .dialog-actions { margin-top: 2px; }
-  .employee-history-dialog { width: calc(100% - 20px); height: min(88vh, 820px); height: min(88dvh, 820px); max-height: calc(100vh - 20px); max-height: calc(100dvh - 20px); }
+  #formDialog.employee-history-dialog { width: calc(100% - 20px); height: min(88vh, 820px); height: min(88dvh, 820px); max-height: calc(100vh - 20px); max-height: calc(100dvh - 20px); }
   .employee-history-header { padding: 18px 18px 12px; }
   .employee-history-body { padding: 12px 12px 18px; }
   .employee-history-footer { padding: 10px 18px 14px; }

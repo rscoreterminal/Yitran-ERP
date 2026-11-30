@@ -1556,7 +1556,7 @@ function historyPunchCard(label, punch) {
   }
   const state = punchState(punch);
   const fieldActivityLabel = state.mode === 'field' ? fieldActivityShortLabel(punch) : '';
-  const statusLabel = `${state.mode === 'field' ? 'Field' : 'Office'} / ${state.reviewStatus[0].toUpperCase()}${state.reviewStatus.slice(1)}${fieldActivityLabel ? ` · ${fieldActivityLabel}` : ''}`;
+  const statusLabel = `${state.mode === 'field' ? 'Field' : 'Office'} / ${state.reviewStatus[0].toUpperCase()}${state.reviewStatus.slice(1)}`;
   const hasCoordinates = Number.isFinite(punch.latitude) && Number.isFinite(punch.longitude);
   const coordinateLink = hasCoordinates
     ? `<a class="employee-history-map-link" href="https://www.google.com/maps?q=${encodeURIComponent(`${punch.latitude},${punch.longitude}`)}" target="_blank" rel="noopener noreferrer">${punch.latitude.toFixed(6)}, ${punch.longitude.toFixed(6)}</a>`
