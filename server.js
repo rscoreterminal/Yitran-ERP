@@ -3418,6 +3418,7 @@ async function handleApiInternal(request, response, url) {
 
 const STATIC_ALLOWED = new Set([
   'index.html', 'styles.css', 'app.js', 'theme-init.js', 'boot.js', 'holiday-lists.js', 'employee-details-shared.js',
+  'daily-quotes.js', 'ui-enhancements.js',
   'manifest.webmanifest', 'sw.js', 'offline.html',
   'assets/yitran-logo-light.png', 'assets/yitran-logo-dark.png', 'assets/yitran-favicon.png',
   'assets/icons/icon-192.png', 'assets/icons/icon-512.png',

@@ -1826,3 +1826,50 @@ td.name { color: var(--text); font-weight: 700; }
 @media (max-width: 1000px) {
   .employee-details-admin-layout { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Overview redesign v2 */
+#appRoot.overview-active .today-label { display: none; }
+.daily-quote {
+  width: fit-content;
+  max-width: min(680px, 100%);
+  margin: -10px 0 22px;
+  padding: 10px 14px;
+  border: 1px solid var(--border2);
+  border-left: 3px solid var(--blue);
+  border-radius: 0 var(--radius2) var(--radius2) 0;
+  background: color-mix(in srgb, var(--blue) 5%, var(--surface));
+  color: var(--text2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.location-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: 13px;
+  line-height: 1.5;
+}
+#locationStatus.location-status-office { color: var(--ok); }
+#locationStatus.location-status-outside { color: var(--warn); }
+#locationStatus.location-status-neutral { color: var(--muted); }
+.location-status-help {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 6px;
+  border: 0;
+  background: transparent;
+  color: var(--blue);
+  font-size: 12px;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.location-status-hint {
+  flex-basis: 100%;
+  color: var(--muted);
+  font-size: 12px;
+}

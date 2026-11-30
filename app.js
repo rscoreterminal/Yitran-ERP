@@ -329,10 +329,22 @@ function punchCellHtml(punch) {
   </div>`;
 }
 
-function formatOfficeAreas(items) {
-  if (!items.length) return 'No active office locations are configured. You may submit field attendance for administrator review.';
-  const areaNames = items.map((item) => `${item.name} (${item.radiusMeters} m)`).join(', ');
-  return `Approved office areas: ${areaNames}. Outside these areas, you may submit field attendance for review.`;
+function setEmployeeLocationStatus(state) {
+  const status = $('#locationStatus');
+  const messages = {
+    office: "You're at the office",
+    outside: "You're outside the office. You can still sign in; it will go for review.",
+    unknown: 'Turn on location to sign in.',
+  };
+  status.classList.remove('location-status-office', 'location-status-outside', 'location-status-neutral');
+  status.classList.add(state === 'office' ? 'location-status-office'
+    : state === 'outside' ? 'location-status-outside' : 'location-status-neutral');
+  $('#locationStatusCopy').textContent = messages[state] || messages.unknown;
+  const helpButton = $('#locationStatusHelp');
+  const helpHint = $('#locationStatusHint');
+  helpButton.hidden = state !== 'unknown';
+  helpButton.setAttribute('aria-expanded', 'false');
+  helpHint.hidden = true;
 }
 
 function updatePendingBadge(count = pendingReviewCount) {
@@ -820,12 +832,11 @@ async function openWorkspaceShell() {
   $('#attendancePageDescription').textContent = admin
     ? 'Review check-in and check-out activity across your team.'
     : 'Review your own check-in and check-out times.';
-  $('#overviewTitle').textContent = admin ? 'Attendance overview' : 'Your attendance';
   $('#overviewDescription').textContent = admin
-    ? 'Monitor daily attendance and key team activity.'
+    ? "Here's how the team is doing today."
     : 'Record your attendance and keep track of your workday.';
   $('#signedInEmployee').textContent = currentUser.name;
-  $('#locationStatus').textContent = `${formatOfficeAreas(locations)} Enable location access when prompted to record attendance.`;
+  setEmployeeLocationStatus('unknown');
   updateDateLabels();
   render();
   updateInstallExperience();
@@ -892,6 +903,15 @@ function updateDateLabels() {
   $('#todayLabel').textContent = now.toLocaleDateString('en-IN', {
     timeZone: 'Asia/Kolkata', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
   }).toUpperCase();
+  if (currentUser) {
+    const hour = Number(new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata', hour: 'numeric', hourCycle: 'h23',
+    }).format(now));
+    const greeting = hour >= 5 && hour < 12 ? 'Good morning'
+      : hour >= 12 && hour < 17 ? 'Good afternoon' : 'Good evening';
+    const firstName = currentUser.name.trim().split(/\s+/)[0] || currentUser.name;
+    $('#overviewTitle').textContent = `${greeting}, ${firstName}`;
+  }
   if (attendanceTodayKey && today !== attendanceTodayKey) {
     const previousToday = attendanceTodayKey;
     attendanceTodayKey = today;
@@ -3366,6 +3386,7 @@ function setPage(pageId) {
   const returnFocusToMenu = window.matchMedia('(max-width: 760px)').matches
     && $('#sidebar').classList.contains('open');
   const previousPage = $('.page.active')?.id;
+  $('#appRoot').classList.toggle('overview-active', pageId === 'overview');
   if (previousPage !== pageId) {
     if (previousPage === 'locations') {
       hideLocationEditor();
@@ -4323,6 +4344,7 @@ function requestAttendanceLocation() {
     updateTakePhotoAvailability();
   }).catch((error) => {
     if (cameraLocationPromise !== locationPromise) return;
+    setEmployeeLocationStatus('unknown');
     cameraLocationReady = false;
     cameraLocationError = error.message;
     retryButton.hidden = false;
@@ -4486,11 +4508,13 @@ async function submitAttendancePhoto() {
     }));
     records = records.filter((record) => !(record.employeeId === result.record.employeeId && record.date === result.record.date));
     records.push(result.record);
+    setEmployeeLocationStatus('office');
     cameraDialog.close();
     render();
     showToast(`${action === 'check-in' ? 'Check-in' : 'Check-out'} recorded at ${result.record[action === 'check-in' ? 'checkIn' : 'checkOut'].time}.`);
   } catch (error) {
     if (error.payload?.code === 'OUTSIDE_BOUNDARY' && capturedLocation) {
+      setEmployeeLocationStatus('outside');
       pendingFieldSubmission = {
         action,
         photo: pendingPhoto,
@@ -4568,6 +4592,7 @@ async function submitFieldAttendance(event) {
     }));
     records = records.filter((record) => !(record.employeeId === result.record.employeeId && record.date === result.record.date));
     records.push(result.record);
+    setEmployeeLocationStatus('outside');
     $('#fieldAttendanceDialog').close();
     render();
     showToast('Field attendance submitted for review.');
@@ -5317,6 +5342,12 @@ function attachEvents() {
       return;
     }
     beginCameraAction(action);
+  });
+  $('#locationStatusHelp').addEventListener('click', () => {
+    const hint = $('#locationStatusHint');
+    const expanded = $('#locationStatusHelp').getAttribute('aria-expanded') === 'true';
+    hint.hidden = expanded;
+    $('#locationStatusHelp').setAttribute('aria-expanded', String(!expanded));
   });
   $('#takePhotoButton').addEventListener('click', takeLivePhoto);
   $('#retryLocationButton').addEventListener('click', requestAttendanceLocation);

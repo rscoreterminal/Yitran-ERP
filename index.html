@@ -21,6 +21,8 @@
     <script src="{{holiday-lists.js}}" defer></script>
     <script src="{{employee-details-shared.js}}" defer></script>
     <script src="{{app.js}}" defer></script>
+    <script src="{{daily-quotes.js}}" defer></script>
+    <script src="{{ui-enhancements.js}}" defer></script>
   </head>
   <body>
     <section class="boot-screen" id="bootScreen" aria-label="Loading Yitran ERP">
@@ -197,7 +199,8 @@
 
         <div class="content-area">
           <section class="page active" id="overview">
-            <div class="page-heading"><div><p class="eyebrow" id="todayLabel"></p><h1 id="overviewTitle">Attendance overview</h1><p class="subheading" id="overviewDescription">A clear view of today’s attendance and team activity.</p></div><button class="button" id="exportButton" title="Exports all attendance records available to you; when Range is active, exports only that range."><svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg> Export report</button></div>
+            <div class="page-heading"><div><p class="eyebrow" id="todayLabel"></p><h1 id="overviewTitle">Attendance overview</h1><p class="subheading" id="overviewDescription">A clear view of today’s attendance and team activity.</p></div><button class="button admin-only" id="exportButton" title="Exports all attendance records available to you; when Range is active, exports only that range."><svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg> Export report</button></div>
+            <div class="daily-quote" id="dailyQuote" aria-label="Daily encouragement"></div>
             <button class="profile-deadline-banner employee-only" id="profileDeadlineBanner" type="button" hidden><span>Complete your details</span><strong id="homeProfileDeadlineCountdown"></strong></button>
             <div class="stats-grid">
               <article class="stat-card stat-card-primary" role="link" tabindex="0" data-open-page="attendance" aria-label="View attendance for employees present today"><div class="stat-label">Present today <span class="stat-icon"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></span></div><strong class="stat-value" id="presentCount">0</strong><small>Employees with a recorded check-in</small></article>
@@ -217,7 +220,11 @@
                   <div class="panel-heading"><div><h2>Record attendance</h2><p>A live photo is required for check-in and check-out.</p></div><span class="live-badge"><i></i> Live</span></div>
                   <div class="panel-body">
                     <p class="signed-in-employee" id="signedInEmployee"></p>
-                    <div class="location-status" id="locationStatus">Attendance locations and options will appear after you sign in.</div>
+                    <div class="location-status location-status-neutral" id="locationStatus">
+                      <span class="location-status-copy" id="locationStatusCopy">Turn on location to sign in.</span>
+                      <button class="location-status-help" id="locationStatusHelp" type="button" aria-expanded="false" aria-controls="locationStatusHint">How?</button>
+                      <span class="location-status-hint" id="locationStatusHint" hidden>Allow location access for this site in your browser, then try again.</span>
+                    </div>
                     <div class="shift-status" id="shiftStatus"></div>
 
                     <div class="shift-times">

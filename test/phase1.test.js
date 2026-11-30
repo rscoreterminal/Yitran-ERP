@@ -1611,8 +1611,9 @@ test('local UI and Leaflet assets are served with the required CSP', async (t) =
       identityBytes,
     );
 
-    for (const assetPath of ['/boot.js', '/app.js', '/styles.css']) {
+    for (const assetPath of ['/boot.js', '/app.js', '/styles.css', '/daily-quotes.js', '/ui-enhancements.js']) {
       const asset = await fetch(`${app.baseUrl}${assetPath}`, { headers: { 'Accept-Encoding': 'identity' } });
+      assert.equal(asset.status, 200);
       const source = await asset.text();
       assert.doesNotMatch(source, /\{\{[^}]*\}\}/);
     }
