@@ -73,6 +73,19 @@ test('Overview quotes are original, personalized, and only rotate on fresh sign-
   assert.notEqual(quoteText.textContent, `Ravi, ${quotes[0]}`);
 });
 
+test('captured selfie preview is not flipped a second time after capture', () => {
+  const styles = fs.readFileSync(path.join(ROOT, 'styles.css'), 'utf8');
+  const videoRule = styles.match(/^\s*\.camera-frame video\s*\{([^}]*)\}/m);
+  const sharedRule = styles.match(/\.camera-frame video,\s*\.camera-frame img\s*\{([^}]*)\}/);
+  const imageRule = styles.match(/^\s*\.camera-frame img\s*\{([^}]*)\}/m);
+
+  assert.ok(videoRule);
+  assert.ok(sharedRule);
+  assert.match(videoRule[1], /transform:\s*scaleX\(-1\)/);
+  assert.doesNotMatch(sharedRule[1], /transform/);
+  assert.equal(imageRule, null);
+});
+
 async function unusedPort() {
   const listener = net.createServer();
   await new Promise((resolve, reject) => {

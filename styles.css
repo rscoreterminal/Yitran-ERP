@@ -477,7 +477,6 @@ td.name { font-weight: 600; }
 .camera-frame { position: relative; display: grid; min-height: 280px; margin-top: 19px; overflow: hidden; place-items: center; border-radius: 13px; background: #17221d; }
 .camera-frame video, .camera-frame img { width: 100%; max-height: 58vh; object-fit: cover; }
 .camera-frame video { transform: scaleX(-1); }
-.camera-frame img { transform: scaleX(-1); }
 .camera-placeholder { position: absolute; display: grid; justify-items: center; gap: 8px; color: #fff; text-align: center; }
 .camera-placeholder span { font-size: 30px; }
 .camera-placeholder small { color: #c7d0ca; }
