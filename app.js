@@ -51,6 +51,8 @@ let pendingPhoto = '';
 let attendanceSubmitting = false;
 let cameraLocationPromise = null;
 let cameraLocationReady = false;
+let cameraLocationError = '';
+let cameraDeviceError = '';
 let pendingFieldSubmission = null;
 let fieldAttendanceSending = false;
 let reviewTarget = null;
@@ -2636,12 +2638,96 @@ function currentLocation() {
         longitude: position.coords.longitude,
         accuracy: position.coords.accuracy,
       }),
-      (error) => reject(new Error(error.code === error.PERMISSION_DENIED
-        ? 'Allow location access in your browser to record attendance.'
-        : 'Could not read your location. Check that location services are on and try again.')),
+      (error) => {
+        const isAndroid = /Android/i.test(navigator.userAgent);
+        const message = error.code === error.PERMISSION_DENIED
+          ? isAndroid
+            ? 'Location permission was blocked. Close floating bubbles or overlays from other apps, allow location for this site in your browser settings, then tap Retry location.'
+            : 'Location permission was blocked. Allow location for this site in your browser settings, then tap Retry location.'
+          : error.code === error.TIMEOUT
+            ? 'The location request timed out. Check that device Location is on, then tap Retry location.'
+            : 'Your location is unavailable. Check device Location and GPS. If Android blocks the permission prompt, close floating bubbles or overlays, then retry.';
+        const locationError = new Error(message);
+        locationError.code = error.code;
+        reject(locationError);
+      },
       { enableHighAccuracy: true, maximumAge: 0, timeout: 15_000 },
     );
   });
+}
+
+function updateCameraPermissionErrors() {
+  $('#cameraError').textContent = [cameraDeviceError, cameraLocationError].filter(Boolean).join(' ');
+}
+
+function requestAttendanceLocation() {
+  const retryButton = $('#retryLocationButton');
+  retryButton.disabled = true;
+  cameraLocationError = '';
+  updateCameraPermissionErrors();
+  const locationPromise = currentLocation();
+  cameraLocationPromise = locationPromise;
+  cameraLocationReady = false;
+  updateTakePhotoAvailability();
+  locationPromise.then(() => {
+    if (cameraLocationPromise !== locationPromise) return;
+    cameraLocationReady = true;
+    cameraLocationError = '';
+    retryButton.hidden = true;
+    retryButton.disabled = false;
+    updateCameraPermissionErrors();
+    updateTakePhotoAvailability();
+  }).catch((error) => {
+    if (cameraLocationPromise !== locationPromise) return;
+    cameraLocationReady = false;
+    cameraLocationError = error.message;
+    retryButton.hidden = false;
+    retryButton.disabled = false;
+    updateCameraPermissionErrors();
+    updateTakePhotoAvailability();
+  });
+  return locationPromise;
+}
+
+async function requestCameraPreview() {
+  const retryButton = $('#retryCameraButton');
+  if (!navigator.mediaDevices?.getUserMedia) {
+    cameraDeviceError = 'Camera access requires HTTPS or localhost.';
+    retryButton.hidden = true;
+    updateCameraPermissionErrors();
+    $('#cameraStatus').textContent = 'Camera access is unavailable in this browser.';
+    updateTakePhotoAvailability();
+    return;
+  }
+  retryButton.disabled = true;
+  try {
+    cameraStream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 960 } },
+    });
+    cameraVideo.srcObject = cameraStream;
+    cameraVideo.hidden = false;
+    cameraPlaceholder.hidden = true;
+    await cameraVideo.play();
+    cameraDeviceError = '';
+    retryButton.hidden = true;
+  } catch (error) {
+    console.error('Camera access failed.', error);
+    stopCamera();
+    cameraVideo.hidden = true;
+    cameraPlaceholder.hidden = false;
+    const isAndroid = /Android/i.test(navigator.userAgent);
+    cameraDeviceError = error.name === 'NotAllowedError'
+      ? isAndroid
+        ? 'Camera permission was blocked. Close floating bubbles or overlays from other apps, allow camera for this site in your browser settings, then tap Retry camera.'
+        : 'Camera permission was blocked. Allow camera for this site in your browser settings, then tap Retry camera.'
+      : 'The camera could not be opened. Check that it is available and not in use by another app, then tap Retry camera.';
+    retryButton.hidden = false;
+  } finally {
+    retryButton.disabled = false;
+    updateCameraPermissionErrors();
+    updateTakePhotoAvailability();
+  }
 }
 
 async function beginCameraAction(action) {
@@ -2652,43 +2738,11 @@ async function beginCameraAction(action) {
   $('#cameraTitle').textContent = isCheckIn ? 'Record your check-in' : 'Record your check-out';
   $('#cameraDescription').textContent = 'Take a live photo at your current work location.';
   if (!cameraDialog.open) cameraDialog.showModal();
-  cameraLocationReady = false;
+  cameraDeviceError = '';
   $('#cameraStatus').textContent = 'Waiting for camera and location access…';
-  $('#cameraError').textContent = '';
-  const locationPromise = currentLocation();
-  cameraLocationPromise = locationPromise;
-  locationPromise.then(() => {
-    if (cameraLocationPromise !== locationPromise) return;
-    cameraLocationReady = true;
-    updateTakePhotoAvailability();
-  }).catch((error) => {
-    if (cameraLocationPromise !== locationPromise) return;
-    cameraLocationReady = false;
-    $('#cameraError').textContent = error.message;
-    updateTakePhotoAvailability();
-  });
-  if (!navigator.mediaDevices?.getUserMedia) {
-    $('#cameraError').textContent = 'Camera access requires HTTPS or localhost.';
-    $('#cameraStatus').textContent = 'Camera access is unavailable in this browser.';
-    return;
-  }
-  try {
-    cameraStream = await navigator.mediaDevices.getUserMedia({
-      audio: false,
-      video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 960 } },
-    });
-    cameraVideo.srcObject = cameraStream;
-    cameraVideo.hidden = false;
-    cameraPlaceholder.hidden = true;
-    await cameraVideo.play();
-    updateTakePhotoAvailability();
-  } catch (error) {
-    console.error('Camera access failed.', error);
-    $('#cameraError').textContent = error.name === 'NotAllowedError'
-      ? 'Camera access was denied. Update your browser permissions and try again.'
-      : 'The camera could not be opened. Check that it is available and not in use by another app.';
-    updateTakePhotoAvailability();
-  }
+  updateCameraPermissionErrors();
+  requestAttendanceLocation();
+  await requestCameraPreview();
 }
 
 function updateTakePhotoAvailability() {
@@ -2696,11 +2750,17 @@ function updateTakePhotoAvailability() {
   $('#takePhotoButton').disabled = !cameraReady || !cameraLocationReady;
   $('#cameraStatus').textContent = cameraReady && cameraLocationReady
     ? 'Camera and location are ready. Take your photo at the work site.'
-    : cameraReady
-      ? 'Camera ready. Waiting for location access…'
-      : cameraLocationReady
-        ? 'Location ready. Starting the camera preview…'
-        : 'Waiting for camera and location access…';
+    : cameraDeviceError && cameraLocationError
+      ? 'Allow camera and location access to continue.'
+      : cameraDeviceError
+        ? 'Camera access is needed to continue.'
+        : cameraLocationError
+          ? 'Location access is needed to continue.'
+          : cameraReady
+            ? 'Camera ready. Waiting for location access…'
+            : cameraLocationReady
+              ? 'Location ready. Starting the camera preview…'
+              : 'Waiting for camera and location access…';
 }
 
 function resetCameraDialog() {
@@ -2716,6 +2776,10 @@ function resetCameraDialog() {
   cameraPlaceholder.hidden = false;
   $('#cameraStatus').textContent = '';
   $('#cameraError').textContent = '';
+  $('#retryLocationButton').hidden = true;
+  $('#retryLocationButton').disabled = false;
+  $('#retryCameraButton').hidden = true;
+  $('#retryCameraButton').disabled = false;
   $('#takePhotoButton').hidden = false;
   $('#takePhotoButton').disabled = true;
   $('#takePhotoButton').textContent = 'Take photo';
@@ -2727,6 +2791,8 @@ function resetCameraDialog() {
   $('#cameraDialog button[value="cancel"]').disabled = false;
   cameraLocationPromise = null;
   cameraLocationReady = false;
+  cameraLocationError = '';
+  cameraDeviceError = '';
 }
 
 function takeLivePhoto() {
@@ -3482,6 +3548,8 @@ function attachEvents() {
     beginCameraAction(action);
   });
   $('#takePhotoButton').addEventListener('click', takeLivePhoto);
+  $('#retryLocationButton').addEventListener('click', requestAttendanceLocation);
+  $('#retryCameraButton').addEventListener('click', requestCameraPreview);
   $('#submitPhotoButton').addEventListener('click', submitAttendancePhoto);
   $('#retakeButton').addEventListener('click', reopenCamera);
   $('#cameraDialog').addEventListener('close', resetCameraDialog);

@@ -1505,6 +1505,8 @@ test('local UI and Leaflet assets are served with the required CSP', async (t) =
     assert.doesNotMatch(markup, /id="passwordChangeForm"/);
     assert.match(markup, /id="attendanceActionButton"/);
     assert.doesNotMatch(markup, /id="checkInButton"|id="checkOutButton"/);
+    assert.match(markup, /id="retryLocationButton"/);
+    assert.match(markup, /id="retryCameraButton"/);
     assert.match(markup, /id="deleteSelectedRecordsButton"/);
     assert.match(markup, /id="applyEmployeeBulkAction"/);
     assert.match(markup, /id="bulkApproveReviews"/);
