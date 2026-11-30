@@ -1693,6 +1693,8 @@ function showRecordSelfies(record) {
   $('#formDialogContent').innerHTML = `<h2>${escapeHtml(record.employeeName)} · ${displayDate(record.date)}</h2><div class="selfie-gallery">${checkInImage}${checkOutImage}</div><div class="dialog-actions"><button class="button" value="cancel">Close</button></div>`;
   $('#formDialogContent').onsubmit = null;
   $('#formDialog').showModal();
+  // Add address rows only when this photo dialog is opened.
+  window.dispatchEvent(new CustomEvent('yitran:attendance-photos-opened', { detail: { record } }));
 }
 
 function historyPunchCard(label, punch) {

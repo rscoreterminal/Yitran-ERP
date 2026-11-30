@@ -2107,3 +2107,39 @@ td.name { color: var(--text); font-weight: 700; }
   #overview.employee-view #todayRows .attendance-site:not(.employee-review-note) { display: none; }
   #overview.employee-view #emptyToday { padding: 18px 12px; }
 }
+
+#formDialog .selfie-gallery { grid-template-columns: repeat(2, minmax(0, 1fr)); min-width: 0; }
+#formDialog .selfie-gallery figure { min-width: 0; }
+#formDialog .selfie-gallery figcaption { overflow-wrap: anywhere; }
+#formDialog .attendance-photo-location {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  align-items: center;
+  gap: 8px;
+  margin-top: 7px;
+  padding: 7px 9px;
+  border: 1px solid var(--border2);
+  border-radius: var(--radius2);
+  background: var(--surface2);
+  color: var(--text2);
+  text-decoration: none;
+}
+#formDialog .attendance-photo-location:hover { border-color: var(--blue); background: color-mix(in srgb, var(--blue) 6%, var(--surface)); color: var(--text); }
+#formDialog .attendance-photo-location:focus-visible { outline: 3px solid color-mix(in srgb, var(--blue) 40%, transparent); outline-offset: 2px; }
+#formDialog .attendance-photo-location-pin { width: 19px; height: 19px; color: var(--blue); }
+#formDialog .attendance-photo-location-copy { display: flex; min-width: 0; flex: 1 1 auto; flex-direction: column; gap: 3px; }
+#formDialog .attendance-photo-location-address { display: -webkit-box; overflow: hidden; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: 11px; line-height: 1.35; }
+#formDialog .attendance-photo-location-details { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+#formDialog .attendance-photo-location-accuracy { color: var(--muted); font-size: 10px; }
+#formDialog .attendance-photo-location-chip { padding: 1px 6px; border: 1px solid var(--border2); border-radius: 999px; font-size: 9px; font-weight: 700; line-height: 1.4; }
+#formDialog .attendance-photo-location-chip-field { border-color: color-mix(in srgb, var(--blue) 30%, var(--border)); background: color-mix(in srgb, var(--blue) 8%, var(--surface)); color: var(--blue); }
+#formDialog .attendance-photo-location-chip-pending { border-color: color-mix(in srgb, var(--warn) 38%, var(--border)); background: color-mix(in srgb, var(--warn) 10%, var(--surface)); color: var(--warn); }
+#formDialog .attendance-photo-location-hint { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 3px; color: var(--blue); font-size: 9px; font-weight: 700; white-space: nowrap; }
+#formDialog .attendance-photo-location-external { width: 13px; height: 13px; }
+#formDialog .attendance-photo-location-missing { margin: 6px 0 0; font-size: 11px; }
+
+@media (max-width: 760px) {
+  #formDialog .selfie-gallery { grid-template-columns: minmax(0, 1fr); }
+}

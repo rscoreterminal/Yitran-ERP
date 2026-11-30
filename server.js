@@ -3474,7 +3474,7 @@ function serveStatic(request, response, pathname) {
       'Content-Type': 'text/plain; charset=utf-8',
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
-      'Content-Security-Policy': "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+      'Content-Security-Policy': "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'; connect-src 'self' https://nominatim.openstreetmap.org; base-uri 'none'; frame-ancestors 'none'",
       'Referrer-Policy': 'same-origin',
     }).end('File not found');
     return;
@@ -3501,7 +3501,7 @@ function serveStatic(request, response, pathname) {
   }
   const securityHeaders = {
     'X-Content-Type-Options': 'nosniff',
-    'Content-Security-Policy': "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+    'Content-Security-Policy': "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'; connect-src 'self' https://nominatim.openstreetmap.org; base-uri 'none'; frame-ancestors 'none'",
     'Referrer-Policy': 'same-origin',
   };
   if (requested === 'sw.js' && process.env.DISABLE_SERVICE_WORKER === '1') {

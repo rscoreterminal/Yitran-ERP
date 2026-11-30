@@ -25,6 +25,62 @@ const PHOTO = 'data:image/jpeg;base64,/9j/2Q==';
 const SITE_ONE = { latitude: 23.842863, longitude: 91.276013 };
 const OUTSIDE = { latitude: 0, longitude: 0 };
 
+function loadLocationHelpers() {
+  const window = {
+    YITRAN_DAILY_QUOTES: ['Test quote.'],
+    addEventListener() {},
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'ui-enhancements.js'), 'utf8'), {
+    window,
+    document: { getElementById: () => ({}) },
+    console,
+  });
+  return window.YITRAN_LOCATION_HELPERS;
+}
+
+test('location helpers validate coordinates, shorten addresses, and bound cache', () => {
+  const helpers = loadLocationHelpers();
+  assert.equal(
+    helpers.buildMapsUrl(23.842863, 91.276013),
+    'https://www.google.com/maps/search/?api=1&query=23.842863%2C91.276013',
+  );
+  assert.equal(helpers.buildMapsUrl(NaN, 91.276013), null);
+  const rounded = helpers.roundCoordinates(23.842863, 91.276013);
+  assert.equal(rounded.latitude, 23.8429);
+  assert.equal(rounded.longitude, 91.276);
+  assert.equal(helpers.roundCoordinates(91, 181), null);
+  assert.equal(helpers.locationCacheKey(23.842863, 91.276013), '23.8429,91.2760');
+  assert.equal(helpers.locationCacheKey(91, 181), null);
+
+  assert.equal(
+    helpers.shortenNominatimAddress({ address: { neighbourhood: 'Banamalipur', city: 'Agartala' } }),
+    'Banamalipur, Agartala',
+  );
+  assert.equal(helpers.shortenNominatimAddress({ address: { road: 'Central Road' } }), 'Central Road');
+  assert.equal(helpers.shortenNominatimAddress({ address: { city: 'Agartala' } }), 'Agartala');
+  assert.equal(helpers.shortenNominatimAddress({ address: {} }), '');
+  const longAddress = helpers.shortenNominatimAddress({
+    address: { neighbourhood: 'A'.repeat(70), city: 'Agartala' },
+  });
+  assert.ok(Array.from(longAddress).length <= 60);
+  assert.ok(longAddress.endsWith('…'));
+
+  const now = 1_000_000_000;
+  const cache = {
+    expired: { address: 'Old address', savedAt: now - helpers.cacheTtlMs },
+    fresh: { address: 'Current address', savedAt: now - 1 },
+  };
+  assert.equal(helpers.getCachedAddress(cache, 'expired', now), null);
+  assert.equal(helpers.getCachedAddress(cache, 'fresh', now), 'Current address');
+  let boundedCache = {};
+  for (let index = 0; index < 201; index += 1) {
+    boundedCache = helpers.setCachedAddress(boundedCache, `key-${index}`, `Address ${index}`, now + index);
+  }
+  assert.equal(Object.keys(boundedCache).length, 200);
+  assert.equal(boundedCache['key-0'], undefined);
+  assert.equal(boundedCache['key-200'].address, 'Address 200');
+});
+
 test('Overview quotes are original, personalized, and only rotate on fresh sign-in', () => {
   const listeners = new Map();
   const saved = new Map();
@@ -1610,6 +1666,7 @@ test('local UI and Leaflet assets are served with the required CSP', async (t) =
     assert.match(leaflet.headers.get('content-type'), /(?:text|application)\/javascript/);
     const policy = leaflet.headers.get('content-security-policy');
     assert.match(policy, /img-src 'self' data: https:\/\/tile\.openstreetmap\.org/);
+    assert.match(policy, /connect-src 'self' https:\/\/nominatim\.openstreetmap\.org/);
     assert.doesNotMatch(policy, /script-src[^;]*https?:\/\//);
 
     const license = await fetch(`${app.baseUrl}/assets/leaflet/LICENSE.txt`);
