@@ -27,6 +27,7 @@ const {
   isEmployedOn,
   deadlineFor,
 } = require('./employee-details-logic.js');
+const { buildBirthdayLists } = require('./birthday-logic.js');
 
 const scrypt = promisify(crypto.scrypt);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -86,6 +87,8 @@ const CONTENT_TYPES = {
 };
 const sessions = new Map();
 const profileUploadEvents = new Map();
+const birthdayReadEvents = new Map();
+const MAX_BIRTHDAY_READS_PER_HOUR = 60;
 let database;
 let postgresPool;
 let documentStore;
@@ -1007,6 +1010,15 @@ function checkProfileUploadLimit(employeeId) {
   profileUploadEvents.set(employeeId, recent);
 }
 
+function checkBirthdayReadLimit(userId) {
+  const now = Date.now();
+  const recent = (birthdayReadEvents.get(userId) || []).filter((time) => now - time < 60 * 60 * 1000);
+  if (recent.length >= MAX_BIRTHDAY_READS_PER_HOUR) return false;
+  recent.push(now);
+  birthdayReadEvents.set(userId, recent);
+  return true;
+}
+
 function profileDocumentBytes(details, excludingKind = '') {
   return Object.entries(details.documents || {}).reduce((total, [kind, item]) => (
     kind === excludingKind ? total : total + (Number(item.size) || 0)
@@ -1363,6 +1375,20 @@ async function handleApiInternal(request, response, url) {
         'TEMP_PASSWORD_CHANGE_REQUIRED',
       );
     }
+  }
+  if (request.method === 'GET' && pathname === '/api/birthdays') {
+    const auth = requireRole(request, response);
+    if (!auth) return;
+    if (!checkBirthdayReadLimit(auth.user.id)) {
+      return sendCodedError(response, 429, 'Birthday information was requested too often. Please try again later.', 'BIRTHDAY_RATE_LIMIT');
+    }
+    const payload = buildBirthdayLists({
+      employees: database.users,
+      employeeDetails: database.employeeDetails,
+      requesterId: auth.user.role === 'employee' ? auth.user.id : null,
+      now: new Date(),
+    });
+    return sendJson(response, 200, payload, { 'Cache-Control': 'private, max-age=60' });
   }
   if (request.method === 'GET' && pathname === '/api/notifications') {
     const auth = requireRole(request, response);
@@ -3418,7 +3444,7 @@ async function handleApiInternal(request, response, url) {
 
 const STATIC_ALLOWED = new Set([
   'index.html', 'styles.css', 'app.js', 'theme-init.js', 'boot.js', 'holiday-lists.js', 'employee-details-shared.js',
-  'daily-quotes.js', 'ui-enhancements.js',
+  'daily-quotes.js', 'ui-enhancements.js', 'birthdays.js',
   'manifest.webmanifest', 'sw.js', 'offline.html',
   'assets/yitran-logo-light.png', 'assets/yitran-logo-dark.png', 'assets/yitran-favicon.png',
   'assets/icons/icon-192.png', 'assets/icons/icon-512.png',

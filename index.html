@@ -23,6 +23,7 @@
     <script src="{{app.js}}" defer></script>
     <script src="{{daily-quotes.js}}" defer></script>
     <script src="{{ui-enhancements.js}}" defer></script>
+    <script src="{{birthdays.js}}" defer></script>
   </head>
   <body>
     <section class="boot-screen" id="bootScreen" aria-label="Loading Yitran ERP">
@@ -206,6 +207,26 @@
             <div class="daily-quote" id="dailyQuote" aria-label="Daily encouragement">
               <p class="daily-quote-text" id="dailyQuoteText"></p>
             </div>
+            <section class="birthday-card" id="birthdayCard" aria-label="Birthdays" hidden>
+              <span class="birthday-card-confetti" aria-hidden="true"></span>
+              <section class="birthday-list-section" id="birthdayTodaySection" aria-labelledby="birthdayTodayHeading" hidden>
+                <h2 id="birthdayTodayHeading">Birthdays today</h2>
+                <ul class="birthday-list" id="birthdayTodayRows"></ul>
+                <p class="birthday-list-message" id="birthdayTodayMessage"></p>
+                <button class="text-button birthday-more" id="birthdayTodayMore" type="button" aria-expanded="false" hidden></button>
+              </section>
+              <section class="birthday-list-section" id="birthdayTomorrowSection" aria-labelledby="birthdayTomorrowHeading" hidden>
+                <div class="birthday-heading-row"><span class="birthday-heads-up">Heads-up</span><h2 id="birthdayTomorrowHeading">Birthday tomorrow</h2></div>
+                <ul class="birthday-list" id="birthdayTomorrowRows"></ul>
+                <p class="birthday-list-message" id="birthdayTomorrowMessage"></p>
+                <button class="text-button birthday-more" id="birthdayTomorrowMore" type="button" aria-expanded="false" hidden></button>
+              </section>
+            </section>
+            <aside class="birthday-self-ribbon" id="birthdaySelfRibbon" aria-label="Your birthday" hidden>
+              <span class="birthday-ribbon-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m12 2 2.4 6.7L21 11l-6.6 2.3L12 20l-2.4-6.7L3 11l6.6-2.3L12 2z"/></svg></span>
+              <strong id="birthdaySelfRibbonTitle"></strong>
+              <button class="text-button" id="birthdaySelfRibbonReplay" type="button">Replay</button>
+            </aside>
             <button class="profile-deadline-banner employee-only" id="profileDeadlineBanner" type="button" hidden>
               <span class="profile-deadline-banner-icon" aria-hidden="true"><svg class="icon"><use href="#i-shield-check"></use></svg></span>
               <span class="profile-deadline-banner-copy"><strong>Complete your details</strong><small>Time remaining</small></span>
@@ -478,6 +499,29 @@
       <div class="dialog-title-row"><span class="important-chip">Important</span><button class="icon-button" id="closeImportantAnnouncement" type="button" aria-label="Close dialog"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button></div>
       <h2 id="importantAnnouncementTitle"></h2><p class="important-announcement-body" id="importantAnnouncementBody"></p><a class="notification-attachment" id="importantAnnouncementAttachment" hidden></a>
       <div class="dialog-actions"><button class="button primary" id="acknowledgeImportantAnnouncement" type="button">Got it</button></div>
+    </dialog>
+    <dialog class="birthday-greeting-dialog" id="birthdayGreetingDialog" aria-labelledby="birthdayGreetingTitle" aria-describedby="birthdayGreetingMessage">
+      <div class="birthday-greeting-content">
+        <button class="icon-button birthday-greeting-close" id="birthdayGreetingClose" type="button" aria-label="Close birthday greeting"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button>
+        <div class="birthday-greeting-art" id="birthdayGreetingArt" aria-hidden="true">
+          <span class="birthday-balloon birthday-balloon-one"></span>
+          <span class="birthday-balloon birthday-balloon-two"></span>
+          <svg class="birthday-cake" viewBox="0 0 120 112" role="img" aria-label="">
+            <path d="M37 24c-7-10 5-12 0-20M60 24c-7-10 5-12 0-20M83 24c-7-10 5-12 0-20" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="3"/>
+            <path d="M34 27h52v15H34z" fill="var(--celebrate-soft)" stroke="currentColor" stroke-width="2.5"/>
+            <path d="M27 43h66v19H27z" fill="var(--surface)" stroke="currentColor" stroke-width="2.5"/>
+            <path d="M21 63h78v28H21z" fill="var(--celebrate-soft)" stroke="currentColor" stroke-width="2.5"/>
+            <path d="M21 74c10-8 17 8 27 0s17 8 27 0 17 8 24 0v17H21z" fill="var(--celebrate)" opacity=".8"/>
+            <rect x="14" y="94" width="92" height="8" rx="4" fill="currentColor" opacity=".85"/>
+            <circle cx="45" cy="52" r="2" fill="var(--celebrate)"/><circle cx="60" cy="52" r="2" fill="var(--celebrate)"/><circle cx="75" cy="52" r="2" fill="var(--celebrate)"/>
+          </svg>
+        </div>
+        <span class="birthday-greeting-kicker">A little celebration for your day</span>
+        <h2 id="birthdayGreetingTitle"></h2>
+        <p class="birthday-greeting-message" id="birthdayGreetingMessage"></p>
+        <p class="birthday-greeting-signoff">From all of us at Yitran</p>
+        <div class="birthday-greeting-actions"><button class="button primary" type="button" id="birthdayGreetingDone">Thanks!</button></div>
+      </div>
     </dialog>
     <dialog class="simple-dialog profile-deadline-dialog" id="employeeDetailsPromptDialog" aria-labelledby="employeeDetailsPromptTitle">
       <div class="profile-deadline-heading">

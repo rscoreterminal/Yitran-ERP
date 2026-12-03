@@ -178,6 +178,7 @@ async function api(path, options = {}) {
       $('#employeeDetailsForm').reset();
       $('#employeeDetailsError').textContent = '';
       updateInstallExperience();
+      window.YitranBirthdays?.reset();
       renderProfile();
       records = [];
       employees = [];
@@ -921,10 +922,15 @@ async function openWorkspaceShell() {
       freshLogin: freshSignInPending,
     },
   }));
+  // Birthday data is fetched separately so it never expands the bootstrap payload.
+  window.YitranBirthdays?.onWorkspaceOpened(
+    currentUser, api, renderNotificationPanel, freshSignInPending,
+  );
   if (freshSignInPending) {
     void runPostLoginDialogQueue();
   } else {
     await showPasswordReminderIfDue(currentUser.passwordReminderDue);
+    window.YitranBirthdays?.onWorkspaceReady();
     if (currentUser.role === 'employee') {
       void refreshNotifications({ silentError: true });
       void refreshEmployeeDetails({ quiet: true });
@@ -1055,6 +1061,7 @@ function renderProfile() {
     profile.emergencyContactPhone,
   ].filter(Boolean).join(' · '));
   $('#profileEmployeeAddress').textContent = display(profile.address);
+  if (!currentUser) window.YitranBirthdays?.reset();
 }
 
 function avatarInitials(name, role) {
@@ -2288,10 +2295,13 @@ function formatNotificationBytes(size) {
 }
 
 function renderNotificationPanel() {
+  const birthdayItems = window.YitranBirthdays?.notificationItems() || [];
+  const displayedItems = [...notificationItems, ...birthdayItems];
+  const unreadCount = notificationUnreadCount + birthdayItems.filter((item) => !item.read).length;
   const badge = $('#notificationBadge');
-  badge.hidden = notificationUnreadCount < 1;
-  badge.textContent = notificationUnreadCount > 99 ? '99+' : String(notificationUnreadCount);
-  badge.setAttribute('aria-label', `${notificationUnreadCount} unread notifications`);
+  badge.hidden = unreadCount < 1;
+  badge.textContent = unreadCount > 99 ? '99+' : String(unreadCount);
+  badge.setAttribute('aria-label', `${unreadCount} unread notifications`);
   const list = $('#notificationList');
   list.replaceChildren();
   if (notificationLoading) {
@@ -2317,16 +2327,16 @@ function renderNotificationPanel() {
     list.append(error);
     return;
   }
-  if (!notificationItems.length) {
+  if (!displayedItems.length) {
     const empty = document.createElement('p');
     empty.className = 'notification-empty';
     empty.textContent = "You're all caught up.";
     list.append(empty);
     return;
   }
-  notificationItems.forEach((item) => {
+  displayedItems.forEach((item) => {
     const card = document.createElement('article');
-    card.className = `notification-card${item.read ? '' : ' is-unread'}`;
+    card.className = `notification-card${item.read ? '' : ' is-unread'}${item.type === 'birthday' ? ' notification-card-birthday' : ''}`;
     const titleRow = document.createElement('div');
     titleRow.className = 'notification-title-row';
     const title = document.createElement('h3');
@@ -2392,6 +2402,10 @@ function renderNotificationPanel() {
       markRead.className = 'notification-mark-read text-button';
       markRead.textContent = 'Mark as read';
       markRead.addEventListener('click', async () => {
+        if (item.type === 'birthday') {
+          window.YitranBirthdays?.markNotificationSeen(item.birthdayList);
+          return;
+        }
         try {
           await api(`/api/notifications/${encodeURIComponent(item.id)}/read`, requestOptions('POST', {}));
           await refreshNotifications();
@@ -3547,6 +3561,7 @@ async function runPostLoginDialogQueue() {
   } finally {
     freshSignInPending = false;
     postLoginDialogQueueRunning = false;
+    window.YitranBirthdays?.onDialogQueueFinished();
   }
 }
 
@@ -5209,6 +5224,7 @@ async function signOut() {
   destroyLocationsMap();
   destroyReviewMaps();
   currentUser = null;
+  window.YitranBirthdays?.reset();
   employeeDetailsData = null;
   employeeDetailsAdminData = null;
   employeeDetailsAdminRecord = null;
@@ -5319,6 +5335,7 @@ function attachEvents() {
   $('#markAllNotificationsRead').addEventListener('click', async () => {
     try {
       await api('/api/notifications/read-all', requestOptions('POST', {}));
+      window.YitranBirthdays?.markAllNotificationsSeen();
       await refreshNotifications();
     } catch (error) {
       showToast(error.message);

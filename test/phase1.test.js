@@ -19,6 +19,12 @@ const {
   deadlineFor,
 } = require('../employee-details-logic.js');
 const { formatCountdown } = require('../employee-details-shared.js');
+const {
+  BIRTHDAY_TOMORROW_HEADS_UP_HOUR_IST,
+  birthdayWindow,
+  birthdayMatchesDate,
+  buildBirthdayLists,
+} = require('../birthday-logic.js');
 
 const ROOT = path.join(__dirname, '..');
 const PHOTO = 'data:image/jpeg;base64,/9j/2Q==';
@@ -36,6 +42,12 @@ function loadLocationHelpers() {
     console,
   });
   return window.YITRAN_LOCATION_HELPERS;
+}
+
+function loadBirthdayHelpers() {
+  const window = {};
+  vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'birthdays.js'), 'utf8'), { window });
+  return window.YITRAN_BIRTHDAY_HELPERS;
 }
 
 test('location helpers validate coordinates, shorten addresses, and bound cache', () => {
@@ -79,6 +91,253 @@ test('location helpers validate coordinates, shorten addresses, and bound cache'
   assert.equal(Object.keys(boundedCache).length, 200);
   assert.equal(boundedCache['key-0'], undefined);
   assert.equal(boundedCache['key-200'].address, 'Address 200');
+});
+
+test('birthday client helpers preserve multi-person lists and choose one dated greeting deterministically', () => {
+  const helpers = loadBirthdayHelpers();
+  assert.equal(helpers.firstName('  Asha   Devi '), 'Asha');
+  assert.equal(helpers.firstName(''), '');
+  assert.equal(helpers.remainingCount(8), 5);
+  assert.equal(helpers.remainingCount(2), 0);
+  const people = [
+    { name: 'Asha', employeeId: 'EMP-01' },
+    { name: 'Ravi', employeeId: 'EMP-02' },
+    { name: 'Mina', employeeId: 'EMP-03', isMe: true },
+    { name: 'Dev', employeeId: 'EMP-04' },
+  ];
+  assert.equal(helpers.findOwnBirthday(people), people[2]);
+  assert.equal(helpers.findOwnBirthday([{ name: 'Asha' }]), null);
+  assert.equal(helpers.remainingCount(people.length), 1);
+  assert.equal(helpers.birthdayMessageCount, 15);
+  assert.equal(
+    helpers.birthdayMessageFor('EMP-03', '2026-12-03'),
+    helpers.birthdayMessageFor('EMP-03', '2026-12-03'),
+  );
+  assert.doesNotMatch(helpers.birthdayMessageFor('EMP-03', '2026-12-03'), /\bage\b|\byears?\s+old\b/i);
+  assert.match(helpers.greetingKey('2026-12-03'), /2026-12-03$/);
+  assert.notEqual(helpers.greetingKey('2026-12-03'), helpers.greetingKey('2026-12-04'));
+  assert.equal(
+    helpers.seenKey('today', '2026-12-03', 'EMP-01'),
+    'daymark-birthday-seen:EMP-01:today:2026-12-03',
+  );
+  assert.notEqual(
+    helpers.seenKey('today', '2026-12-03', 'EMP-01'),
+    helpers.seenKey('today', '2026-12-04', 'EMP-01'),
+  );
+  assert.notEqual(
+    helpers.seenKey('today', '2026-12-03', 'EMP-01'),
+    helpers.seenKey('tomorrow', '2026-12-03', 'EMP-01'),
+  );
+});
+
+test('birthday date helpers use IST, handle year boundaries, and include legacy-hidden employees', () => {
+  assert.equal(BIRTHDAY_TOMORROW_HEADS_UP_HOUR_IST, 12);
+  assert.deepEqual(birthdayWindow(new Date('2026-12-03T06:29:59.999Z')), {
+    today: '2026-12-03',
+    tomorrow: null,
+  });
+  assert.deepEqual(birthdayWindow(new Date('2026-12-03T06:30:00.000Z')), {
+    today: '2026-12-03',
+    tomorrow: '2026-12-04',
+  });
+  assert.deepEqual(birthdayWindow(new Date('2026-12-31T06:30:00.000Z')), {
+    today: '2026-12-31',
+    tomorrow: '2027-01-01',
+  });
+  assert.deepEqual(birthdayWindow(new Date('2026-12-31T18:29:59.999Z')), {
+    today: '2026-12-31',
+    tomorrow: '2027-01-01',
+  });
+  assert.deepEqual(birthdayWindow(new Date('2026-12-31T18:30:00.000Z')), {
+    today: '2027-01-01',
+    tomorrow: null,
+  });
+  assert.deepEqual(birthdayWindow(new Date('2026-12-31T23:59:59.000Z')), {
+    today: '2027-01-01',
+    tomorrow: null,
+  });
+  assert.deepEqual(birthdayWindow(new Date('2027-01-01T00:00:00.000Z')), {
+    today: '2027-01-01',
+    tomorrow: null,
+  });
+  assert.equal(birthdayMatchesDate('1980-01-01', '2027-01-01'), true);
+  assert.equal(birthdayMatchesDate('2000-02-29', '2025-02-28'), true);
+  assert.equal(birthdayMatchesDate('2000-02-29', '2025-03-01'), false);
+  assert.equal(birthdayMatchesDate('2000-02-29', '2024-02-29'), true);
+  assert.equal(birthdayMatchesDate('1990-02-31', '2026-02-28'), false);
+
+  const employees = [
+    { id: 'ME', role: 'employee', active: true, name: 'Current Employee', designation: 'Engineer', birthdayVisible: false, profilePicture: 'data:image/png;base64,me-picture' },
+    { id: 'VISIBLE', role: 'employee', active: true, name: 'Visible Colleague', designation: 'Analyst' },
+    { id: 'HIDDEN', role: 'employee', active: true, name: 'Private Colleague', birthdayVisible: false, profilePicture: 'data:image/png;base64,colleague-picture' },
+  ];
+  const employeeDetails = Object.fromEntries(employees.map((employee) => [
+    employee.id,
+    { status: 'submitted', dateOfBirth: '1990-12-03' },
+  ]));
+  const lists = buildBirthdayLists({
+    employees,
+    employeeDetails,
+    requesterId: 'ME',
+    now: new Date('2026-12-03T06:30:00.000Z'),
+  });
+  assert.deepEqual(lists.today.map((item) => item.employeeId), ['ME', 'HIDDEN', 'VISIBLE']);
+  assert.equal(lists.today.find((item) => item.employeeId === 'ME').isMe, true);
+  assert.equal(lists.today.find((item) => item.employeeId === 'ME').profilePicture, employees[0].profilePicture);
+  assert.equal(lists.today.find((item) => item.employeeId === 'HIDDEN').profilePicture, employees[2].profilePicture);
+  assert.deepEqual(Object.keys(lists.today[0]).sort(), ['designation', 'employeeId', 'isMe', 'name', 'profilePicture']);
+  const tomorrowLists = buildBirthdayLists({
+    employees: [
+      { id: 'ME-TOMORROW', role: 'employee', active: true, name: 'Me Tomorrow' },
+      { id: 'COLLEAGUE-TOMORROW', role: 'employee', active: true, name: 'Colleague Tomorrow' },
+    ],
+    employeeDetails: {
+      'ME-TOMORROW': { status: 'submitted', dateOfBirth: '1990-12-04' },
+      'COLLEAGUE-TOMORROW': { status: 'submitted', dateOfBirth: '1990-12-04' },
+    },
+    requesterId: 'ME-TOMORROW',
+    now: new Date('2026-12-03T06:30:01.000Z'),
+  });
+  assert.deepEqual(tomorrowLists.tomorrow.map((item) => item.employeeId), ['COLLEAGUE-TOMORROW']);
+});
+
+test('birthday API shares eligible employees and profile pictures across roles without exposing birth dates', async (t) => {
+  const now = new Date();
+  const today = birthdayWindow(now).today;
+  const [year, month, day] = today.split('-');
+  const tomorrowDate = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day) + 1));
+  const tomorrow = `${tomorrowDate.getUTCFullYear()}-${String(tomorrowDate.getUTCMonth() + 1).padStart(2, '0')}-${String(tomorrowDate.getUTCDate()).padStart(2, '0')}`;
+  const birthdayFor = (date) => `${date.slice(5) === '02-29' ? '2000' : String(Number(date.slice(0, 4)) - 30)}-${date.slice(5)}`;
+  const salt = '0123456789abcdef0123456789abcdef';
+  const password = 'birthday-test-password';
+  const passwordHash = crypto.scryptSync(password, salt, 64).toString('hex');
+  const account = (id, name, role = 'employee', overrides = {}) => ({
+    id,
+    name,
+    role,
+    active: true,
+    employmentStatus: 'Active',
+    phone: '+911234567890',
+    email: `${id.toLowerCase()}@example.test`,
+    designation: 'Engineer',
+    salt,
+    passwordHash,
+    ...overrides,
+  });
+  const admin = account('ADMIN-1', 'Birthday Admin', 'admin', { username: 'birthdayadmin' });
+  const me = account('EMP-ME', 'Asha Example', 'employee', {
+    birthdayVisible: true,
+    profilePicture: 'data:image/png;base64,admin-only-picture',
+  });
+  const observer = account('EMP-OBSERVER', 'Other Employee');
+  const visibleOldAccount = account('EMP-OLD', 'Visible Colleague', 'employee', {
+    profilePicture: 'data:image/png;base64,colleague-picture',
+  });
+  delete visibleOldAccount.birthdayVisible;
+  const legacyHiddenEmployee = account('EMP-PRIVATE', 'Private Colleague', 'employee', {
+    birthdayVisible: false,
+    profilePicture: 'data:image/png;base64,legacy-hidden-picture',
+  });
+  const tomorrowEmployee = account('EMP-TOMORROW', 'Tomorrow Employee');
+  delete tomorrowEmployee.birthdayVisible;
+  const noDob = account('EMP-NO-DOB', 'No Birthday Data');
+  const invalidDob = account('EMP-INVALID-DOB', 'Invalid Birthday Data');
+  const inactive = account('EMP-INACTIVE', 'Inactive Employee', 'employee', { active: false });
+  const ended = account('EMP-ENDED', 'Ended Employee', 'employee', { endDate: '2000-01-01' });
+  const users = [admin, me, observer, visibleOldAccount, legacyHiddenEmployee, tomorrowEmployee, noDob, invalidDob, inactive, ended];
+  const employeeDetails = {
+    'EMP-ME': { status: 'submitted', version: 7, dateOfBirth: birthdayFor(today) },
+    'EMP-OBSERVER': { status: 'draft', dateOfBirth: birthdayFor(today) },
+    'EMP-OLD': { status: 'submitted', dateOfBirth: birthdayFor(today) },
+    'EMP-PRIVATE': { status: 'submitted', dateOfBirth: birthdayFor(today) },
+    'EMP-TOMORROW': { status: 'submitted', dateOfBirth: birthdayFor(tomorrow) },
+    'EMP-NO-DOB': { status: 'submitted' },
+    'EMP-INVALID-DOB': { status: 'submitted', dateOfBirth: '1990-02-31' },
+    'EMP-INACTIVE': { status: 'submitted', dateOfBirth: birthdayFor(today) },
+    'EMP-ENDED': { status: 'submitted', dateOfBirth: birthdayFor(today) },
+  };
+  await withServer(t, async (app, dataDirectory) => {
+    const login = async (id, role) => {
+      const result = await app.request('/api/login', {
+        method: 'POST',
+        body: { username: id, password, role },
+      });
+      assert.equal(result.status, 200);
+      return result.cookie;
+    };
+    const adminCookie = await login(admin.username, 'admin');
+    const meCookie = await login(me.id, 'employee');
+    const observerCookie = await login(observer.id, 'employee');
+    const tomorrowCookie = await login(tomorrowEmployee.id, 'employee');
+    const getBirthdays = async (cookie) => {
+      const response = await app.requestRaw('/api/birthdays', { cookie });
+      return { status: response.status, headers: response.headers, payload: JSON.parse(response.body.toString()) };
+    };
+
+    assert.equal((await app.request('/api/birthdays')).status, 401);
+    const own = await getBirthdays(meCookie);
+    assert.equal(own.status, 200);
+    assert.equal(own.headers.get('cache-control'), 'private, max-age=60');
+    assert.equal(own.payload.today.find((item) => item.employeeId === me.id).isMe, true);
+    assert.ok(own.payload.today.some((item) => item.employeeId === visibleOldAccount.id));
+    assert.ok(own.payload.today.some((item) => item.employeeId === legacyHiddenEmployee.id));
+    assert.equal(own.payload.today.find((item) => item.employeeId === me.id).profilePicture, me.profilePicture);
+    assert.equal(own.payload.today.find((item) => item.employeeId === visibleOldAccount.id).profilePicture, visibleOldAccount.profilePicture);
+    assert.equal(own.payload.today.find((item) => item.employeeId === legacyHiddenEmployee.id).profilePicture, legacyHiddenEmployee.profilePicture);
+    assert.equal(own.payload.today.some((item) => item.employeeId === inactive.id), false);
+    assert.equal(own.payload.today.some((item) => item.employeeId === ended.id), false);
+    assert.equal(own.payload.today.some((item) => item.employeeId === observer.id), false);
+    assert.equal(own.payload.today.some((item) => item.employeeId === noDob.id), false);
+    assert.equal(own.payload.today.some((item) => item.employeeId === invalidDob.id), false);
+    assert.equal(own.payload.tomorrow.some((item) => item.employeeId === me.id), false);
+    if (birthdayWindow(new Date()).tomorrow) {
+      assert.ok(own.payload.tomorrow.some((item) => item.employeeId === tomorrowEmployee.id));
+    }
+    assert.deepEqual(Object.keys(own.payload).sort(), ['today', 'tomorrow']);
+    for (const item of [...own.payload.today, ...own.payload.tomorrow]) {
+      assert.equal(Object.hasOwn(item, 'dateOfBirth'), false);
+      const expectedKeys = ['designation', 'employeeId', 'name'];
+      if (item.isMe) expectedKeys.push('isMe');
+      if (item.profilePicture) expectedKeys.push('profilePicture');
+      assert.deepEqual(Object.keys(item).sort(), expectedKeys.sort());
+    }
+    const ownText = JSON.stringify(own.payload);
+    for (const secret of [passwordHash, birthdayFor(today), '+911234567890', `${me.id.toLowerCase()}@example.test`]) {
+      assert.equal(ownText.includes(secret), false);
+    }
+    assert.doesNotMatch(ownText, /\b(?:19|20)\d{2}\b/);
+
+    const observerView = await getBirthdays(observerCookie);
+    assert.ok(observerView.payload.today.some((item) => item.employeeId === visibleOldAccount.id));
+    assert.ok(observerView.payload.today.some((item) => item.employeeId === me.id));
+    const tomorrowView = await getBirthdays(tomorrowCookie);
+    assert.equal(tomorrowView.payload.tomorrow.some((item) => item.employeeId === tomorrowEmployee.id), false);
+
+    const adminView = await getBirthdays(adminCookie);
+    const adminMe = adminView.payload.today.find((item) => item.employeeId === me.id);
+    assert.equal(adminMe.profilePicture, me.profilePicture);
+    assert.equal(adminView.payload.today.find((item) => item.employeeId === visibleOldAccount.id).profilePicture, visibleOldAccount.profilePicture);
+
+    const removedOptOut = await app.request('/api/profile/birthday-visibility', {
+      method: 'PATCH',
+      cookie: meCookie,
+      body: { birthdayVisible: false },
+    });
+    assert.equal(removedOptOut.status, 404);
+    assert.ok((await getBirthdays(meCookie)).payload.today.some((item) => item.employeeId === me.id));
+    assert.ok((await getBirthdays(observerCookie)).payload.today.some((item) => item.employeeId === me.id));
+    assert.ok((await getBirthdays(adminCookie)).payload.today.some((item) => item.employeeId === me.id));
+    const profileAfter = await app.request('/api/profile/details', { cookie: meCookie });
+    assert.equal(profileAfter.payload.status, 'submitted');
+    assert.equal(profileAfter.payload.version, 7);
+    const savedState = JSON.parse(fs.readFileSync(path.join(dataDirectory, 'attendance.json'), 'utf8'));
+    assert.equal(savedState.users.find((user) => user.id === legacyHiddenEmployee.id).birthdayVisible, false);
+  }, {
+    users,
+    records: [],
+    employeeDetails,
+    profileEnforcement: 'off',
+  });
 });
 
 test('employee attendance history offers a map action without printing coordinates', () => {
@@ -1743,7 +2002,7 @@ test('local UI and Leaflet assets are served with the required CSP', async (t) =
       identityBytes,
     );
 
-    for (const assetPath of ['/boot.js', '/app.js', '/styles.css', '/daily-quotes.js', '/ui-enhancements.js']) {
+    for (const assetPath of ['/boot.js', '/app.js', '/styles.css', '/daily-quotes.js', '/ui-enhancements.js', '/birthdays.js']) {
       const asset = await fetch(`${app.baseUrl}${assetPath}`, { headers: { 'Accept-Encoding': 'identity' } });
       assert.equal(asset.status, 200);
       const source = await asset.text();

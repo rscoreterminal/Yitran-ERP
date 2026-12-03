@@ -62,6 +62,10 @@ Administrators also have a read-only audit activity list for location changes an
 
 Employees can submit and update their personal and bank details from **Profile**, with supporting documents and a profile photo. Employee details and documents are stored unencrypted. Keep the database and backups private and restrict who can access Render and Neon. Administrators can review submitted details and manage completion reminders and enforcement from the employee-details page. Incomplete details receive a 72-hour completion deadline after the employee first opens the workspace. Resigned and terminated accounts stop having workspace access on their recorded end date.
 
+## Birthdays
+
+Authenticated employees and administrators can request `GET /api/birthdays`. It returns names, employee IDs, designations, and any saved profile pictures for eligible birthdays; tomorrow’s heads-up appears from 12:00 noon IST. Birthday announcements are visible to all employees and administrators, with no employee opt-out. Dates of birth and ages are never returned.
+
 ## Announcements and document storage
 
 Administrators can publish employee announcements from **Announcements**. Employees can review them from the notification bell; important items are also shown after a fresh sign-in. PDF, JPEG, and PNG attachments are limited to 2 MB. Documents are stored outside the main application state, in `data/documents/` for local runs or the PostgreSQL `documents` table when `DATABASE_URL` is configured.
