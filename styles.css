@@ -1829,19 +1829,22 @@ td.name { color: var(--text); font-weight: 700; }
 /* Overview redesign v2 */
 #appRoot.overview-active .today-label { display: none; }
 .daily-quote {
+  display: grid;
+  gap: 5px;
   width: 100%;
   max-width: none;
   margin: -10px 0 22px;
-  padding: 10px 14px;
-  border: 1px solid var(--border2);
+  padding: 12px 15px;
+  border: 1px solid color-mix(in srgb, var(--blue) 18%, var(--border2));
   border-left: 3px solid var(--blue);
-  border-radius: 0 var(--radius2) var(--radius2) 0;
-  background: color-mix(in srgb, var(--blue) 5%, var(--surface));
-  color: var(--text2);
-  font-size: 13px;
-  line-height: 1.5;
+  border-radius: var(--radius2);
+  background: linear-gradient(110deg, color-mix(in srgb, var(--blue) 7%, var(--surface)), var(--surface));
+  box-shadow: var(--shadow2);
 }
-.daily-quote-text { display: -webkit-box; margin: 0; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.daily-quote-label { color: var(--ok); font-size: 9px; font-weight: 800; letter-spacing: .1em; line-height: 1.4; text-transform: uppercase; }
+.daily-quote-text { margin: 1px 0 0; color: var(--text); font-family: var(--font-heading); font-size: clamp(14px, 1.6vw, 18px); font-style: italic; font-weight: 650; line-height: 1.5; overflow-wrap: anywhere; }
+.daily-quote-author { margin: 0; color: var(--text2); font-size: 12px; font-weight: 650; line-height: 1.4; }
+.daily-quote-author[hidden] { display: none; }
 .topbar-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 12px; margin-left: auto; }
 .topbar .notification-bell, .topbar .theme-toggle {
   width: 44px;

@@ -108,7 +108,8 @@
   const quotes = window.YITRAN_DAILY_QUOTES;
   const quoteElement = document.getElementById('dailyQuote');
   const quoteText = document.getElementById('dailyQuoteText');
-  if (!Array.isArray(quotes) || quotes.length === 0 || !quoteElement || !quoteText) {
+  const quoteAuthor = document.getElementById('dailyQuoteAuthor');
+  if (!Array.isArray(quotes) || quotes.length === 0 || !quoteElement || !quoteText || !quoteAuthor) {
     throw new Error('The daily quote list or Overview quote element is unavailable.');
   }
 
@@ -144,18 +145,22 @@
   }
 
   window.addEventListener('yitran:workspace-opened', (event) => {
-    const { employeeId, name, role, freshLogin } = event.detail || {};
-    if (typeof name !== 'string' || !name.trim()) return;
+    const { employeeId, role, freshLogin } = event.detail || {};
 
-    const identity = `${role || 'user'}:${employeeId || name.trim().toLowerCase()}`;
+    const identity = `${role || 'user'}:${employeeId || 'account'}`;
     const selectionKey = `yitran-overview-quote:${identity}`;
     const previousIndex = readSelection(selectionKey);
     const index = freshLogin || previousIndex === null
       ? randomIndexExcept(previousIndex)
       : previousIndex;
-    const firstName = name.trim().split(/\s+/)[0];
+    const selected = quotes[index];
+    const quote = typeof selected === 'string'
+      ? { quote: selected, author: '' }
+      : selected;
 
-    quoteText.textContent = `${firstName}, ${quotes[index]}`;
+    quoteText.textContent = quote.quote;
+    quoteAuthor.textContent = quote.author ? `— ${quote.author}` : '';
+    quoteAuthor.hidden = !quote.author;
     quoteElement.hidden = false;
     saveSelection(selectionKey, index);
   });

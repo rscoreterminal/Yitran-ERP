@@ -354,10 +354,11 @@ test('employee attendance history offers a map action without printing coordinat
   assert.doesNotMatch(historyPunchCard, /Coordinates|punch\.(?:latitude|longitude)\.toFixed/);
 });
 
-test('Overview quotes are original, personalized, and only rotate on fresh sign-in', () => {
+test('Overview quotes include authors, never personalize text, and rotate only on fresh sign-in', () => {
   const listeners = new Map();
   const saved = new Map();
   const quoteText = { textContent: '' };
+  const quoteAuthor = { textContent: '', hidden: true };
   const quoteElement = { hidden: true };
   const deterministicMath = Object.create(Math);
   deterministicMath.random = () => 0.5;
@@ -374,6 +375,7 @@ test('Overview quotes are original, personalized, and only rotate on fresh sign-
       getElementById: (id) => ({
         dailyQuote: quoteElement,
         dailyQuoteText: quoteText,
+        dailyQuoteAuthor: quoteAuthor,
       }[id] || null),
     },
     console,
@@ -383,12 +385,16 @@ test('Overview quotes are original, personalized, and only rotate on fresh sign-
   vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'ui-enhancements.js'), 'utf8'), context);
 
   const quotes = window.YITRAN_DAILY_QUOTES;
-  assert.equal(quotes.length, 192);
-  assert.equal(new Set(quotes).size, quotes.length);
+  assert.equal(quotes.length, 174);
+  assert.equal(new Set(quotes.map((quote) => quote.quote)).size, quotes.length);
+  assert.ok(quotes.every((quote) => quote.author && quote.quote));
   const onWorkspaceOpened = listeners.get('yitran:workspace-opened');
   onWorkspaceOpened({ detail: { employeeId: 'EMP-1', name: 'Asha Rao', role: 'employee', freshLogin: true } });
   const firstLoginQuote = quoteText.textContent;
-  assert.match(firstLoginQuote, /^Asha, /);
+  const firstLoginEntry = quotes.find((quote) => quote.quote === firstLoginQuote);
+  assert.ok(firstLoginEntry);
+  assert.equal(quoteAuthor.textContent, `— ${firstLoginEntry.author}`);
+  assert.doesNotMatch(firstLoginQuote, /^Asha,/);
   assert.doesNotMatch(firstLoginQuote, /Yitran ERP/);
   assert.equal(quoteElement.hidden, false);
 
@@ -396,10 +402,11 @@ test('Overview quotes are original, personalized, and only rotate on fresh sign-
   assert.equal(quoteText.textContent, firstLoginQuote);
   onWorkspaceOpened({ detail: { employeeId: 'EMP-1', name: 'Asha Rao', role: 'employee', freshLogin: true } });
   assert.notEqual(quoteText.textContent, firstLoginQuote);
+  assert.equal(quoteAuthor.hidden, false);
 
   onWorkspaceOpened({ detail: { employeeId: 'EMP-2', name: 'Ravi Sen', role: 'employee', freshLogin: false } });
-  assert.match(quoteText.textContent, /^Ravi, /);
-  assert.notEqual(quoteText.textContent, `Ravi, ${quotes[0]}`);
+  assert.ok(quotes.some((quote) => quote.quote === quoteText.textContent && quote.author === quoteAuthor.textContent.slice(2)));
+  assert.doesNotMatch(quoteText.textContent, /^Ravi,/);
 });
 
 test('captured selfie preview is not flipped a second time after capture', () => {
