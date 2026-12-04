@@ -11,6 +11,7 @@ const { Pool } = require('pg');
 const HOLIDAY_LISTS = require('./holiday-lists.js');
 const { createDocumentStore, configureDocumentStore, MAX_DOCUMENT_BYTES, sniffDocument } = require('./document-store.js');
 const { inspectEmployeeDocument } = require('./employee-document-quality.js');
+const { verifyAadhaarPdf } = require('./aadhaar-document.js');
 const {
   registerNotificationProvider,
   notificationProviders,
@@ -2170,6 +2171,27 @@ async function handleApiInternal(request, response, url) {
     return sendJson(response, 200, profileDetailsView(auth.user, details, now));
   }
 
+  if (request.method === 'POST' && pathname === '/api/profile/aadhaar-verification') {
+    const auth = requireRole(request, response, 'employee');
+    if (!auth) return;
+    const body = await readRequestBody(request);
+    const aadhaarNumber = normaliseAadhaar(String(body?.aadhaarNumber || ''));
+    if (!aadhaarNumber) {
+      return sendJson(response, 200, { status: 'invalid_number' });
+    }
+    const details = employeeDetailsRecord(auth.user.id);
+    const metadata = details.documents.aadhaarCard;
+    if (!metadata || (details.documentQualityIssues.aadhaarCard
+      && !details.documentQualityIssues.aadhaarCard.resolvedAt)) {
+      return sendJson(response, 200, { status: 'missing_document' });
+    }
+    const document = await documentStore.readDocument(metadata.docId);
+    if (!document || document.mime !== 'application/pdf') {
+      return sendJson(response, 200, { status: 'unreadable' });
+    }
+    return sendJson(response, 200, verifyAadhaarPdf(document.buffer, aadhaarNumber));
+  }
+
   if (request.method === 'PUT' && pathname === '/api/profile/details') {
     const auth = requireRole(request, response, 'employee');
     if (!auth) return;
@@ -2222,6 +2244,25 @@ async function handleApiInternal(request, response, url) {
     }, new Date(), true);
     if (validation.error || Object.keys(EMPLOYEE_DOCUMENT_KINDS).some((kind) => !details.documents[kind])) {
       return sendCodedError(response, 400, validation.error || 'Upload all three required documents before submitting.', 'PROFILE_DETAILS_INCOMPLETE');
+    }
+    if (Object.keys(EMPLOYEE_DOCUMENT_KINDS).some((kind) => details.documentQualityIssues[kind]
+      && !details.documentQualityIssues[kind].resolvedAt)) {
+      return sendCodedError(response, 400, 'Replace each rejected document before submitting your details.', 'PROFILE_DOCUMENT_REJECTED');
+    }
+    const aadhaarDocument = await documentStore.readDocument(details.documents.aadhaarCard.docId);
+    const aadhaarVerification = aadhaarDocument?.mime === 'application/pdf'
+      ? verifyAadhaarPdf(aadhaarDocument.buffer, validation.fields.aadhaarNumber)
+      : { status: 'unreadable' };
+    if (aadhaarVerification.status !== 'match') {
+      const mismatch = aadhaarVerification.status === 'mismatch';
+      return sendCodedError(
+        response,
+        422,
+        mismatch
+          ? 'The Aadhaar number you entered does not match the number in the uploaded Aadhaar card PDF. Check the number or upload the correct card.'
+          : 'We could not read the full Aadhaar number in the uploaded PDF. Upload a clear, text-readable Aadhaar card PDF.',
+        mismatch ? 'AADHAAR_MISMATCH' : 'AADHAAR_UNREADABLE',
+      );
     }
     details.status = 'submitted';
     details.version += 1;
@@ -2289,6 +2330,24 @@ async function handleApiInternal(request, response, url) {
     }
     if (mime !== 'application/pdf') {
       return sendCodedError(response, 415, 'Only valid PDF documents are allowed.', 'UNSUPPORTED_DOCUMENT');
+    }
+    if (kind === 'aadhaarCard') {
+      const headerNumber = String(request.headers['x-aadhaar-number'] || '');
+      const aadhaarNumber = normaliseAadhaar(headerNumber) || normaliseAadhaar(details.aadhaarNumber || '');
+      if (aadhaarNumber) {
+        const verification = verifyAadhaarPdf(buffer, aadhaarNumber);
+        if (verification.status !== 'match') {
+          const mismatch = verification.status === 'mismatch';
+          return sendCodedError(
+            response,
+            422,
+            mismatch
+              ? 'The Aadhaar number you entered does not match the number in this PDF. The file was not uploaded.'
+              : 'We could not read the full Aadhaar number in this PDF. Choose a clear, text-readable Aadhaar card PDF.',
+            mismatch ? 'AADHAAR_MISMATCH' : 'AADHAAR_UNREADABLE',
+          );
+        }
+      }
     }
     const name = sanitiseDocumentName(request.headers['x-file-name'] || EMPLOYEE_DOCUMENT_KINDS[kind]);
     const docId = await documentStore.saveDocument({
@@ -2620,6 +2679,23 @@ async function handleApiInternal(request, response, url) {
     }
     if (mime !== 'application/pdf') {
       return sendCodedError(response, 415, 'Only valid PDF documents are allowed.', 'UNSUPPORTED_DOCUMENT');
+    }
+    if (kind === 'aadhaarCard') {
+      const aadhaarNumber = normaliseAadhaar(details.aadhaarNumber || '');
+      if (aadhaarNumber) {
+        const verification = verifyAadhaarPdf(buffer, aadhaarNumber);
+        if (verification.status !== 'match') {
+          const mismatch = verification.status === 'mismatch';
+          return sendCodedError(
+            response,
+            422,
+            mismatch
+              ? 'The Aadhaar number on this PDF does not match the employee record. The file was not uploaded.'
+              : 'The Aadhaar number could not be read from this PDF. Choose a clear, text-readable Aadhaar card PDF.',
+            mismatch ? 'AADHAAR_MISMATCH' : 'AADHAAR_UNREADABLE',
+          );
+        }
+      }
     }
     const name = sanitiseDocumentName(request.headers['x-file-name'] || EMPLOYEE_DOCUMENT_KINDS[kind]);
     const docId = await documentStore.saveDocument({

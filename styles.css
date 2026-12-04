@@ -1713,6 +1713,9 @@ td.name { color: var(--text); font-weight: 700; }
 .profile-consent { display: flex; align-items: flex-start; gap: 10px; padding: 6px 22px 18px; color: var(--text2); font-size: 13px; line-height: 1.5; }
 .profile-consent input { margin-top: 3px; accent-color: var(--primary); }
 .profile-details-panel .form-error { padding: 0 22px; }
+.profile-aadhaar-verification, .profile-submit-status { margin: 0; padding: 0 22px 10px; color: var(--text2); font-size: 12px; line-height: 1.5; }
+.profile-aadhaar-verification[data-state="match"] { color: var(--ok); }
+.profile-aadhaar-verification[data-state="mismatch"], .profile-aadhaar-verification[data-state="unreadable"], .profile-aadhaar-verification[data-state="error"], .profile-submit-status.is-error { color: var(--bad); }
 .profile-details-sticky-actions { position: sticky; bottom: 0; z-index: 2; display: flex; justify-content: flex-end; gap: 10px; padding: 12px 22px calc(12px + env(safe-area-inset-bottom)); border-top: 1px solid var(--border); background: var(--surface); }
 .profile-completion-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin: 18px 0 22px; }
 .profile-completion-summary article { display: flex; min-height: 88px; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 18px; border: 1px solid var(--border2); border-left: 3px solid var(--blue); border-radius: var(--radius2); background: var(--surface); box-shadow: var(--shadow2); }

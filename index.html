@@ -365,6 +365,7 @@
                   <label class="field-label">Joining date<input class="input" id="employeeJoiningDate" name="joiningDate" type="date" required></label>
                   <label class="field-label">Aadhaar number<input class="input" id="employeeAadhaarNumber" name="aadhaarNumber" type="text" inputmode="numeric" autocomplete="off" maxlength="14" placeholder="1234 5678 9012" aria-label="Aadhaar number" spellcheck="false" required></label>
                 </div>
+                <p class="profile-aadhaar-verification" id="employeeAadhaarVerification" role="status" aria-live="polite" hidden></p>
                 <div class="profile-document-list">
                   <article class="profile-document-card" data-profile-document="aadhaarCard"><div><strong>Aadhaar card</strong><small class="profile-document-status">Not uploaded</small><span class="profile-document-name"></span><progress max="100" value="0" hidden></progress></div><input class="sr-only profile-document-input" type="file" accept="application/pdf,.pdf" aria-label="Choose Aadhaar card PDF"><button class="button profile-document-choose" type="button">Choose PDF</button><button class="text-button profile-document-remove" type="button" hidden>Remove</button></article>
                   <article class="profile-document-card" data-profile-document="qualification"><div><strong>Latest qualification</strong><small class="profile-document-status">Not uploaded</small><span class="profile-document-name"></span><progress max="100" value="0" hidden></progress></div><input class="sr-only profile-document-input" type="file" accept="application/pdf,.pdf" aria-label="Choose latest qualification PDF"><button class="button profile-document-choose" type="button">Choose PDF</button><button class="text-button profile-document-remove" type="button" hidden>Remove</button></article>
@@ -372,6 +373,7 @@
                 </div>
                 <label class="profile-consent"><input id="employeeDetailsConsent" name="consent" type="checkbox"><span>I confirm these details are correct and I agree to Yitran storing them for HR records. Only administrators can view them.</span></label>
                 <p class="form-error" id="employeeDetailsError" role="alert"></p>
+                <p class="profile-submit-status" id="employeeDetailsSubmitStatus" role="status" aria-live="polite" hidden></p>
                 <div class="profile-details-sticky-actions" id="employeeDetailsActions"><button class="button" id="saveEmployeeDetailsDraft" type="button">Save draft</button><button class="button primary" id="submitEmployeeDetails" type="submit" disabled>Submit details</button></div>
               </form>
               <p class="muted" id="employeeDetailsReadOnlyMessage" hidden>To change anything, contact your administrator.</p>

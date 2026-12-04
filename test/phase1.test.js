@@ -10,6 +10,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { setTimeout: delay } = require('node:timers/promises');
 const { test } = require('node:test');
+const zlib = require('node:zlib');
 const { announcementStatus, activeForEmployee } = require('../announcement-logic.js');
 const {
   isVerhoeffValid,
@@ -21,6 +22,7 @@ const {
 } = require('../employee-details-logic.js');
 const { formatCountdown } = require('../employee-details-shared.js');
 const { inspectEmployeeDocument } = require('../employee-document-quality.js');
+const { verifyAadhaarPdf } = require('../aadhaar-document.js');
 const {
   BIRTHDAY_TOMORROW_HEADS_UP_HOUR_IST,
   birthdayWindow,
@@ -110,6 +112,70 @@ test('employee document checker rejects blank, corrupt, and low-resolution image
   const small = await sharp({ create: { width: 120, height: 100, channels: 3, background: '#ffffff' } }).png().toBuffer();
   assert.equal((await inspectEmployeeDocument(small, 'image/png')).code, 'IMAGE_TOO_SMALL');
   assert.equal((await inspectEmployeeDocument(Buffer.from('not an image'), 'image/jpeg')).code, 'IMAGE_UNREADABLE');
+});
+
+test('Aadhaar PDFs are verified against the entered number, including compressed text and Unicode maps', () => {
+  const aadhaar = validAadhaar();
+  assert.deepEqual(verifyAadhaarPdf(makeAadhaarPdf(aadhaar), aadhaar), { status: 'match' });
+  assert.deepEqual(verifyAadhaarPdf(makeAadhaarPdf(validAadhaar('34567890123')), aadhaar), { status: 'mismatch' });
+  assert.deepEqual(verifyAadhaarPdf(Buffer.from('%PDF-1.4\n%%EOF'), aadhaar), { status: 'unreadable' });
+  assert.deepEqual(verifyAadhaarPdf(makeAadhaarPdf(aadhaar, { compressed: true }), aadhaar), { status: 'match' });
+  assert.deepEqual(verifyAadhaarPdf(makeAadhaarPdf(aadhaar, { unicodeMap: true }), aadhaar), { status: 'match' });
+});
+
+test('employee detail submission explains rejected documents and activates only after Aadhaar verification', () => {
+  const source = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
+  const validationFunction = source.match(/function validateProfileForm\(requireComplete = true\) \{[\s\S]*?\n\}/)?.[0];
+  const submitStateFunction = source.match(/function updateEmployeeDetailsSubmitState\(\) \{[\s\S]*?\n\}/)?.[0];
+  assert.ok(validationFunction && submitStateFunction);
+  const aadhaar = validAadhaar();
+  const elements = {
+    '#submitEmployeeDetails': { disabled: true },
+    '#employeeDetailsSubmitStatus': {
+      hidden: true,
+      textContent: '',
+      classList: { toggle() {} },
+    },
+  };
+  const context = {
+    $: (selector) => elements[selector],
+    profileFormValues: () => ({
+      dateOfBirth: '2000-01-01',
+      bloodGroup: 'B+',
+      joiningDate: '2020-01-01',
+      aadhaarNumber: formatAadhaar(aadhaar),
+      consent: true,
+    }),
+    profileAgeOn: () => 26,
+    profileTodayIST: () => currentKolkataDate(),
+    EmployeeDetailsShared: { isValidAadhaar: (value) => isVerhoeffValid(String(value).replace(/\D/g, '')) },
+    PROFILE_DOCUMENT_LABELS: {
+      aadhaarCard: 'Aadhaar card',
+      qualification: 'Latest qualification',
+      resume: 'Resume',
+    },
+    employeeDetailsData: {
+      status: 'draft',
+      documents: ['aadhaarCard', 'qualification', 'resume']
+        .map((kind) => ({ kind, name: `${kind}.pdf`, qualityIssue: null })),
+    },
+    aadhaarVerification: { number: aadhaar, status: 'match' },
+  };
+  vm.createContext(context);
+  vm.runInContext(`${validationFunction}\n${submitStateFunction}\nglobalThis.testValidate = validateProfileForm; globalThis.testUpdateSubmit = updateEmployeeDetailsSubmitState;`, context);
+  assert.equal(context.testValidate(true), '');
+  context.testUpdateSubmit();
+  assert.equal(elements['#submitEmployeeDetails'].disabled, false);
+
+  context.aadhaarVerification = { number: aadhaar, status: 'mismatch' };
+  assert.match(context.testValidate(true), /does not match/i);
+  context.testUpdateSubmit();
+  assert.equal(elements['#submitEmployeeDetails'].disabled, true);
+  assert.match(elements['#employeeDetailsSubmitStatus'].textContent, /does not match/i);
+
+  context.aadhaarVerification = { number: aadhaar, status: 'match' };
+  context.employeeDetailsData.documents[1].qualityIssue = { reason: 'PDF_INVALID' };
+  assert.match(context.testValidate(true), /latest qualification/i);
 });
 
 test('profile photo validation accepts JPG and PNG while employee documents require PDF bytes', async () => {
@@ -660,6 +726,28 @@ function validAadhaar(prefix = '23456789012') {
     if (isVerhoeffValid(candidate)) return candidate;
   }
   throw new Error('Could not generate test Aadhaar checksum.');
+}
+
+function makeAadhaarPdf(number, { compressed = false, unicodeMap = false } = {}) {
+  const digitText = number.replace(/(\d{4})(\d{4})(\d{4})/, '$1 $2 $3');
+  const textStream = unicodeMap
+    ? `BT\n<${number.split('').map((_, index) => String(index + 1).padStart(4, '0')).join('')}> Tj\nET\n`
+    : `BT\n(${digitText}) Tj\nET\n`;
+  const content = Buffer.from(textStream, 'latin1');
+  const streamBody = compressed ? zlib.deflateSync(content) : content;
+  const dictionaries = [
+    Buffer.from(`1 0 obj\n<< /Length ${streamBody.length}${compressed ? ' /Filter /FlateDecode' : ''} >>\nstream\n`),
+    streamBody,
+    Buffer.from('\nendstream\nendobj\n'),
+  ];
+  if (unicodeMap) {
+    const mappings = number.split('').map((digit, index) => (
+      `<${String(index + 1).padStart(4, '0')}> <${digit.charCodeAt(0).toString(16).padStart(4, '0')}>`
+    )).join('\n');
+    const cmap = Buffer.from(`begincmap\n12 beginbfchar\n${mappings}\nendbfchar\nendcmap\n`, 'latin1');
+    dictionaries.push(Buffer.from(`2 0 obj\n<< /Length ${cmap.length} >>\nstream\n`), cmap, Buffer.from('\nendstream\nendobj\n'));
+  }
+  return Buffer.concat([Buffer.from('%PDF-1.4\n'), ...dictionaries, Buffer.from('%%EOF\n')]);
 }
 
 function isKolkataDayOff(dateString, holidays) {
@@ -2888,6 +2976,12 @@ test('employee details are plaintext, role-scoped, versioned, and deletable', as
     const adminCookie = await createAdmin(app);
     const employeeCookie = await createEmployee(app, adminCookie, 'EMP-DETAILS-1');
     const employee = (await app.request('/api/me', { cookie: employeeCookie })).payload.user;
+    assert.equal((await app.request('/api/profile/aadhaar-verification', {
+      method: 'POST', body: { aadhaarNumber: validAadhaar() },
+    })).status, 401);
+    assert.equal((await app.request('/api/profile/aadhaar-verification', {
+      method: 'POST', cookie: adminCookie, body: { aadhaarNumber: validAadhaar() },
+    })).status, 403);
     const initial = await app.request('/api/profile/details', { cookie: employeeCookie });
     assert.equal(initial.status, 200);
     assert.equal(initial.payload.status, 'not_started');
@@ -2918,12 +3012,30 @@ test('employee details are plaintext, role-scoped, versioned, and deletable', as
     });
     assert.equal(badPdf.status, 422);
     assert.equal(JSON.parse(badPdf.body.toString()).code, 'EMPLOYEE_DOCUMENT_REJECTED');
+    const unreadableAadhaarPdf = await app.requestRaw('/api/profile/documents/aadhaarCard', {
+      method: 'PUT',
+      cookie: employeeCookie,
+      headers: { 'Content-Type': 'application/pdf', 'X-File-Name': 'unreadable-aadhaar.pdf' },
+      body: pdf,
+    });
+    assert.equal(unreadableAadhaarPdf.status, 422);
+    assert.equal(JSON.parse(unreadableAadhaarPdf.body.toString()).code, 'AADHAAR_UNREADABLE');
+    const wrongAadhaarPdf = await app.requestRaw('/api/profile/documents/aadhaarCard', {
+      method: 'PUT',
+      cookie: employeeCookie,
+      headers: { 'Content-Type': 'application/pdf', 'X-File-Name': 'wrong-aadhaar.pdf' },
+      body: makeAadhaarPdf(validAadhaar('34567890123')),
+    });
+    assert.equal(wrongAadhaarPdf.status, 422);
+    assert.equal(JSON.parse(wrongAadhaarPdf.body.toString()).code, 'AADHAAR_MISMATCH');
+    const rejectedAadhaarState = await app.request('/api/profile/details', { cookie: employeeCookie });
+    assert.equal(rejectedAadhaarState.payload.documents.find((item) => item.kind === 'aadhaarCard').name, null);
     const badType = await app.requestRaw('/api/profile/documents/resume', {
       method: 'PUT', cookie: employeeCookie, headers: { 'Content-Type': 'application/pdf' }, body: Buffer.from('not a document'),
     });
     assert.equal(badType.status, 415);
     for (const [kind, body, name, mime] of [
-      ['aadhaarCard', pdf, 'aadhaar.pdf', 'application/pdf'],
+      ['aadhaarCard', makeAadhaarPdf(aadhaar), 'aadhaar.pdf', 'application/pdf'],
       ['qualification', pdf, 'qualification.pdf', 'application/pdf'],
       ['resume', pdf, 'resume.pdf', 'application/pdf'],
     ]) {
@@ -2932,6 +3044,12 @@ test('employee details are plaintext, role-scoped, versioned, and deletable', as
       });
       assert.equal(upload.status, 200, upload.body.toString());
     }
+    assert.deepEqual((await app.request('/api/profile/aadhaar-verification', {
+      method: 'POST', cookie: employeeCookie, body: { aadhaarNumber: aadhaar },
+    })).payload, { status: 'match' });
+    assert.deepEqual((await app.request('/api/profile/aadhaar-verification', {
+      method: 'POST', cookie: employeeCookie, body: { aadhaarNumber: validAadhaar('34567890123') },
+    })).payload, { status: 'mismatch' });
 
     const stateText = fs.readFileSync(path.join(dataDirectory, 'attendance.json'), 'utf8');
     const storedState = JSON.parse(stateText);
@@ -2972,6 +3090,17 @@ test('employee details are plaintext, role-scoped, versioned, and deletable', as
       assert.equal((await app.requestRaw(staticPath)).status, 404);
     }
 
+    const mismatchedDraft = await app.request('/api/profile/details', {
+      method: 'PUT', cookie: employeeCookie, body: { aadhaarNumber: formatAadhaar(validAadhaar('34567890123')) },
+    });
+    assert.equal(mismatchedDraft.status, 200);
+    const mismatchedSubmit = await app.request('/api/profile/details/submit', { method: 'POST', cookie: employeeCookie });
+    assert.equal(mismatchedSubmit.status, 422);
+    assert.equal(mismatchedSubmit.payload.code, 'AADHAAR_MISMATCH');
+    const correctedDraft = await app.request('/api/profile/details', {
+      method: 'PUT', cookie: employeeCookie, body: { aadhaarNumber: formatted },
+    });
+    assert.equal(correctedDraft.status, 200);
     const incompleteSubmit = await app.request('/api/profile/details/submit', { method: 'POST', cookie: employeeCookie });
     assert.equal(incompleteSubmit.status, 200);
     assert.equal(incompleteSubmit.payload.status, 'submitted');
