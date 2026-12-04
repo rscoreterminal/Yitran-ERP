@@ -94,9 +94,6 @@ let selectedAnnouncementFile = null;
 let removeAnnouncementAttachment = false;
 let initialAnnouncementExpiryDate = '';
 let employeeDetailsData = null;
-let aadhaarVerification = { number: '', status: 'unchecked' };
-let aadhaarVerificationTimer = null;
-let aadhaarVerificationRequest = 0;
 let profileDeadlineOffsetMs = 0;
 let profileDeadlineTimer = null;
 let profileDeadlineMilestones = new Set();
@@ -172,7 +169,6 @@ async function api(path, options = {}) {
       if ($('#employeeDetailsPromptDialog').open) $('#employeeDetailsPromptDialog').close();
       currentUser = null;
       employeeDetailsData = null;
-      resetAadhaarVerification();
       employeeDetailsAdminData = null;
       employeeDetailsAdminRecord = null;
       employeeDetailsAdminEmployeeId = '';
@@ -1046,7 +1042,7 @@ function render() {
   if (employeeDetailsData && currentUser?.role === 'employee') {
     renderEmployeeDetailsForm();
     if (unsavedEmployeeDetails) {
-      restoreEmployeeDetailsFormValues(unsavedEmployeeDetails, { verifyAadhaar: false });
+      restoreEmployeeDetailsFormValues(unsavedEmployeeDetails);
     }
   }
   renderCalendar();
@@ -2648,18 +2644,6 @@ function validateProfileForm(requireComplete = true) {
     !employeeDetailsData?.documents?.find((item) => item.kind === kind && item.name && !item.qualityIssue)
   ));
   if (requireComplete && missingDocument) return `Upload your ${PROFILE_DOCUMENT_LABELS[missingDocument].toLowerCase()}.`;
-  if (requireComplete && (aadhaarVerification.number !== digits || aadhaarVerification.status !== 'match')) {
-    if (aadhaarVerification.status === 'mismatch') {
-      return 'The Aadhaar number does not match the number in the uploaded Aadhaar card PDF.';
-    }
-    if (aadhaarVerification.status === 'unreadable') {
-      return 'The full Aadhaar number could not be read from the uploaded PDF. Choose a clear, text-readable Aadhaar card PDF.';
-    }
-    if (aadhaarVerification.status === 'error') {
-      return 'The Aadhaar card could not be verified. Check your connection and change the Aadhaar number to retry.';
-    }
-    return 'Wait for the Aadhaar number to be checked against the uploaded PDF.';
-  }
   if (requireComplete && !values.consent) return 'Confirm your details and consent before submitting.';
   return '';
 }
@@ -2673,35 +2657,10 @@ function profileCompletionCount() {
     EmployeeDetailsShared.isValidAadhaar(values.aadhaarNumber),
     ...Object.keys(PROFILE_DOCUMENT_LABELS).map((kind) => {
       const documentInfo = employeeDetailsData?.documents?.find((item) => item.kind === kind && item.name);
-      return Boolean(documentInfo && !documentInfo.qualityIssue
-        && (kind !== 'aadhaarCard'
-          || (aadhaarVerification.status === 'match'
-            && aadhaarVerification.number === values.aadhaarNumber.replace(/\D/g, ''))));
+      return Boolean(documentInfo && !documentInfo.qualityIssue);
     }),
     values.consent,
   ].filter(Boolean).length;
-}
-
-function aadhaarVerificationMessage(status) {
-  const messages = {
-    checking: 'Checking the Aadhaar number against the uploaded PDF…',
-    match: 'The Aadhaar number matches the uploaded PDF.',
-    mismatch: 'The Aadhaar number does not match the number in the uploaded PDF. Check the number or choose the correct Aadhaar card.',
-    unreadable: 'We could not read the full Aadhaar number from this PDF. Choose a clear, text-readable Aadhaar card PDF.',
-    missing_document: 'Upload an Aadhaar card PDF to check this number.',
-    error: 'We could not verify the Aadhaar card. Check your connection and try again.',
-  };
-  return messages[status] || '';
-}
-
-function setAadhaarVerification(number, status) {
-  aadhaarVerification = { number, status };
-  const message = aadhaarVerificationMessage(status);
-  const notice = $('#employeeAadhaarVerification');
-  notice.textContent = message;
-  notice.hidden = !message;
-  notice.dataset.state = status;
-  updateEmployeeDetailsSubmitState();
 }
 
 function updateEmployeeDetailsSubmitState() {
@@ -2712,65 +2671,6 @@ function updateEmployeeDetailsSubmitState() {
   submitStatus.hidden = detailsLocked || !validation;
   submitStatus.textContent = validation ? `Not ready to submit: ${validation}` : '';
   submitStatus.classList.toggle('is-error', Boolean(validation));
-}
-
-function hasUsableAadhaarDocument() {
-  return Boolean(employeeDetailsData?.documents?.find((item) => item.kind === 'aadhaarCard'
-    && item.name && !item.qualityIssue));
-}
-
-function resetAadhaarVerification() {
-  if (aadhaarVerificationTimer) window.clearTimeout(aadhaarVerificationTimer);
-  aadhaarVerificationTimer = null;
-  aadhaarVerificationRequest += 1;
-  aadhaarVerification = { number: '', status: 'unchecked' };
-}
-
-async function verifyAadhaarAgainstStoredDocument(number) {
-  const digits = String(number || '').replace(/\D/g, '');
-  const requestId = ++aadhaarVerificationRequest;
-  if (!EmployeeDetailsShared.isValidAadhaar(digits)) {
-    setAadhaarVerification(digits, 'unchecked');
-    return;
-  }
-  if (!hasUsableAadhaarDocument()) {
-    setAadhaarVerification(digits, 'missing_document');
-    return;
-  }
-  setAadhaarVerification(digits, 'checking');
-  try {
-    const result = await api('/api/profile/aadhaar-verification', requestOptions('POST', {
-      aadhaarNumber: digits,
-    }));
-    if (requestId !== aadhaarVerificationRequest
-      || digits !== $('#employeeAadhaarNumber').value.replace(/\D/g, '')) return;
-    setAadhaarVerification(digits, result.status);
-  } catch {
-    if (requestId === aadhaarVerificationRequest
-      && digits === $('#employeeAadhaarNumber').value.replace(/\D/g, '')) {
-      setAadhaarVerification(digits, 'error');
-    }
-  }
-}
-
-function scheduleAadhaarVerification() {
-  if (aadhaarVerificationTimer) window.clearTimeout(aadhaarVerificationTimer);
-  const digits = $('#employeeAadhaarNumber').value.replace(/\D/g, '');
-  if (!EmployeeDetailsShared.isValidAadhaar(digits)) {
-    aadhaarVerificationRequest += 1;
-    setAadhaarVerification(digits, 'unchecked');
-    return;
-  }
-  if (!hasUsableAadhaarDocument()) {
-    aadhaarVerificationRequest += 1;
-    setAadhaarVerification(digits, 'missing_document');
-    return;
-  }
-  setAadhaarVerification(digits, 'checking');
-  aadhaarVerificationTimer = window.setTimeout(() => {
-    aadhaarVerificationTimer = null;
-    void verifyAadhaarAgainstStoredDocument(digits);
-  }, 350);
 }
 
 function profileDeadlineTone(milliseconds) {
@@ -2996,7 +2896,7 @@ function updateEmployeeDetailsInputState() {
   }
 }
 
-function restoreEmployeeDetailsFormValues(values, { verifyAadhaar = true } = {}) {
+function restoreEmployeeDetailsFormValues(values) {
   if (!values || employeeDetailsData?.status === 'submitted') return;
   $('#employeeDateOfBirth').value = values.dateOfBirth || '';
   $('#employeeBloodGroup').value = values.bloodGroup || '';
@@ -3004,10 +2904,9 @@ function restoreEmployeeDetailsFormValues(values, { verifyAadhaar = true } = {})
   $('#employeeAadhaarNumber').value = EmployeeDetailsShared.formatAadhaar(values.aadhaarNumber || '');
   $('#employeeDetailsConsent').checked = values.consent === true;
   updateEmployeeDetailsInputState();
-  if (verifyAadhaar) scheduleAadhaarVerification();
 }
 
-async function refreshEmployeeDetails({ quiet = false, verifyAadhaar = true } = {}) {
+async function refreshEmployeeDetails({ quiet = false } = {}) {
   if (currentUser?.role !== 'employee') return null;
   const preserveForm = employeeDetailsFormHasUnsavedChanges();
   const formValues = preserveForm ? profileFormValues() : null;
@@ -3016,8 +2915,6 @@ async function refreshEmployeeDetails({ quiet = false, verifyAadhaar = true } = 
     renderEmployeeDetailsForm();
     if (formValues && employeeDetailsData.status !== 'submitted') {
       restoreEmployeeDetailsFormValues(formValues);
-    } else if (verifyAadhaar) {
-      void verifyAadhaarAgainstStoredDocument(employeeDetailsData.fields?.aadhaarNumber || '');
     }
     return employeeDetailsData;
   } catch (error) {
@@ -3038,7 +2935,6 @@ async function saveEmployeeDetailsDraft() {
     employeeDetailsData = await api('/api/profile/details', requestOptions('PUT', values));
     $('#employeeDetailsError').textContent = '';
     renderEmployeeDetailsForm();
-    void verifyAadhaarAgainstStoredDocument(employeeDetailsData.fields?.aadhaarNumber || '');
     return true;
   } catch (requestError) {
     $('#employeeDetailsError').textContent = requestError.message;
@@ -3086,9 +2982,6 @@ async function uploadEmployeeDocument(kind, file) {
       headers: {
         'Content-Type': 'application/pdf',
         'X-File-Name': uploadFile.name.replace(/[^A-Za-z0-9._ -]/g, '_'),
-        ...(kind === 'aadhaarCard'
-          ? { 'X-Aadhaar-Number': $('#employeeAadhaarNumber').value.replace(/\D/g, '') }
-          : {}),
       },
     });
     const latestFormValues = profileFormValues();
@@ -3097,25 +2990,18 @@ async function uploadEmployeeDocument(kind, file) {
     restoreEmployeeDetailsFormValues(latestFormValues);
     $('#employeeDetailsError').textContent = '';
   } catch (error) {
-    const aadhaarError = ['AADHAAR_MISMATCH', 'AADHAAR_UNREADABLE'].includes(error.payload?.code);
     const hasExistingDocument = Boolean(employeeDetailsData?.documents?.find((item) => item.kind === kind && item.name));
-    status.textContent = aadhaarError
-      ? error.payload.code === 'AADHAAR_MISMATCH' ? 'Not uploaded · number mismatch' : 'Not uploaded · number unreadable'
-      : 'Not uploaded · PDF required';
+    status.textContent = error.payload?.code === 'EMPLOYEE_DOCUMENT_REJECTED'
+      ? 'Not uploaded · document rejected'
+      : 'Not uploaded';
     status.classList.add('is-rejected');
     card.querySelector('.profile-document-name').textContent = hasExistingDocument
       ? `${error.message} Your previously uploaded document remains unchanged.`
       : error.message;
     $('#employeeDetailsError').textContent = '';
-    if (aadhaarError && !hasUsableAadhaarDocument()) {
-      setAadhaarVerification(
-        $('#employeeAadhaarNumber').value.replace(/\D/g, ''),
-        error.payload.code === 'AADHAAR_MISMATCH' ? 'mismatch' : 'unreadable',
-      );
-    }
     if (error.payload?.code === 'EMPLOYEE_DOCUMENT_REJECTED') {
       try {
-        await refreshEmployeeDetails({ quiet: true, verifyAadhaar: false });
+        await refreshEmployeeDetails({ quiet: true });
       } catch (refreshError) {
         showToast(`The upload was rejected. ${refreshError.message}`);
       }
@@ -5610,7 +5496,6 @@ async function signOut() {
   currentUser = null;
   window.YitranBirthdays?.reset();
   employeeDetailsData = null;
-  resetAadhaarVerification();
   employeeDetailsAdminData = null;
   employeeDetailsAdminRecord = null;
   employeeDetailsAdminEmployeeId = '';
@@ -5666,7 +5551,6 @@ function attachEvents() {
   $('#closeEmployeeDetailsSheet').addEventListener('click', hideEmployeeDetailsSheet);
   $('#employeeAadhaarNumber').addEventListener('input', (event) => {
     formatAadhaarInput(event);
-    scheduleAadhaarVerification();
     updateEmployeeDetailsInputState();
   });
   ['employeeDateOfBirth', 'employeeBloodGroup', 'employeeJoiningDate', 'employeeDetailsConsent'].forEach((id) => {
@@ -5689,11 +5573,6 @@ function attachEvents() {
       $('#employeeDetailsError').textContent = '';
     } catch (requestError) {
       $('#employeeDetailsError').textContent = requestError.message;
-      if (requestError.payload?.code === 'AADHAAR_MISMATCH') {
-        setAadhaarVerification($('#employeeAadhaarNumber').value.replace(/\D/g, ''), 'mismatch');
-      } else if (requestError.payload?.code === 'AADHAAR_UNREADABLE') {
-        setAadhaarVerification($('#employeeAadhaarNumber').value.replace(/\D/g, ''), 'unreadable');
-      }
     }
   });
   $$('.profile-document-card').forEach((card) => {
