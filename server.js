@@ -10,6 +10,7 @@ const ExcelJS = require('exceljs');
 const { Pool } = require('pg');
 const HOLIDAY_LISTS = require('./holiday-lists.js');
 const { createDocumentStore, configureDocumentStore, MAX_DOCUMENT_BYTES, sniffDocument } = require('./document-store.js');
+const { inspectEmployeeDocument } = require('./employee-document-quality.js');
 const {
   registerNotificationProvider,
   notificationProviders,
@@ -43,6 +44,8 @@ const SESSION_COOKIE = 'daymark_session';
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 const RESET_CODE_TTL_MS = 15 * 60 * 1000;
 const CHECKOUT_MINIMUM_DELAY_MS = 10 * 60 * 1000;
+const EMPLOYEE_DOCUMENT_CORRECTION_MS = 12 * 60 * 60 * 1000;
+const EMPLOYEE_DOCUMENT_ATTENDANCE_BLOCK_MS = 72 * 60 * 60 * 1000;
 const MAX_BODY_BYTES = 1_500_000;
 const MAX_PROFILE_PICTURE_LENGTH = 140_000;
 const MAX_IMPORT_FILE_BYTES = 1_000_000;
@@ -336,12 +339,17 @@ function employeeDetailsRecord(employeeId) {
       version: 0,
       aadhaarNumber: '',
       documents: {},
+      documentQualityIssues: {},
+      documentAttendanceBlockUntil: null,
       reminders: [],
       adminUpdates: [],
     };
   }
   const details = database.employeeDetails[employeeId];
   if (!details.documents) details.documents = {};
+  if (!details.documentQualityIssues || typeof details.documentQualityIssues !== 'object'
+    || Array.isArray(details.documentQualityIssues)) details.documentQualityIssues = {};
+  if (typeof details.documentAttendanceBlockUntil !== 'string') details.documentAttendanceBlockUntil = null;
   if (!Array.isArray(details.reminders)) details.reminders = [];
   if (!Array.isArray(details.adminUpdates)) details.adminUpdates = [];
   if (!['not_started', 'draft', 'submitted'].includes(details.status)) details.status = 'not_started';
@@ -367,6 +375,7 @@ function profileDeadlineState(employee, details, now = new Date()) {
 function profileDocumentList(details) {
   return Object.entries(EMPLOYEE_DOCUMENT_KINDS).map(([kind, label]) => {
     const document = details.documents[kind];
+    const issue = details.documentQualityIssues[kind];
     return document ? {
       kind,
       label,
@@ -374,7 +383,16 @@ function profileDocumentList(details) {
       mime: document.mime,
       size: document.size,
       createdAt: document.createdAt,
-    } : { kind, label, name: null, mime: null, size: 0, createdAt: null };
+      qualityIssue: issue && !issue.resolvedAt ? { ...issue } : null,
+    } : {
+      kind,
+      label,
+      name: null,
+      mime: null,
+      size: 0,
+      createdAt: null,
+      qualityIssue: issue && !issue.resolvedAt ? { ...issue } : null,
+    };
   });
 }
 
@@ -399,10 +417,128 @@ function profileDetailsView(employee, details, now = new Date()) {
     firstPromptedAt: details.firstPromptedAt || null,
     extendedUntil: details.extendedUntil || null,
     serverNow: now.toISOString(),
+    documentAttendanceBlockedUntil: Date.parse(details.documentAttendanceBlockUntil) > now.getTime()
+      ? details.documentAttendanceBlockUntil
+      : null,
     profileEnforcement: database.profileEnforcement,
     ...deadline,
     locked: details.status === 'submitted',
   };
+}
+
+function formatDocumentQualityTime(value) {
+  const timestamp = Date.parse(value);
+  if (!Number.isFinite(timestamp)) return '';
+  return `${new Date(timestamp).toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  })} IST`;
+}
+
+function documentQualityNotificationBody(issue, details, now) {
+  const blockedUntil = Date.parse(details.documentAttendanceBlockUntil);
+  if (blockedUntil > now.getTime()) {
+    if (issue.resolvedAt) {
+      return `Your replacement for the ${EMPLOYEE_DOCUMENT_KINDS[issue.kind]} was accepted, but check-in remains blocked until ${formatDocumentQualityTime(details.documentAttendanceBlockUntil)}. Check-out remains available.`;
+    }
+    return `Your ${EMPLOYEE_DOCUMENT_KINDS[issue.kind]} upload was rejected: ${issue.message} Check-in is blocked until ${formatDocumentQualityTime(details.documentAttendanceBlockUntil)}. Check-out remains available. Upload a clear replacement; the attendance block still lasts the full 72 hours.`;
+  }
+  return `Your ${EMPLOYEE_DOCUMENT_KINDS[issue.kind]} upload was rejected: ${issue.message} Upload a clear replacement within 12 hours, by ${formatDocumentQualityTime(issue.correctionDeadline)}. A second invalid upload after that window blocks check-in for 72 hours.`;
+}
+
+function isActiveDocumentAttendanceBlock(details, now = Date.now()) {
+  const until = Date.parse(details.documentAttendanceBlockUntil);
+  return Number.isFinite(until) && until > now ? details.documentAttendanceBlockUntil : null;
+}
+
+function recordDocumentQualityRejection(details, kind, failure, {
+  actorIsEmployee,
+  preserveExistingDocument = false,
+  now = new Date(),
+} = {}) {
+  const existing = details.documentQualityIssues[kind];
+  if (preserveExistingDocument
+    && (!existing || (existing.resolvedAt && !isActiveDocumentAttendanceBlock(details, now.getTime())))) return null;
+  const nowMs = now.getTime();
+  const issue = existing || {
+    kind,
+    firstRejectedAt: now.toISOString(),
+    correctionDeadline: new Date(nowMs + EMPLOYEE_DOCUMENT_CORRECTION_MS).toISOString(),
+    attempts: 0,
+  };
+  issue.kind = kind;
+  issue.reason = failure.code;
+  issue.message = failure.message;
+  issue.lastRejectedAt = now.toISOString();
+  issue.attempts = (Number.isSafeInteger(issue.attempts) ? issue.attempts : 0) + 1;
+  issue.readAt = null;
+  delete issue.resolvedAt;
+  const deadline = Date.parse(issue.correctionDeadline);
+  const activeBlock = isActiveDocumentAttendanceBlock(details, nowMs);
+  if (actorIsEmployee && deadline <= nowMs && !activeBlock) {
+    details.documentAttendanceBlockUntil = new Date(nowMs + EMPLOYEE_DOCUMENT_ATTENDANCE_BLOCK_MS).toISOString();
+    issue.blockedAt = now.toISOString();
+  }
+  details.documentQualityIssues[kind] = issue;
+  return issue;
+}
+
+function resolveDocumentQualityIssue(details, kind, now = new Date()) {
+  const issue = details.documentQualityIssues[kind];
+  if (!issue) return;
+  if (isActiveDocumentAttendanceBlock(details, now.getTime())) {
+    issue.resolvedAt = now.toISOString();
+    issue.readAt = null;
+    return;
+  }
+  delete details.documentQualityIssues[kind];
+}
+
+function recordDocumentQualityRejectionAudit(employee, kind, failure, actor, now) {
+  appendAuditEntry({
+    actorId: actor.id,
+    actorName: actor.name,
+    action: 'employee.document_quality_rejected',
+    targetType: 'employee',
+    targetId: employee.id,
+    summary: `Rejected the ${kind} upload for image quality: ${failure.code}.`,
+    at: now.toISOString(),
+  });
+}
+
+async function migrateExistingEmployeeDocumentQuality() {
+  let changed = false;
+  const now = new Date();
+  for (const employee of database.users.filter((user) => user.role === 'employee')) {
+    const details = employeeDetailsRecord(employee.id);
+    for (const [kind, metadata] of Object.entries(details.documents)) {
+      if (!metadata || !['image/jpeg', 'image/png'].includes(metadata.mime)
+        || details.documentQualityIssues[kind]) continue;
+      let document;
+      try {
+        document = await documentStore.readDocument(metadata.docId);
+      } catch (error) {
+        if (error.code !== 'DOCUMENT_INTEGRITY_ERROR' && !(error instanceof SyntaxError)) throw error;
+        document = null;
+      }
+      const result = document
+        ? await inspectEmployeeDocument(document.buffer, document.mime)
+        : { valid: false, code: 'IMAGE_UNREADABLE', message: 'The saved image could not be read. Upload a clear JPEG or PNG photo of the complete document.' };
+      if (result.valid || !['IMAGE_BLANK', 'IMAGE_UNREADABLE'].includes(result.code)) continue;
+      await documentStore.deleteDocument(metadata.docId);
+      delete details.documents[kind];
+      const issue = recordDocumentQualityRejection(details, kind, result, {
+        actorIsEmployee: false,
+        now,
+      });
+      recordDocumentQualityRejectionAudit(employee, kind, result, { id: 'system', name: 'System' }, now);
+      issue.readAt = null;
+      details.version += 1;
+      changed = true;
+    }
+  }
+  if (changed) await saveDatabase();
 }
 
 function addEmployeeAdminUpdate(details, now = new Date()) {
@@ -420,6 +556,20 @@ registerNotificationProvider((employee, now) => {
   if (employee.role !== 'employee' || isProfileDeadlineExempt(employee)) return [];
   const details = employeeDetailsRecord(employee.id);
   const items = [];
+  for (const [kind, issue] of Object.entries(details.documentQualityIssues)) {
+    const activeBlock = isActiveDocumentAttendanceBlock(details, now.getTime());
+    if (issue.resolvedAt && !activeBlock) continue;
+    items.push({
+      id: `virtual:employee-details-document-quality:${kind}`,
+      type: 'profile_document_rejected',
+      title: activeBlock ? 'Attendance check-in temporarily blocked' : 'Employee document rejected',
+      body: documentQualityNotificationBody({ ...issue, kind }, details, now),
+      priority: 'important',
+      createdAt: issue.lastRejectedAt || issue.firstRejectedAt || now.toISOString(),
+      read: Boolean(issue.readAt),
+      acknowledged: false,
+    });
+  }
   if (details.status !== 'submitted') {
     const { dueAt } = profileDeadlineState(employee, details, now);
     items.push({
@@ -1469,6 +1619,12 @@ async function handleApiInternal(request, response, url) {
           changed = true;
         }
       }
+      for (const issue of Object.values(details.documentQualityIssues)) {
+        if (!issue.readAt) {
+          issue.readAt = now;
+          changed = true;
+        }
+      }
     }
     if (changed) {
       await saveDatabase({ bumpRevision: false });
@@ -1490,9 +1646,12 @@ async function handleApiInternal(request, response, url) {
         details.deadlineReadAt = now;
         updated = true;
       } else {
+        const documentQualityMatch = /^virtual:employee-details-document-quality:(aadhaarCard|qualification|resume)$/.exec(notificationId);
         const reminderMatch = /^virtual:employee-details-reminder:([0-9a-f-]+)$/.exec(notificationId);
         const updateMatch = /^virtual:employee-details-updated:([0-9a-f-]+)$/.exec(notificationId);
-        const target = reminderMatch
+        const target = documentQualityMatch
+          ? details.documentQualityIssues[documentQualityMatch[1]]
+          : reminderMatch
           ? details.reminders.find((item) => item.id === reminderMatch[1])
           : updateMatch ? details.adminUpdates.find((item) => item.id === updateMatch[1]) : null;
         if (target && notificationAction[2] === 'read') {
@@ -2024,7 +2183,8 @@ async function handleApiInternal(request, response, url) {
       await writeProfileDocument(response, document, metadata.name, true);
       return;
     }
-    if (details.status === 'submitted') {
+    const activeQualityIssue = details.documentQualityIssues[kind] && !details.documentQualityIssues[kind].resolvedAt;
+    if (details.status === 'submitted' && !(request.method === 'PUT' && activeQualityIssue && !details.documents[kind])) {
       return sendCodedError(response, 409, 'Your details have been submitted and can no longer be edited.', 'PROFILE_DETAILS_LOCKED');
     }
     if (request.method === 'DELETE') {
@@ -2043,6 +2203,27 @@ async function handleApiInternal(request, response, url) {
     if (profileDocumentBytes(details, kind) + buffer.length > 8 * 1024 * 1024) {
       return sendCodedError(response, 413, 'Employee documents must total 8 MB or less.', 'PROFILE_DOCUMENT_LIMIT');
     }
+    const mime = sniffDocument(buffer);
+    if (!mime) return sendCodedError(response, 415, 'Only PDF, JPEG, and PNG documents are allowed.', 'UNSUPPORTED_DOCUMENT');
+    const quality = await inspectEmployeeDocument(buffer, mime);
+    if (!quality.valid) {
+      const previous = details.documents[kind];
+      const issue = recordDocumentQualityRejection(details, kind, quality, {
+        actorIsEmployee: true,
+        preserveExistingDocument: Boolean(previous && !activeQualityIssue),
+      });
+      if (issue) {
+        recordDocumentQualityRejectionAudit(auth.user, kind, quality, auth.user, new Date());
+        await saveDatabase();
+        notificationReadRevision += 1;
+        const blockedUntil = isActiveDocumentAttendanceBlock(details);
+        return sendCodedError(response, 422, quality.message, 'EMPLOYEE_DOCUMENT_REJECTED', {
+          correctionDeadline: issue.correctionDeadline,
+          attendanceBlockedUntil: blockedUntil,
+        });
+      }
+      return sendCodedError(response, 422, quality.message, 'EMPLOYEE_DOCUMENT_REJECTED');
+    }
     const name = sanitiseDocumentName(request.headers['x-file-name'] || EMPLOYEE_DOCUMENT_KINDS[kind]);
     const docId = await documentStore.saveDocument({
       ownerId: auth.user.id,
@@ -2050,6 +2231,7 @@ async function handleApiInternal(request, response, url) {
       buffer,
     });
     const previous = details.documents[kind];
+    const wasSubmitted = details.status === 'submitted';
     const document = await documentStore.readDocument(docId);
     details.documents[kind] = {
       docId,
@@ -2058,12 +2240,14 @@ async function handleApiInternal(request, response, url) {
       size: document.size,
       createdAt: document.createdAt,
     };
-    details.status = 'draft';
+    resolveDocumentQualityIssue(details, kind);
+    if (!wasSubmitted) details.status = 'draft';
     details.version += 1;
     details.updatedAt = new Date().toISOString();
     details.updatedBy = auth.user.id;
     await saveDatabase();
     if (previous) await documentStore.deleteDocument(previous.docId);
+    notificationReadRevision += 1;
     return sendJson(response, 200, profileDetailsView(auth.user, details));
   }
 
@@ -2342,6 +2526,26 @@ async function handleApiInternal(request, response, url) {
     if (profileDocumentBytes(details, kind) + buffer.length > 8 * 1024 * 1024) {
       return sendCodedError(response, 413, 'Employee documents must total 8 MB or less.', 'PROFILE_DOCUMENT_LIMIT');
     }
+    const mime = sniffDocument(buffer);
+    if (!mime) return sendCodedError(response, 415, 'Only PDF, JPEG, and PNG documents are allowed.', 'UNSUPPORTED_DOCUMENT');
+    const quality = await inspectEmployeeDocument(buffer, mime);
+    if (!quality.valid) {
+      const previous = details.documents[kind];
+      const issue = recordDocumentQualityRejection(details, kind, quality, {
+        actorIsEmployee: false,
+        preserveExistingDocument: Boolean(previous && !details.documentQualityIssues[kind]),
+      });
+      if (issue) {
+        recordDocumentQualityRejectionAudit(employee, kind, quality, auth.user, new Date());
+        await saveDatabase();
+        notificationReadRevision += 1;
+        return sendCodedError(response, 422, quality.message, 'EMPLOYEE_DOCUMENT_REJECTED', {
+          correctionDeadline: issue.correctionDeadline,
+          attendanceBlockedUntil: isActiveDocumentAttendanceBlock(details),
+        });
+      }
+      return sendCodedError(response, 422, quality.message, 'EMPLOYEE_DOCUMENT_REJECTED');
+    }
     const name = sanitiseDocumentName(request.headers['x-file-name'] || EMPLOYEE_DOCUMENT_KINDS[kind]);
     const docId = await documentStore.saveDocument({
       ownerId: employee.id,
@@ -2357,6 +2561,7 @@ async function handleApiInternal(request, response, url) {
       size: document.size,
       createdAt: document.createdAt,
     };
+    resolveDocumentQualityIssue(details, kind);
     details.version += 1;
     details.updatedAt = new Date().toISOString();
     details.updatedBy = auth.user.id;
@@ -2372,6 +2577,7 @@ async function handleApiInternal(request, response, url) {
       summary: `${kind} document ${previous ? 'replaced' : 'uploaded'}.`,
     });
     await saveDatabase();
+    notificationReadRevision += 1;
     if (previous) await documentStore.deleteDocument(previous.docId);
     return sendJson(response, 200, profileDetailsView(employee, details));
   }
@@ -3308,6 +3514,19 @@ async function handleApiInternal(request, response, url) {
     const body = await readRequestBody(request);
     if (!isObject(body)) return sendJson(response, 400, { error: 'Choose check-in or check-out.' });
     if (!['check-in', 'check-out'].includes(body.action)) return sendJson(response, 400, { error: 'Choose check-in or check-out.' });
+    if (body.action === 'check-in') {
+      const details = employeeDetailsRecord(auth.user.id);
+      const blockedUntil = isActiveDocumentAttendanceBlock(details);
+      if (blockedUntil) {
+        return sendCodedError(
+          response,
+          403,
+          `Check-in is temporarily unavailable because an employee-details image was rejected. Check-out remains available. Check-in access returns after ${formatDocumentQualityTime(blockedUntil)}.`,
+          'DOCUMENT_QUALITY_ATTENDANCE_BLOCK',
+          { blockedUntil },
+        );
+      }
+    }
     if (body.action === 'check-in' && database.profileEnforcement === 'block') {
       const details = employeeDetailsRecord(auth.user.id);
       const dueAt = profileDeadlineState(auth.user, details).dueAt;
@@ -3637,6 +3856,7 @@ server.on('error', (error) => {
 async function startServer() {
   database = await readDatabase();
   if (migrateDatabase()) await saveDatabase();
+  await migrateExistingEmployeeDocumentQuality();
   server.listen(PORT, HOST, () => {
     console.log(`Daymark is listening on http://localhost:${PORT}`);
     console.log('For employee phones, publish this server behind HTTPS and use that secure address.');

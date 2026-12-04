@@ -78,7 +78,9 @@ function createDocumentStore({ pool, directory }) {
     if (!row) return null;
     const buffer = row.data;
     const digest = crypto.createHash('sha256').update(buffer).digest('hex');
-    if (digest !== row.sha256) throw new Error('Document integrity check failed.');
+    if (digest !== row.sha256) {
+      throw Object.assign(new Error('Document integrity check failed.'), { code: 'DOCUMENT_INTEGRITY_ERROR' });
+    }
     return { ...row, buffer, mime: sniffDocument(buffer) };
   }
 

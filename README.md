@@ -4,7 +4,7 @@ Yitran ERP is a Node.js attendance website with administrator-managed office bou
 
 ## Run on your computer
 
-Requirements: Install Node.js 18 or newer (LTS) and Visual Studio Code. Node.js includes npm, which installs the server's PostgreSQL driver. VS Code cannot find Node.js until Node is installed and VS Code is restarted. Download the Windows installer from https://nodejs.org/en/download, keep the default option to add Node to PATH, finish setup, then restart VS Code.
+Requirements: Install Node.js 20.9 or newer (LTS) and Visual Studio Code. Node.js includes npm, which installs the server's PostgreSQL driver. VS Code cannot find Node.js until Node is installed and VS Code is restarted. Download the Windows installer from https://nodejs.org/en/download, keep the default option to add Node to PATH, finish setup, then restart VS Code.
 
 Do not use VS Code’s generic **Run Code** button on `index.html` or `app.js`; that opens or runs a file directly without the server. The sign-in screen explains the correct startup steps if a file is opened directly.
 
@@ -61,6 +61,8 @@ Administrators also have a read-only audit activity list for location changes an
 ## Employee details
 
 Employees can submit and update their personal and bank details from **Profile**, with supporting documents and a profile photo. Employee details and documents are stored unencrypted. Keep the database and backups private and restrict who can access Render and Neon. Administrators can review submitted details and manage completion reminders and enforcement from the employee-details page. Incomplete details receive a 72-hour completion deadline after the employee first opens the workspace. Resigned and terminated accounts stop having workspace access on their recorded end date.
+
+Employee-detail image uploads are decoded and screened for minimum dimensions and visible detail; blank, unreadable, or low-quality images are rejected for employees and administrators alike. A rejected upload starts a fixed 12-hour correction window. A further invalid employee upload after that window blocks check-in for 72 hours; check-out remains available and profile-enforcement settings cannot override this rule. This quality check does not verify document authenticity or identity.
 
 ## Birthdays
 

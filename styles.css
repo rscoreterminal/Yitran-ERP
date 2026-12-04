@@ -1705,6 +1705,7 @@ td.name { color: var(--text); font-weight: 700; }
 .profile-document-card > div { display: grid; min-width: 0; flex: 1; gap: 3px; }
 .profile-document-card strong { color: var(--text); font-size: 13px; }
 .profile-document-status, .profile-document-name { color: var(--text2); font-size: 12px; overflow-wrap: anywhere; }
+.profile-document-status.is-rejected { color: var(--bad); font-weight: 700; }
 .profile-document-card progress { width: 100%; height: 5px; }
 .profile-document-card .button { flex: 0 0 auto; }
 .profile-consent { display: flex; align-items: flex-start; gap: 10px; padding: 6px 22px 18px; color: var(--text2); font-size: 13px; line-height: 1.5; }

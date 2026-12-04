@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const ExcelJS = require('exceljs');
+const sharp = require('sharp');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const net = require('node:net');
@@ -19,6 +20,7 @@ const {
   deadlineFor,
 } = require('../employee-details-logic.js');
 const { formatCountdown } = require('../employee-details-shared.js');
+const { inspectEmployeeDocument } = require('../employee-document-quality.js');
 const {
   BIRTHDAY_TOMORROW_HEADS_UP_HOUR_IST,
   birthdayWindow,
@@ -91,6 +93,21 @@ test('location helpers validate coordinates, shorten addresses, and bound cache'
   assert.equal(Object.keys(boundedCache).length, 200);
   assert.equal(boundedCache['key-0'], undefined);
   assert.equal(boundedCache['key-200'].address, 'Address 200');
+});
+
+test('employee document checker rejects blank, corrupt, and low-resolution images', async () => {
+  const readable = await makeReadableDocumentImage();
+  assert.deepEqual(await inspectEmployeeDocument(readable, 'image/png'), { valid: true, mime: 'image/png' });
+  assert.equal((await inspectEmployeeDocument(Buffer.from('%PDF-1.4'), 'application/pdf')).valid, true);
+
+  const redGradient = await makeBlankRedGradient();
+  const blankResult = await inspectEmployeeDocument(redGradient, 'image/png');
+  assert.equal(blankResult.valid, false);
+  assert.equal(blankResult.code, 'IMAGE_BLANK');
+
+  const small = await sharp({ create: { width: 120, height: 100, channels: 3, background: '#ffffff' } }).png().toBuffer();
+  assert.equal((await inspectEmployeeDocument(small, 'image/png')).code, 'IMAGE_TOO_SMALL');
+  assert.equal((await inspectEmployeeDocument(Buffer.from('not an image'), 'image/jpeg')).code, 'IMAGE_UNREADABLE');
 });
 
 test('birthday client helpers preserve multi-person lists and choose one dated greeting deterministically', () => {
@@ -515,6 +532,7 @@ async function withServer(t, run, initialState, serverOptions) {
   if (initialState) {
     fs.writeFileSync(path.join(dataDirectory, 'attendance.json'), JSON.stringify(initialState));
   }
+  if (typeof serverOptions?.prepareData === 'function') await serverOptions.prepareData(dataDirectory);
   let app;
   t.after(async () => {
     if (app) await app.stop();
@@ -612,6 +630,65 @@ function profilePicture(width = 1, height = 1) {
     0x01, 0x01, 0x11, 0x00, 0xff, 0xd9,
   ]);
   return `data:image/jpeg;base64,${bytes.toString('base64')}`;
+}
+
+function authenticatedEmployee(id, password) {
+  const salt = '0123456789abcdef0123456789abcdef';
+  return {
+    id,
+    name: 'Quality Check Employee',
+    role: 'employee',
+    active: true,
+    employmentStatus: 'Active',
+    designation: 'Engineer',
+    salt,
+    passwordHash: crypto.scryptSync(password, salt, 64).toString('hex'),
+    mustChangePassword: false,
+  };
+}
+
+async function makeReadableDocumentImage(width = 640, height = 480) {
+  const pixels = Buffer.alloc(width * height * 3, 255);
+  const paint = (x, y, value) => {
+    const offset = (y * width + x) * 3;
+    pixels[offset] = value;
+    pixels[offset + 1] = value;
+    pixels[offset + 2] = value;
+  };
+  for (let x = 20; x < width - 20; x += 1) {
+    for (let thickness = 0; thickness < 3; thickness += 1) {
+      paint(x, 20 + thickness, 25);
+      paint(x, height - 21 - thickness, 25);
+    }
+  }
+  for (let y = 20; y < height - 20; y += 1) {
+    for (let thickness = 0; thickness < 3; thickness += 1) {
+      paint(20 + thickness, y, 25);
+      paint(width - 21 - thickness, y, 25);
+    }
+  }
+  for (let row = 0; row < 9; row += 1) {
+    const y = 65 + row * 38;
+    const lineLength = width - 100 - ((row * 73) % 180);
+    for (let x = 45; x < Math.min(width - 30, 45 + lineLength); x += 1) {
+      for (let thickness = 0; thickness < (row % 3) + 2; thickness += 1) paint(x, y + thickness, 35);
+    }
+  }
+  return sharp(pixels, { raw: { width, height, channels: 3 } }).png().toBuffer();
+}
+
+async function makeBlankRedGradient(width = 640, height = 480) {
+  const pixels = Buffer.alloc(width * height * 3);
+  for (let y = 0; y < height; y += 1) {
+    const red = 255 - Math.round((y / (height - 1)) * 80);
+    for (let x = 0; x < width; x += 1) {
+      const offset = (y * width + x) * 3;
+      pixels[offset] = red;
+      pixels[offset + 1] = Math.round(red * 0.02);
+      pixels[offset + 2] = Math.round(red * 0.02);
+    }
+  }
+  return sharp(pixels, { raw: { width, height, channels: 3 } }).png().toBuffer();
 }
 
 test('startup migration seeds once, assigns legacy record ids, preserves punches, and keeps deactivated seeds', async (t) => {
@@ -2507,6 +2584,230 @@ test('employee detail validators use Verhoeff, server dates, and IST employment 
   assert.equal(formatCountdown(-(3 * 60 * 60 * 1000 + 12 * 60 * 1000)), 'Overdue by 3 h 12 m');
 });
 
+test('employee document image rejection is notified and a valid replacement clears the rejection', async (t) => {
+  await withServer(t, async (app) => {
+    const adminCookie = await createAdmin(app);
+    const employeeCookie = await createEmployee(app, adminCookie, 'EMP-QUALITY-1');
+    const rejected = await app.requestRaw('/api/profile/documents/qualification', {
+      method: 'PUT',
+      cookie: employeeCookie,
+      headers: { 'Content-Type': 'image/png', 'X-File-Name': 'qualification.png' },
+      body: await makeBlankRedGradient(),
+    });
+    const rejectionPayload = JSON.parse(rejected.body.toString());
+    assert.equal(rejected.status, 422);
+    assert.equal(rejectionPayload.code, 'EMPLOYEE_DOCUMENT_REJECTED');
+    assert.match(rejectionPayload.error, /appears blank|visible detail/i);
+
+    const details = await app.request('/api/profile/details', { cookie: employeeCookie });
+    const rejectedDocument = details.payload.documents.find((item) => item.kind === 'qualification');
+    assert.equal(rejectedDocument.name, null);
+    assert.equal(rejectedDocument.qualityIssue.reason, 'IMAGE_BLANK');
+    assert.ok(Date.parse(rejectedDocument.qualityIssue.correctionDeadline) > Date.now());
+    const notifications = await app.request('/api/notifications', { cookie: employeeCookie });
+    const qualityNotification = notifications.payload.items.find((item) => item.type === 'profile_document_rejected');
+    assert.ok(qualityNotification);
+    assert.match(qualityNotification.body, /within 12 hours/);
+
+    const replacement = await app.requestRaw('/api/profile/documents/qualification', {
+      method: 'PUT',
+      cookie: employeeCookie,
+      headers: { 'Content-Type': 'image/png', 'X-File-Name': 'qualification.png' },
+      body: await makeReadableDocumentImage(),
+    });
+    assert.equal(replacement.status, 200);
+    const replacementPayload = JSON.parse(replacement.body.toString());
+    assert.equal(replacementPayload.status, 'draft');
+    assert.equal(replacementPayload.documents.find((item) => item.kind === 'qualification').qualityIssue, null);
+    assert.equal((await app.request('/api/notifications', { cookie: employeeCookie })).payload.items
+      .some((item) => item.type === 'profile_document_rejected'), false);
+
+    const employeeId = (await app.request('/api/me', { cookie: employeeCookie })).payload.user.id;
+    const adminRejected = await app.requestRaw(
+      `/api/admin/employees/${encodeURIComponent(employeeId)}/documents/resume`,
+      {
+        method: 'PUT',
+        cookie: adminCookie,
+        headers: { 'Content-Type': 'image/png', 'X-File-Name': 'resume.png' },
+        body: await makeBlankRedGradient(),
+      },
+    );
+    assert.equal(adminRejected.status, 422);
+    const adminDetails = await app.request(`/api/admin/employees/${encodeURIComponent(employeeId)}/details`, {
+      cookie: adminCookie,
+    });
+    assert.equal(adminDetails.payload.documents.find((item) => item.kind === 'resume').qualityIssue.reason, 'IMAGE_BLANK');
+    assert.ok((await app.request('/api/notifications', { cookie: employeeCookie })).payload.items
+      .some((item) => item.type === 'profile_document_rejected'));
+  });
+});
+
+test('startup rejects legacy blank employee images and allows replacement on submitted profiles', async (t) => {
+  const employeeId = 'EMP-LEGACY-QUALITY';
+  const password = 'legacy-quality-password';
+  const documentId = crypto.randomUUID();
+  const image = await makeBlankRedGradient();
+  const hash = crypto.createHash('sha256').update(image).digest('hex');
+  const initialState = {
+    users: [authenticatedEmployee(employeeId, password)],
+    records: [],
+    employeeDetails: {
+      [employeeId]: {
+        status: 'submitted',
+        version: 3,
+        documents: {
+          qualification: {
+            docId: documentId,
+            name: 'qualification.png',
+            mime: 'image/png',
+            size: image.length,
+            createdAt: new Date().toISOString(),
+          },
+        },
+      },
+    },
+    profileEnforcement: 'off',
+  };
+  await withServer(t, async (app, dataDirectory) => {
+    const login = await app.request('/api/login', {
+      method: 'POST',
+      body: { username: employeeId, password, role: 'employee' },
+    });
+    assert.equal(login.status, 200);
+    const details = await app.request('/api/profile/details', { cookie: login.cookie });
+    const rejectedDocument = details.payload.documents.find((item) => item.kind === 'qualification');
+    assert.equal(details.payload.status, 'submitted');
+    assert.equal(rejectedDocument.name, null);
+    assert.equal(rejectedDocument.qualityIssue.reason, 'IMAGE_BLANK');
+    const notification = await app.request('/api/notifications', { cookie: login.cookie });
+    assert.ok(notification.payload.items.some((item) => item.type === 'profile_document_rejected'));
+    assert.equal(fs.existsSync(path.join(dataDirectory, 'documents', `${documentId}.json`)), false);
+
+    const replacement = await app.requestRaw('/api/profile/documents/qualification', {
+      method: 'PUT',
+      cookie: login.cookie,
+      headers: { 'Content-Type': 'image/png', 'X-File-Name': 'replacement.png' },
+      body: await makeReadableDocumentImage(),
+    });
+    assert.equal(replacement.status, 200);
+    const replacementPayload = JSON.parse(replacement.body.toString());
+    assert.equal(replacementPayload.status, 'submitted');
+    assert.equal(replacementPayload.documents.find((item) => item.kind === 'qualification').qualityIssue, null);
+  }, initialState, {
+    prepareData: async (dataDirectory) => {
+      const documentsDirectory = path.join(dataDirectory, 'documents');
+      fs.mkdirSync(documentsDirectory, { recursive: true });
+      fs.writeFileSync(path.join(documentsDirectory, `${documentId}.json`), JSON.stringify({
+        id: documentId,
+        ownerId: employeeId,
+        kind: 'employee-qualification',
+        mime: 'image/png',
+        size: image.length,
+        sha256: hash,
+        data: image.toString('base64'),
+        createdAt: new Date().toISOString(),
+      }));
+    },
+  });
+});
+
+test('repeat invalid documents block check-in for 72 hours without blocking check-out or admin policy settings', async (t) => {
+  const employeeId = 'EMP-QUALITY-BLOCK';
+  const password = 'quality-block-password';
+  const adminPassword = 'quality-admin-password';
+  const salt = '0123456789abcdef0123456789abcdef';
+  const blockedUntil = null;
+  const initialState = {
+    users: [
+      authenticatedEmployee(employeeId, password),
+      {
+        id: 'ADMIN-QUALITY',
+        username: 'qualityadmin',
+        name: 'Quality Admin',
+        role: 'admin',
+        active: true,
+        salt,
+        passwordHash: crypto.scryptSync(adminPassword, salt, 64).toString('hex'),
+      },
+    ],
+    records: [],
+    employeeDetails: {
+      [employeeId]: {
+        status: 'submitted',
+        version: 2,
+        documents: {},
+        documentQualityIssues: {
+          qualification: {
+            kind: 'qualification',
+            reason: 'IMAGE_BLANK',
+            message: 'This image appears blank or lacks enough visible detail to review.',
+            firstRejectedAt: new Date(Date.now() - 13 * 60 * 60 * 1000).toISOString(),
+            lastRejectedAt: new Date(Date.now() - 13 * 60 * 60 * 1000).toISOString(),
+            correctionDeadline: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+            attempts: 1,
+            readAt: null,
+          },
+        },
+        documentAttendanceBlockUntil: blockedUntil,
+      },
+    },
+    profileEnforcement: 'block',
+  };
+  await withServer(t, async (app) => {
+    const employeeLogin = await app.request('/api/login', {
+      method: 'POST',
+      body: { username: employeeId, password, role: 'employee' },
+    });
+    const adminLogin = await app.request('/api/login', {
+      method: 'POST',
+      body: { username: 'qualityadmin', password: adminPassword, role: 'admin' },
+    });
+    assert.equal(employeeLogin.status, 200);
+    assert.equal(adminLogin.status, 200);
+    const rejected = await app.requestRaw('/api/profile/documents/qualification', {
+      method: 'PUT',
+      cookie: employeeLogin.cookie,
+      headers: { 'Content-Type': 'image/png', 'X-File-Name': 'qualification.png' },
+      body: await makeBlankRedGradient(),
+    });
+    const rejectionPayload = JSON.parse(rejected.body.toString());
+    assert.equal(rejected.status, 422);
+    assert.ok(Date.parse(rejectionPayload.attendanceBlockedUntil) > Date.now());
+    assert.ok(Math.abs(Date.parse(rejectionPayload.attendanceBlockedUntil) - Date.now() - 72 * 60 * 60 * 1000) < 5000);
+
+    const setProfileEnforcementOff = await app.request('/api/admin/profile-enforcement', {
+      method: 'POST',
+      cookie: adminLogin.cookie,
+      body: { profileEnforcement: 'off' },
+    });
+    assert.equal(setProfileEnforcementOff.status, 200);
+    const blockedCheckIn = await app.request('/api/attendance', {
+      method: 'POST',
+      cookie: employeeLogin.cookie,
+      body: { action: 'check-in' },
+    });
+    assert.equal(blockedCheckIn.status, 403);
+    assert.equal(blockedCheckIn.payload.code, 'DOCUMENT_QUALITY_ATTENDANCE_BLOCK');
+    const checkout = await app.request('/api/attendance', {
+      method: 'POST',
+      cookie: employeeLogin.cookie,
+      body: attendanceBody('check-out'),
+    });
+    assert.equal(checkout.status, 409);
+    assert.match(checkout.payload.error, /Check in before checking out/i);
+
+    const validReplacement = await app.requestRaw('/api/profile/documents/qualification', {
+      method: 'PUT',
+      cookie: employeeLogin.cookie,
+      headers: { 'Content-Type': 'image/png', 'X-File-Name': 'qualification.png' },
+      body: await makeReadableDocumentImage(),
+    });
+    assert.equal(validReplacement.status, 200);
+    const validReplacementPayload = JSON.parse(validReplacement.body.toString());
+    assert.ok(Date.parse(validReplacementPayload.documentAttendanceBlockedUntil) > Date.now());
+  }, initialState);
+});
+
 test('employee details are plaintext, role-scoped, versioned, and deletable', async (t) => {
   await withServer(t, async (app, dataDirectory) => {
     const adminCookie = await createAdmin(app);
@@ -2547,7 +2848,7 @@ test('employee details are plaintext, role-scoped, versioned, and deletable', as
     assert.equal(badType.status, 415);
     for (const [kind, body, name, mime] of [
       ['aadhaarCard', pdf, 'aadhaar.pdf', 'application/pdf'],
-      ['qualification', Buffer.from(profilePicture().split(',')[1], 'base64'), 'qualification.jpg', 'image/jpeg'],
+      ['qualification', await makeReadableDocumentImage(), 'qualification.png', 'image/png'],
       ['resume', pdf, 'resume.pdf', 'application/pdf'],
     ]) {
       const upload = await app.requestRaw(`/api/profile/documents/${kind}`, {

@@ -2386,6 +2386,17 @@ function renderNotificationPanel() {
       });
       card.append(complete);
     }
+    if (item.type === 'profile_document_rejected') {
+      const replace = document.createElement('button');
+      replace.type = 'button';
+      replace.className = 'text-button notification-complete-details';
+      replace.textContent = 'Review and replace document';
+      replace.addEventListener('click', async () => {
+        closeNotificationPanel();
+        await showEmployeeDetailsSheet();
+      });
+      card.append(replace);
+    }
     if (item.attachment) {
       const link = document.createElement('a');
       link.className = 'notification-attachment';
@@ -2700,17 +2711,39 @@ function renderEmployeeDetailsForm() {
   Object.keys(PROFILE_DOCUMENT_LABELS).forEach((kind) => {
     const card = $(`[data-profile-document="${kind}"]`);
     const document = documents.get(kind);
-    card.querySelector('.profile-document-status').textContent = document?.name
-      ? `${document.mime === 'application/pdf' ? 'PDF' : document.mime === 'image/jpeg' ? 'JPG' : 'PNG'} · ${formatNotificationBytes(document.size)}`
-      : 'Not uploaded';
-    card.querySelector('.profile-document-name').textContent = document?.name || '';
+    const qualityIssue = document?.qualityIssue;
+    const status = card.querySelector('.profile-document-status');
+    status.textContent = qualityIssue
+      ? 'Rejected · replace this image'
+      : document?.name
+        ? `${document.mime === 'application/pdf' ? 'PDF' : document.mime === 'image/jpeg' ? 'JPG' : 'PNG'} · ${formatNotificationBytes(document.size)}`
+        : 'Not uploaded';
+    status.classList.toggle('is-rejected', Boolean(qualityIssue));
+    const correctionDeadline = qualityIssue?.correctionDeadline
+      ? new Date(qualityIssue.correctionDeadline).toLocaleString('en-IN', {
+        timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short',
+      })
+      : '';
+    card.querySelector('.profile-document-name').textContent = qualityIssue
+      ? `${qualityIssue.message}${correctionDeadline ? ` Replace by ${correctionDeadline} IST.` : ''}`
+      : document?.name || '';
     card.querySelector('.profile-document-remove').hidden = !document?.name;
     card.dataset.documentId = document?.name ? 'present' : '';
+    const locked = details.status === 'submitted';
+    card.querySelector('.profile-document-input').disabled = locked && !qualityIssue;
+    card.querySelector('.profile-document-choose').disabled = locked && !qualityIssue;
+    card.querySelector('.profile-document-remove').disabled = locked && !qualityIssue;
   });
   const count = profileCompletionCount();
   $('#employeeDetailsProgress').textContent = `${count} of 8 done`;
   $('#employeeDetailsSummary').hidden = details.status !== 'submitted';
   $('#employeeDetailsReadOnlyMessage').hidden = details.status !== 'submitted';
+  if (details.status === 'submitted') {
+    const hasRejectedDocument = (details.documents || []).some((item) => item.qualityIssue);
+    $('#employeeDetailsReadOnlyMessage').textContent = hasRejectedDocument
+      ? 'Your details are submitted. Replace the rejected document below; other fields remain locked.'
+      : 'To change anything, contact your administrator.';
+  }
   $('#employeeDetailsActions').hidden = details.status === 'submitted';
   $('#openEmployeeDetailsButton').textContent = details.status === 'submitted' ? 'View details' : 'Complete details';
   const mandatory = isProfileBlockMandatory();
@@ -2727,7 +2760,16 @@ function renderEmployeeDetailsForm() {
   }
   const locked = details.status === 'submitted';
   $$('#employeeDetailsForm input, #employeeDetailsForm select').forEach((input) => { input.disabled = locked; });
-  $$('.profile-document-choose, .profile-document-remove').forEach((button) => { button.disabled = locked; });
+  $$('.profile-document-choose, .profile-document-remove').forEach((button) => {
+    const card = button.closest('[data-profile-document]');
+    const hasQualityIssue = Boolean(documents.get(card?.dataset.profileDocument)?.qualityIssue);
+    button.disabled = locked && !hasQualityIssue;
+  });
+  $$('.profile-document-input').forEach((input) => {
+    const card = input.closest('[data-profile-document]');
+    const hasQualityIssue = Boolean(documents.get(card?.dataset.profileDocument)?.qualityIssue);
+    input.disabled = locked && !hasQualityIssue;
+  });
   $('#submitEmployeeDetails').disabled = Boolean(validateProfileForm(true)) || locked;
   $('#saveEmployeeDetailsDraft').disabled = locked;
   updateProfileDeadlineCountdown();
@@ -2814,6 +2856,13 @@ async function uploadEmployeeDocument(kind, file) {
   } catch (error) {
     status.textContent = 'Upload failed · choose to retry';
     $('#employeeDetailsError').textContent = error.message;
+    if (error.payload?.code === 'EMPLOYEE_DOCUMENT_REJECTED') {
+      try {
+        await refreshEmployeeDetails({ quiet: true });
+      } catch (refreshError) {
+        showToast(`The upload was rejected. ${refreshError.message}`);
+      }
+    }
   } finally {
     progress.hidden = true;
     progress.setAttribute('value', '0');
@@ -3161,12 +3210,13 @@ function renderAdminDocumentsTab(container, data) {
   const documents = new Map((data.documents || []).map((document) => [document.kind, document]));
   Object.entries(PROFILE_DOCUMENT_LABELS).forEach(([kind, label]) => {
     const documentInfo = documents.get(kind);
+    const qualityIssue = documentInfo?.qualityIssue;
     const card = document.createElement('article');
     card.className = 'admin-profile-document';
     addProfileText(card, 'h3', label);
     addProfileText(card, 'p', documentInfo?.name
       ? `${documentInfo.name} · ${formatNotificationBytes(documentInfo.size)} · ${documentInfo.mime === 'application/pdf' ? 'PDF' : documentInfo.mime === 'image/jpeg' ? 'JPG' : 'PNG'}`
-      : 'No document uploaded.');
+      : qualityIssue ? `Rejected: ${qualityIssue.message}` : 'No document uploaded.');
     if (documentInfo?.name) {
       const base = `/api/admin/employees/${encodeURIComponent(data.employee.id)}/documents/${encodeURIComponent(kind)}`;
       const links = document.createElement('div');
