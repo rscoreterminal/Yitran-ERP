@@ -110,6 +110,47 @@ test('employee document checker rejects blank, corrupt, and low-resolution image
   assert.equal((await inspectEmployeeDocument(Buffer.from('not an image'), 'image/jpeg')).code, 'IMAGE_UNREADABLE');
 });
 
+test('profile photo validation accepts JPG and PNG while employee documents require PDF bytes', async () => {
+  const source = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
+  const pictureFunction = source.match(/async function loadProfilePictureImage\(file\) \{[\s\S]*?\n\}/)?.[0];
+  const documentFunction = source.match(/async function normalizeProfileDocument\(file\) \{[\s\S]*?\n\}/)?.[0];
+  assert.ok(pictureFunction);
+  assert.ok(documentFunction);
+
+  class FakeFile {
+    constructor(type, size = 100) {
+      this.type = type;
+      this.size = size;
+    }
+
+    slice() {
+      return { arrayBuffer: async () => Uint8Array.from([0x25, 0x50, 0x44, 0x46, 0x2d]).buffer };
+    }
+  }
+  class FakeImage {
+    naturalWidth = 640;
+    naturalHeight = 480;
+    async decode() {}
+    set src(value) { this.source = value; }
+  }
+  const context = {
+    File: FakeFile,
+    Image: FakeImage,
+    readProfilePictureSource: async () => 'data:image/jpeg;base64,photo',
+  };
+  vm.createContext(context);
+  vm.runInContext(`${pictureFunction}\n${documentFunction}\nglobalThis.testLoadPicture = loadProfilePictureImage;\nglobalThis.testNormalizeDocument = normalizeProfileDocument;`, context);
+
+  assert.equal((await context.testLoadPicture(new FakeFile('image/jpeg'))).naturalWidth, 640);
+  assert.equal((await context.testLoadPicture(new FakeFile('image/png'))).naturalWidth, 640);
+  await assert.rejects(context.testLoadPicture(new FakeFile('image/webp')), /Choose a JPG, JPEG, or PNG image/);
+  const validPdf = new FakeFile('application/pdf');
+  assert.equal(await context.testNormalizeDocument(validPdf), validPdf);
+  const invalidPdf = new FakeFile('application/pdf');
+  invalidPdf.slice = () => ({ arrayBuffer: async () => Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d]).buffer });
+  await assert.rejects(context.testNormalizeDocument(invalidPdf), /Only valid PDF documents are allowed/);
+});
+
 test('birthday client helpers preserve multi-person lists and choose one dated greeting deterministically', () => {
   const helpers = loadBirthdayHelpers();
   assert.equal(helpers.firstName('  Asha   Devi '), 'Asha');
@@ -2584,61 +2625,63 @@ test('employee detail validators use Verhoeff, server dates, and IST employment 
   assert.equal(formatCountdown(-(3 * 60 * 60 * 1000 + 12 * 60 * 1000)), 'Overdue by 3 h 12 m');
 });
 
-test('employee document image rejection is notified and a valid replacement clears the rejection', async (t) => {
+test('employee details accept PDF only for employee and administrator uploads', async (t) => {
   await withServer(t, async (app) => {
     const adminCookie = await createAdmin(app);
-    const employeeCookie = await createEmployee(app, adminCookie, 'EMP-QUALITY-1');
-    const rejected = await app.requestRaw('/api/profile/documents/qualification', {
-      method: 'PUT',
-      cookie: employeeCookie,
-      headers: { 'Content-Type': 'image/png', 'X-File-Name': 'qualification.png' },
-      body: await makeBlankRedGradient(),
-    });
-    const rejectionPayload = JSON.parse(rejected.body.toString());
-    assert.equal(rejected.status, 422);
-    assert.equal(rejectionPayload.code, 'EMPLOYEE_DOCUMENT_REJECTED');
-    assert.match(rejectionPayload.error, /appears blank|visible detail/i);
-
-    const details = await app.request('/api/profile/details', { cookie: employeeCookie });
-    const rejectedDocument = details.payload.documents.find((item) => item.kind === 'qualification');
-    assert.equal(rejectedDocument.name, null);
-    assert.equal(rejectedDocument.qualityIssue.reason, 'IMAGE_BLANK');
-    assert.ok(Date.parse(rejectedDocument.qualityIssue.correctionDeadline) > Date.now());
-    const notifications = await app.request('/api/notifications', { cookie: employeeCookie });
-    const qualityNotification = notifications.payload.items.find((item) => item.type === 'profile_document_rejected');
-    assert.ok(qualityNotification);
-    assert.match(qualityNotification.body, /within 12 hours/);
-
-    const replacement = await app.requestRaw('/api/profile/documents/qualification', {
-      method: 'PUT',
-      cookie: employeeCookie,
+    const employeeCookie = await createEmployee(app, adminCookie, 'EMP-PDF-ONLY');
+    const imageUpload = await app.requestRaw('/api/profile/documents/qualification', {
+      method: 'PUT', cookie: employeeCookie,
       headers: { 'Content-Type': 'image/png', 'X-File-Name': 'qualification.png' },
       body: await makeReadableDocumentImage(),
     });
-    assert.equal(replacement.status, 200);
-    const replacementPayload = JSON.parse(replacement.body.toString());
-    assert.equal(replacementPayload.status, 'draft');
-    assert.equal(replacementPayload.documents.find((item) => item.kind === 'qualification').qualityIssue, null);
+    assert.equal(imageUpload.status, 415);
+    assert.match(JSON.parse(imageUpload.body.toString()).error, /only valid pdf/i);
+    const photoUpload = await app.requestRaw('/api/profile/documents/resume', {
+      method: 'PUT', cookie: employeeCookie,
+      headers: { 'Content-Type': 'image/jpeg', 'X-File-Name': 'resume.jpg' },
+      body: await makeReadableDocumentImage(),
+    });
+    assert.equal(photoUpload.status, 415);
+
+    const pdf = Buffer.from('%PDF-1.4\nValid employee document\n%%EOF', 'utf8');
+    const employeePdf = await app.requestRaw('/api/profile/documents/qualification', {
+      method: 'PUT', cookie: employeeCookie,
+      headers: { 'Content-Type': 'application/pdf', 'X-File-Name': 'qualification.pdf' },
+      body: pdf,
+    });
+    assert.equal(employeePdf.status, 200, employeePdf.body.toString());
+    const employeeDetails = await app.request('/api/profile/details', { cookie: employeeCookie });
+    const qualification = employeeDetails.payload.documents.find((item) => item.kind === 'qualification');
+    assert.equal(qualification.mime, 'application/pdf');
+    assert.equal(qualification.qualityIssue, null);
     assert.equal((await app.request('/api/notifications', { cookie: employeeCookie })).payload.items
       .some((item) => item.type === 'profile_document_rejected'), false);
 
     const employeeId = (await app.request('/api/me', { cookie: employeeCookie })).payload.user.id;
-    const adminRejected = await app.requestRaw(
+    const adminImage = await app.requestRaw(
       `/api/admin/employees/${encodeURIComponent(employeeId)}/documents/resume`,
       {
         method: 'PUT',
         cookie: adminCookie,
         headers: { 'Content-Type': 'image/png', 'X-File-Name': 'resume.png' },
-        body: await makeBlankRedGradient(),
+        body: await makeReadableDocumentImage(),
       },
     );
-    assert.equal(adminRejected.status, 422);
+    assert.equal(adminImage.status, 415);
+    const adminPdf = await app.requestRaw(
+      `/api/admin/employees/${encodeURIComponent(employeeId)}/documents/resume`,
+      {
+        method: 'PUT',
+        cookie: adminCookie,
+        headers: { 'Content-Type': 'application/pdf', 'X-File-Name': 'resume.pdf' },
+        body: pdf,
+      },
+    );
+    assert.equal(adminPdf.status, 200, adminPdf.body.toString());
     const adminDetails = await app.request(`/api/admin/employees/${encodeURIComponent(employeeId)}/details`, {
       cookie: adminCookie,
     });
-    assert.equal(adminDetails.payload.documents.find((item) => item.kind === 'resume').qualityIssue.reason, 'IMAGE_BLANK');
-    assert.ok((await app.request('/api/notifications', { cookie: employeeCookie })).payload.items
-      .some((item) => item.type === 'profile_document_rejected'));
+    assert.equal(adminDetails.payload.documents.find((item) => item.kind === 'resume').mime, 'application/pdf');
   });
 });
 
@@ -2686,8 +2729,8 @@ test('startup rejects legacy blank employee images and allows replacement on sub
     const replacement = await app.requestRaw('/api/profile/documents/qualification', {
       method: 'PUT',
       cookie: login.cookie,
-      headers: { 'Content-Type': 'image/png', 'X-File-Name': 'replacement.png' },
-      body: await makeReadableDocumentImage(),
+      headers: { 'Content-Type': 'application/pdf', 'X-File-Name': 'replacement.pdf' },
+      body: Buffer.from('%PDF-1.4\nValid replacement\n%%EOF'),
     });
     assert.equal(replacement.status, 200);
     const replacementPayload = JSON.parse(replacement.body.toString());
@@ -2799,8 +2842,8 @@ test('repeat invalid documents block check-in for 72 hours without blocking chec
     const validReplacement = await app.requestRaw('/api/profile/documents/qualification', {
       method: 'PUT',
       cookie: employeeLogin.cookie,
-      headers: { 'Content-Type': 'image/png', 'X-File-Name': 'qualification.png' },
-      body: await makeReadableDocumentImage(),
+      headers: { 'Content-Type': 'application/pdf', 'X-File-Name': 'qualification.pdf' },
+      body: Buffer.from('%PDF-1.4\nValid replacement\n%%EOF'),
     });
     assert.equal(validReplacement.status, 200);
     const validReplacementPayload = JSON.parse(validReplacement.body.toString());
@@ -2848,7 +2891,7 @@ test('employee details are plaintext, role-scoped, versioned, and deletable', as
     assert.equal(badType.status, 415);
     for (const [kind, body, name, mime] of [
       ['aadhaarCard', pdf, 'aadhaar.pdf', 'application/pdf'],
-      ['qualification', await makeReadableDocumentImage(), 'qualification.png', 'image/png'],
+      ['qualification', pdf, 'qualification.pdf', 'application/pdf'],
       ['resume', pdf, 'resume.pdf', 'application/pdf'],
     ]) {
       const upload = await app.requestRaw(`/api/profile/documents/${kind}`, {

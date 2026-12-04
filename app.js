@@ -1107,9 +1107,9 @@ function employeeIdentityMarkup(employeeId, name) {
 }
 
 async function loadProfilePictureImage(file) {
-  const acceptedTypes = ['image/jpeg', 'image/png', 'image/webp'];
+  const acceptedTypes = ['image/jpeg', 'image/png'];
   if (!(file instanceof File) || !acceptedTypes.includes(file.type.toLowerCase())) {
-    throw new Error('Choose a JPG, PNG, or WebP image.');
+    throw new Error('Choose a JPG, JPEG, or PNG image.');
   }
   if (file.size < 1 || file.size > 10 * 1024 * 1024) {
     throw new Error('Choose an image smaller than 10 MB.');
@@ -1328,8 +1328,8 @@ function openProfilePictureDialog(employeeId = null) {
   $('#formDialog').classList.remove('employee-create-dialog');
   $('#formDialog').classList.add('profile-picture-dialog');
   form.innerHTML = `<div class="dialog-title-row"><h2>${isAdminEditingEmployee ? `Update ${escapeHtml(employee.name)}’s profile picture` : 'Update your profile picture'}</h2><button class="icon-button dialog-close" type="button" value="cancel" aria-label="Close dialog"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button></div>
-    <p class="dialog-description">Choose a clear JPG, PNG, or WebP image. A picture is required to save; it cannot be removed.</p>
-    <div class="profile-picture-editor">${avatarMarkup(employee, 'profile-picture-preview')}<label class="field-label" for="profilePictureFile">Profile picture</label><input class="input" id="profilePictureFile" name="profilePictureFile" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" required>${profilePictureCropMarkup('profilePictureFile')}</div>
+    <p class="dialog-description">Choose a clear JPG, JPEG, or PNG image. A picture is required to save; it cannot be removed.</p>
+    <div class="profile-picture-editor">${avatarMarkup(employee, 'profile-picture-preview')}<label class="field-label" for="profilePictureFile">Profile picture</label><input class="input" id="profilePictureFile" name="profilePictureFile" type="file" accept="image/jpeg,image/png,.jpg,.jpeg,.png" required>${profilePictureCropMarkup('profilePictureFile')}</div>
     <p class="form-error" id="profilePictureError" role="alert"></p>
     <div class="dialog-actions"><button class="button" type="button" value="cancel">Cancel</button><button class="button primary" type="submit">Save picture</button></div>`;
 
@@ -1889,7 +1889,7 @@ function editEmployee(employeeId) {
         id: 'profilePictureFile',
         label: 'Change profile picture',
         type: 'file',
-        accept: 'image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp',
+        accept: 'image/jpeg,image/png,.jpg,.jpeg,.png',
         required: false,
         wide: true,
         person: employee,
@@ -2817,22 +2817,13 @@ async function saveEmployeeDetailsDraft() {
 }
 
 async function normalizeProfileDocument(file) {
-  if (!file || !file.type.startsWith('image/')) return file;
-  if (!window.createImageBitmap) return file;
-  const image = await createImageBitmap(file);
-  const ratio = Math.min(1, 1600 / Math.max(image.width, image.height));
-  if (ratio === 1 && file.type === 'image/jpeg') {
-    image.close();
-    return file;
+  if (!file || file.size < 5) throw new Error('Choose a valid PDF document.');
+  const header = new Uint8Array(await file.slice(0, 5).arrayBuffer());
+  if (header.length !== 5 || header[0] !== 0x25 || header[1] !== 0x50
+    || header[2] !== 0x44 || header[3] !== 0x46 || header[4] !== 0x2d) {
+    throw new Error('Only valid PDF documents are allowed.');
   }
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, Math.round(image.width * ratio));
-  canvas.height = Math.max(1, Math.round(image.height * ratio));
-  canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
-  image.close();
-  const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.75));
-  if (!blob) throw new Error('The image could not be prepared for upload.');
-  return new File([blob], file.name.replace(/\.[^.]+$/, '.jpg'), { type: 'image/jpeg' });
+  return file;
 }
 
 async function uploadEmployeeDocument(kind, file) {
@@ -2849,7 +2840,7 @@ async function uploadEmployeeDocument(kind, file) {
     employeeDetailsData = await api(`/api/profile/documents/${encodeURIComponent(kind)}`, {
       method: 'PUT',
       body: uploadFile,
-      headers: { 'Content-Type': uploadFile.type, 'X-File-Name': uploadFile.name.replace(/[^A-Za-z0-9._ -]/g, '_') },
+      headers: { 'Content-Type': 'application/pdf', 'X-File-Name': uploadFile.name.replace(/[^A-Za-z0-9._ -]/g, '_') },
     });
     renderEmployeeDetailsForm();
     $('#employeeDetailsError').textContent = '';
@@ -3235,7 +3226,7 @@ function renderAdminDocumentsTab(container, data) {
     }
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = 'application/pdf,image/jpeg,image/png';
+    input.accept = 'application/pdf,.pdf';
     input.className = 'sr-only';
     input.addEventListener('change', () => {
       if (input.files[0]) void uploadAdminProfileDocument(data.employee.id, kind, input.files[0]);
@@ -3410,7 +3401,7 @@ async function uploadAdminProfileDocument(employeeId, kind, file) {
     await api(`/api/admin/employees/${encodeURIComponent(employeeId)}/documents/${encodeURIComponent(kind)}`, {
       method: 'PUT',
       body: uploadFile,
-      headers: { 'Content-Type': uploadFile.type, 'X-File-Name': uploadFile.name.replace(/[^A-Za-z0-9._ -]/g, '_') },
+      headers: { 'Content-Type': 'application/pdf', 'X-File-Name': uploadFile.name.replace(/[^A-Za-z0-9._ -]/g, '_') },
     });
     await loadAdminEmployeeDetails(employeeId, { quiet: true });
     await refreshProfileCompletionAdmin();
@@ -4923,7 +4914,7 @@ function openFormDialog({ title, description, fields, submitText, onSubmit, vari
     const readonly = field.readOnly ? 'readonly' : '';
     const autocomplete = field.autocomplete ? `autocomplete="${escapeHtml(field.autocomplete)}"` : '';
     const input = field.type === 'file'
-      ? `<div class="employee-profile-picture-control"><span class="person-avatar employee-dialog-avatar" data-profile-preview aria-hidden="true"></span><div><input class="input" id="${id}" name="${name}" type="file" accept="${escapeHtml(field.accept || 'image/jpeg,image/png,image/webp')}" ${required === 'required' ? 'required' : ''}><small class="muted">JPG, PNG or WebP · optional</small></div>${profilePictureCropMarkup(id)}</div>`
+      ? `<div class="employee-profile-picture-control"><span class="person-avatar employee-dialog-avatar" data-profile-preview aria-hidden="true"></span><div><input class="input" id="${id}" name="${name}" type="file" accept="${escapeHtml(field.accept || 'image/jpeg,image/png,.jpg,.jpeg,.png')}" ${required === 'required' ? 'required' : ''}><small class="muted">JPG, JPEG, or PNG · optional</small></div>${profilePictureCropMarkup(id)}</div>`
       : field.options
       ? `<select class="input" id="${id}" name="${name}" ${required}>${field.options.map((option) => (
         `<option value="${escapeHtml(option.value)}" ${String(option.value) === String(field.value) ? 'selected' : ''}>${escapeHtml(option.label)}</option>`
@@ -5005,7 +4996,7 @@ async function addEmployee() {
       { section: 'Contact details', id: 'emergencyContactRelation', label: 'Emergency contact relation', maxlength: 80, required: false },
       { section: 'Contact details', id: 'emergencyContactPhone', label: 'Emergency contact phone', type: 'tel', maxlength: 25, required: false },
       { section: 'Address', id: 'address', label: 'Home address', multiline: true, maxlength: 250, wide: true },
-      { section: 'Profile picture', id: 'profilePictureFile', label: 'Profile picture', type: 'file', accept: 'image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp', required: false, wide: true, person: null },
+      { section: 'Profile picture', id: 'profilePictureFile', label: 'Profile picture', type: 'file', accept: 'image/jpeg,image/png,.jpg,.jpeg,.png', required: false, wide: true, person: null },
       { section: 'Initial access', id: 'initialPassword', label: 'Initial password · share privately', value: 'FirstName@123', readOnly: true, required: false, wide: true },
     ],
     submitText: 'Create employee',
@@ -5363,7 +5354,7 @@ function attachEvents() {
       input.value = '';
     });
     card.querySelector('.profile-document-choose').addEventListener('click', () => {
-      input.setAttribute('capture', 'environment');
+      input.removeAttribute('capture');
       input.click();
     });
     card.querySelector('.profile-document-remove').addEventListener('click', () => {

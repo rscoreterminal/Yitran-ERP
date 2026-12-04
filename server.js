@@ -2204,7 +2204,7 @@ async function handleApiInternal(request, response, url) {
       return sendCodedError(response, 413, 'Employee documents must total 8 MB or less.', 'PROFILE_DOCUMENT_LIMIT');
     }
     const mime = sniffDocument(buffer);
-    if (!mime) return sendCodedError(response, 415, 'Only PDF, JPEG, and PNG documents are allowed.', 'UNSUPPORTED_DOCUMENT');
+    if (!mime) return sendCodedError(response, 415, 'Only valid PDF documents are allowed.', 'UNSUPPORTED_DOCUMENT');
     const quality = await inspectEmployeeDocument(buffer, mime);
     if (!quality.valid) {
       const previous = details.documents[kind];
@@ -2223,6 +2223,9 @@ async function handleApiInternal(request, response, url) {
         });
       }
       return sendCodedError(response, 422, quality.message, 'EMPLOYEE_DOCUMENT_REJECTED');
+    }
+    if (mime !== 'application/pdf') {
+      return sendCodedError(response, 415, 'Only valid PDF documents are allowed.', 'UNSUPPORTED_DOCUMENT');
     }
     const name = sanitiseDocumentName(request.headers['x-file-name'] || EMPLOYEE_DOCUMENT_KINDS[kind]);
     const docId = await documentStore.saveDocument({
@@ -2527,7 +2530,7 @@ async function handleApiInternal(request, response, url) {
       return sendCodedError(response, 413, 'Employee documents must total 8 MB or less.', 'PROFILE_DOCUMENT_LIMIT');
     }
     const mime = sniffDocument(buffer);
-    if (!mime) return sendCodedError(response, 415, 'Only PDF, JPEG, and PNG documents are allowed.', 'UNSUPPORTED_DOCUMENT');
+    if (!mime) return sendCodedError(response, 415, 'Only valid PDF documents are allowed.', 'UNSUPPORTED_DOCUMENT');
     const quality = await inspectEmployeeDocument(buffer, mime);
     if (!quality.valid) {
       const previous = details.documents[kind];
@@ -2545,6 +2548,9 @@ async function handleApiInternal(request, response, url) {
         });
       }
       return sendCodedError(response, 422, quality.message, 'EMPLOYEE_DOCUMENT_REJECTED');
+    }
+    if (mime !== 'application/pdf') {
+      return sendCodedError(response, 415, 'Only valid PDF documents are allowed.', 'UNSUPPORTED_DOCUMENT');
     }
     const name = sanitiseDocumentName(request.headers['x-file-name'] || EMPLOYEE_DOCUMENT_KINDS[kind]);
     const docId = await documentStore.saveDocument({
