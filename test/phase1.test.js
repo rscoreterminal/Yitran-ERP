@@ -178,6 +178,70 @@ test('employee detail submission explains rejected documents and activates only 
   assert.match(context.testValidate(true), /latest qualification/i);
 });
 
+test('workspace rerenders preserve unsaved employee detail values without rescheduling verification', () => {
+  const source = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
+  const valuesFunction = source.match(/function profileFormValues\(\) \{[\s\S]*?\n\}/)?.[0];
+  const unsavedFunction = source.match(/function employeeDetailsFormHasUnsavedChanges\(\) \{[\s\S]*?\n\}/)?.[0];
+  const restoreFunction = source.match(/function restoreEmployeeDetailsFormValues\(values,[\s\S]*?\n\}/)?.[0];
+  const renderFunction = source.match(/function render\(\) \{[\s\S]*?\n\}/)?.[0];
+  assert.ok(valuesFunction);
+  assert.ok(unsavedFunction);
+  assert.ok(restoreFunction);
+  assert.ok(renderFunction);
+  const elements = {
+    '#employeeDateOfBirth': { value: '2000-01-02' },
+    '#employeeBloodGroup': { value: 'B+' },
+    '#employeeJoiningDate': { value: '2020-03-04' },
+    '#employeeAadhaarNumber': { value: '2345 6789 0123' },
+    '#employeeDetailsConsent': { checked: true },
+  };
+  let stateRefreshes = 0;
+  let verificationSchedules = 0;
+  const savedFields = {
+    dateOfBirth: '2001-02-03',
+    bloodGroup: 'A+',
+    joiningDate: '2021-04-05',
+    aadhaarNumber: '111122223333',
+    consent: false,
+  };
+  const context = {
+    $: (selector) => elements[selector],
+    EmployeeDetailsShared: { formatAadhaar },
+    employeeDetailsData: { status: 'draft', fields: savedFields },
+    currentUser: { role: 'employee' },
+    renderAccount: () => {},
+    renderStats: () => {},
+    renderTodayTable: () => {},
+    renderAllRecords: () => {},
+    renderEmployeeTable: () => {},
+    renderProfile: () => {},
+    renderEmployeeDetailsForm: () => {
+      elements['#employeeDateOfBirth'].value = savedFields.dateOfBirth;
+      elements['#employeeBloodGroup'].value = savedFields.bloodGroup;
+      elements['#employeeJoiningDate'].value = savedFields.joiningDate;
+      elements['#employeeAadhaarNumber'].value = formatAadhaar(savedFields.aadhaarNumber);
+      elements['#employeeDetailsConsent'].checked = savedFields.consent;
+    },
+    renderCalendar: () => {},
+    renderEvents: () => {},
+    renderHolidayList: () => {},
+    renderPasswordResetRequests: () => {},
+    updateAttendanceControls: () => {},
+    updateEmployeeDetailsInputState: () => { stateRefreshes += 1; },
+    scheduleAadhaarVerification: () => { verificationSchedules += 1; },
+  };
+  vm.createContext(context);
+  vm.runInContext(`${valuesFunction}\n${unsavedFunction}\n${restoreFunction}\n${renderFunction}\nglobalThis.testRender = render;`, context);
+  context.testRender();
+  assert.equal(elements['#employeeDateOfBirth'].value, '2000-01-02');
+  assert.equal(elements['#employeeBloodGroup'].value, 'B+');
+  assert.equal(elements['#employeeJoiningDate'].value, '2020-03-04');
+  assert.equal(elements['#employeeAadhaarNumber'].value, formatAadhaar('234567890123'));
+  assert.equal(elements['#employeeDetailsConsent'].checked, true);
+  assert.equal(stateRefreshes, 1);
+  assert.equal(verificationSchedules, 0);
+});
+
 test('profile photo validation accepts JPG and PNG while employee documents require PDF bytes', async () => {
   const source = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
   const pictureFunction = source.match(/async function loadProfilePictureImage\(file\) \{[\s\S]*?\n\}/)?.[0];

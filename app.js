@@ -1022,13 +1022,21 @@ function updateDateLabels() {
 }
 
 function render() {
+  const unsavedEmployeeDetails = employeeDetailsFormHasUnsavedChanges()
+    ? profileFormValues()
+    : null;
   renderAccount();
   renderStats();
   renderTodayTable();
   renderAllRecords();
   renderEmployeeTable();
   renderProfile();
-  if (employeeDetailsData && currentUser?.role === 'employee') renderEmployeeDetailsForm();
+  if (employeeDetailsData && currentUser?.role === 'employee') {
+    renderEmployeeDetailsForm();
+    if (unsavedEmployeeDetails) {
+      restoreEmployeeDetailsFormValues(unsavedEmployeeDetails, { verifyAadhaar: false });
+    }
+  }
   renderCalendar();
   renderEvents();
   renderHolidayList();
@@ -2570,6 +2578,17 @@ function profileFormValues() {
   };
 }
 
+function employeeDetailsFormHasUnsavedChanges() {
+  if (!employeeDetailsData || employeeDetailsData.status === 'submitted') return false;
+  const saved = employeeDetailsData.fields || {};
+  const current = profileFormValues();
+  return current.dateOfBirth !== (saved.dateOfBirth || '')
+    || current.bloodGroup !== (saved.bloodGroup || '')
+    || current.joiningDate !== (saved.joiningDate || '')
+    || current.aadhaarNumber.replace(/\D/g, '') !== String(saved.aadhaarNumber || '').replace(/\D/g, '')
+    || current.consent !== (saved.consent === true);
+}
+
 function validateProfileForm(requireComplete = true) {
   const values = profileFormValues();
   const digits = values.aadhaarNumber.replace(/\D/g, '');
@@ -2949,12 +2968,29 @@ function updateEmployeeDetailsInputState() {
   }
 }
 
-async function refreshEmployeeDetails({ quiet = false } = {}) {
+function restoreEmployeeDetailsFormValues(values, { verifyAadhaar = true } = {}) {
+  if (!values || employeeDetailsData?.status === 'submitted') return;
+  $('#employeeDateOfBirth').value = values.dateOfBirth || '';
+  $('#employeeBloodGroup').value = values.bloodGroup || '';
+  $('#employeeJoiningDate').value = values.joiningDate || '';
+  $('#employeeAadhaarNumber').value = EmployeeDetailsShared.formatAadhaar(values.aadhaarNumber || '');
+  $('#employeeDetailsConsent').checked = values.consent === true;
+  updateEmployeeDetailsInputState();
+  if (verifyAadhaar) scheduleAadhaarVerification();
+}
+
+async function refreshEmployeeDetails({ quiet = false, verifyAadhaar = true } = {}) {
   if (currentUser?.role !== 'employee') return null;
+  const preserveForm = employeeDetailsFormHasUnsavedChanges();
+  const formValues = preserveForm ? profileFormValues() : null;
   try {
     employeeDetailsData = await api('/api/profile/details');
     renderEmployeeDetailsForm();
-    void verifyAadhaarAgainstStoredDocument(employeeDetailsData.fields?.aadhaarNumber || '');
+    if (formValues && employeeDetailsData.status !== 'submitted') {
+      restoreEmployeeDetailsFormValues(formValues);
+    } else if (verifyAadhaar) {
+      void verifyAadhaarAgainstStoredDocument(employeeDetailsData.fields?.aadhaarNumber || '');
+    }
     return employeeDetailsData;
   } catch (error) {
     if (!quiet) showToast(error.message);
@@ -3007,7 +3043,7 @@ async function uploadEmployeeDocument(kind, file) {
     progress.hidden = false;
     progress.removeAttribute('value');
     status.textContent = 'Uploading…';
-    employeeDetailsData = await api(`/api/profile/documents/${encodeURIComponent(kind)}`, {
+    const updatedDetails = await api(`/api/profile/documents/${encodeURIComponent(kind)}`, {
       method: 'PUT',
       body: uploadFile,
       headers: {
@@ -3018,10 +3054,10 @@ async function uploadEmployeeDocument(kind, file) {
           : {}),
       },
     });
+    const latestFormValues = profileFormValues();
+    employeeDetailsData = updatedDetails;
     renderEmployeeDetailsForm();
-    if (kind === 'aadhaarCard') {
-      void verifyAadhaarAgainstStoredDocument($('#employeeAadhaarNumber').value);
-    }
+    restoreEmployeeDetailsFormValues(latestFormValues);
     $('#employeeDetailsError').textContent = '';
   } catch (error) {
     const aadhaarError = ['AADHAAR_MISMATCH', 'AADHAAR_UNREADABLE'].includes(error.payload?.code);
@@ -3042,7 +3078,7 @@ async function uploadEmployeeDocument(kind, file) {
     }
     if (error.payload?.code === 'EMPLOYEE_DOCUMENT_REJECTED') {
       try {
-        await refreshEmployeeDetails({ quiet: true });
+        await refreshEmployeeDetails({ quiet: true, verifyAadhaar: false });
       } catch (refreshError) {
         showToast(`The upload was rejected. ${refreshError.message}`);
       }
@@ -3055,8 +3091,10 @@ async function uploadEmployeeDocument(kind, file) {
 
 async function removeEmployeeDocument(kind) {
   try {
+    const formValues = profileFormValues();
     employeeDetailsData = await api(`/api/profile/documents/${encodeURIComponent(kind)}`, { method: 'DELETE' });
     renderEmployeeDetailsForm();
+    restoreEmployeeDetailsFormValues(formValues);
   } catch (error) {
     $('#employeeDetailsError').textContent = error.message;
   }
