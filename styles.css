@@ -2337,3 +2337,65 @@ td.name { color: var(--text); font-weight: 700; }
   .birthday-greeting-dialog.is-celebrating .birthday-balloon-one,
   .birthday-greeting-dialog.is-celebrating .birthday-balloon-two { animation: none; opacity: .55; transform: none; }
 }
+
+.button.is-loading {
+  padding-left: 35px;
+  cursor: progress;
+}
+.button.is-loading::before,
+.upload-operation-status.is-loading::before,
+.employee-import-status.is-loading::before {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  content: "";
+  animation: upload-spinner .75s linear infinite;
+}
+.button.is-loading::before {
+  position: absolute;
+  top: 50%;
+  left: 13px;
+  transform: translateY(-50%);
+  animation-name: upload-spinner-button;
+}
+.button.is-loading::after { transform: scaleX(0); }
+.upload-operation-status {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 10px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border2);
+  border-radius: 10px;
+  background: var(--surface2);
+  color: var(--text2);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.upload-operation-status[hidden] { display: none; }
+.upload-operation-status.is-loading { border-color: color-mix(in srgb, var(--blue) 28%, var(--border)); }
+.upload-operation-status.is-loading::before,
+.employee-import-status.is-loading::before { color: var(--blue); }
+.employee-import-status.is-loading::before { display: inline-block; margin-right: 8px; vertical-align: -3px; }
+.profile-document-card.is-uploading {
+  border-color: color-mix(in srgb, var(--blue) 32%, var(--border));
+  background: color-mix(in srgb, var(--blue) 4%, var(--surface2));
+}
+.profile-document-card.is-uploading .profile-document-status {
+  color: var(--blue);
+  font-weight: 700;
+}
+.profile-document-card progress:not([value]) {
+  accent-color: var(--blue);
+  background: var(--surface3);
+}
+@keyframes upload-spinner { to { transform: rotate(360deg); } }
+@keyframes upload-spinner-button { to { transform: translateY(-50%) rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .button.is-loading::before,
+  .upload-operation-status.is-loading::before,
+  .employee-import-status.is-loading::before { animation: none; }
+}

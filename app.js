@@ -238,18 +238,30 @@ async function withFormBusy(form, button, busyText, action) {
   const buttons = [...form.querySelectorAll('button')];
   const originalDisabled = buttons.map((item) => item.disabled);
   const originalText = button.textContent;
+  const hasSelectedFile = [...form.querySelectorAll('input[type="file"]')]
+    .some((input) => input.files?.length);
+  const activeText = hasSelectedFile ? 'Uploading…' : busyText;
   form.dataset.busy = 'true';
   form.setAttribute('aria-busy', 'true');
   buttons.forEach((item) => { item.disabled = true; });
-  button.textContent = busyText;
+  button.textContent = activeText;
+  setUploadBusy(button, true);
   try {
     return await action();
   } finally {
     buttons.forEach((item, index) => { item.disabled = originalDisabled[index]; });
     button.textContent = originalText;
+    setUploadBusy(button, false);
     form.removeAttribute('aria-busy');
     delete form.dataset.busy;
   }
+}
+
+function setUploadBusy(button, busy) {
+  if (!button) return;
+  button.classList.toggle('is-loading', busy);
+  if (busy) button.setAttribute('aria-busy', 'true');
+  else button.removeAttribute('aria-busy');
 }
 
 function escapeHtml(value) {
@@ -1356,7 +1368,7 @@ function openProfilePictureDialog(employeeId = null) {
     event.preventDefault();
     errorMessage.textContent = '';
     const submitButton = event.submitter || form.querySelector('button[type="submit"]');
-    await withFormBusy(form, submitButton, 'Saving…', async () => {
+    await withFormBusy(form, submitButton, input.files[0] ? 'Uploading picture…' : 'Saving…', async () => {
       try {
         const picture = await normalizeProfilePicture(input.files[0], cropController);
         const endpoint = isAdminEditingEmployee
@@ -1971,9 +1983,13 @@ async function encodeRosterFile(file) {
 async function previewEmployeeImport() {
   if (!selectedRosterFile) return;
   const button = $('#importEmployeeRegisterButton');
+  const status = $('#employeeImportStatus');
   button.disabled = true;
-  $('#employeeImportStatus').hidden = false;
-  $('#employeeImportStatus').textContent = 'Validating roster…';
+  setUploadBusy(button, true);
+  status.hidden = false;
+  status.classList.add('is-loading');
+  status.setAttribute('aria-busy', 'true');
+  status.textContent = 'Reading and validating roster…';
   $('#employeeImportCredentials').textContent = '';
   try {
     const file = await encodeRosterFile(selectedRosterFile);
@@ -1987,14 +2003,23 @@ async function previewEmployeeImport() {
     $('#employeeImportPreview').hidden = true;
   } finally {
     button.disabled = false;
+    setUploadBusy(button, false);
+    status.classList.remove('is-loading');
+    status.removeAttribute('aria-busy');
   }
 }
 
 async function confirmEmployeeImport() {
   if (!employeeImportPreviewValid || !selectedRosterFile) return;
   const button = $('#confirmEmployeeImportButton');
+  const status = $('#employeeImportStatus');
   button.disabled = true;
   button.textContent = 'Importing…';
+  setUploadBusy(button, true);
+  status.hidden = false;
+  status.classList.add('is-loading');
+  status.setAttribute('aria-busy', 'true');
+  status.textContent = 'Importing employee register…';
   try {
     const file = await encodeRosterFile(selectedRosterFile);
     const result = await api('/api/employees/import', requestOptions('POST', file));
@@ -2023,6 +2048,9 @@ async function confirmEmployeeImport() {
   } finally {
     button.textContent = 'Confirm import';
     button.disabled = !employeeImportPreviewValid;
+    setUploadBusy(button, false);
+    status.classList.remove('is-loading');
+    status.removeAttribute('aria-busy');
   }
 }
 
@@ -3036,7 +3064,16 @@ async function uploadEmployeeDocument(kind, file) {
   const card = $(`[data-profile-document="${kind}"]`);
   const progress = card.querySelector('progress');
   const status = card.querySelector('.profile-document-status');
+  const chooseButton = card.querySelector('.profile-document-choose');
+  const removeButton = card.querySelector('.profile-document-remove');
+  card.classList.add('is-uploading');
+  card.setAttribute('aria-busy', 'true');
+  chooseButton.disabled = true;
+  removeButton.disabled = true;
+  status.textContent = 'Checking PDF…';
   status.classList.remove('is-rejected');
+  progress.hidden = false;
+  progress.removeAttribute('value');
   try {
     const uploadFile = await normalizeProfileDocument(file);
     if (uploadFile.size > 2 * 1024 * 1024) throw new Error('Choose a document no larger than 2 MB.');
@@ -3086,6 +3123,12 @@ async function uploadEmployeeDocument(kind, file) {
   } finally {
     progress.hidden = true;
     progress.setAttribute('value', '0');
+    card.classList.remove('is-uploading');
+    card.removeAttribute('aria-busy');
+    const documentInfo = employeeDetailsData?.documents?.find((item) => item.kind === kind);
+    const locked = employeeDetailsData?.status === 'submitted' && !documentInfo?.qualityIssue;
+    chooseButton.disabled = locked;
+    removeButton.disabled = locked;
   }
 }
 
@@ -3483,15 +3526,25 @@ function renderAdminDocumentsTab(container, data) {
     input.type = 'file';
     input.accept = 'application/pdf,.pdf';
     input.className = 'sr-only';
+    const uploadStatus = document.createElement('p');
+    uploadStatus.className = 'upload-operation-status';
+    uploadStatus.hidden = true;
+    uploadStatus.setAttribute('role', 'status');
+    uploadStatus.setAttribute('aria-live', 'polite');
+    const uploadStatusText = document.createElement('span');
+    uploadStatusText.textContent = 'Uploading document…';
+    uploadStatus.append(uploadStatusText);
     input.addEventListener('change', () => {
-      if (input.files[0]) void uploadAdminProfileDocument(data.employee.id, kind, input.files[0]);
+      if (input.files[0]) {
+        void uploadAdminProfileDocument(data.employee.id, kind, input.files[0], card, upload, uploadStatus);
+      }
     });
     const upload = document.createElement('button');
     upload.type = 'button';
     upload.className = 'button';
     upload.textContent = documentInfo?.name ? 'Replace PDF' : 'Upload PDF';
     upload.addEventListener('click', () => input.click());
-    card.append(input, upload);
+    card.append(input, uploadStatus, upload);
     if (documentInfo?.name) {
       const remove = document.createElement('button');
       remove.type = 'button';
@@ -3649,7 +3702,15 @@ function formatAadhaarInput(event) {
   input.setSelectionRange(Math.min(caret, input.value.length), Math.min(caret, input.value.length));
 }
 
-async function uploadAdminProfileDocument(employeeId, kind, file) {
+async function uploadAdminProfileDocument(employeeId, kind, file, card, button, status) {
+  const originalLabel = button.textContent;
+  button.disabled = true;
+  button.textContent = 'Uploading…';
+  setUploadBusy(button, true);
+  card.classList.add('is-uploading');
+  card.setAttribute('aria-busy', 'true');
+  status.hidden = false;
+  status.classList.add('is-loading');
   try {
     const uploadFile = await normalizeProfileDocument(file);
     if (uploadFile.size > 2 * 1024 * 1024) throw new Error('Choose a document no larger than 2 MB.');
@@ -3662,6 +3723,14 @@ async function uploadAdminProfileDocument(employeeId, kind, file) {
     await refreshProfileCompletionAdmin();
   } catch (error) {
     showToast(error.message);
+  } finally {
+    button.textContent = originalLabel;
+    button.disabled = false;
+    setUploadBusy(button, false);
+    card.classList.remove('is-uploading');
+    card.removeAttribute('aria-busy');
+    status.hidden = true;
+    status.classList.remove('is-loading');
   }
 }
 
@@ -4119,7 +4188,18 @@ async function publishAnnouncement(event) {
   else payload.priority = priority;
   if (editing && removeAnnouncementAttachment && !selectedAnnouncementFile) payload.attachment = null;
   const submit = form.querySelector('button[type="submit"]');
+  const uploadStatus = $('#announcementUploadStatus');
+  const originalSubmitText = submit.textContent;
   submit.disabled = true;
+  submit.textContent = selectedAnnouncementFile ? 'Uploading…' : 'Publishing…';
+  setUploadBusy(submit, true);
+  form.setAttribute('aria-busy', 'true');
+  if (selectedAnnouncementFile) {
+    uploadStatus.hidden = false;
+    uploadStatus.classList.add('is-loading');
+    uploadStatus.setAttribute('aria-busy', 'true');
+    uploadStatus.textContent = 'Publishing announcement…';
+  }
   $('#announcementEditorError').textContent = '';
   try {
     let result;
@@ -4132,6 +4212,7 @@ async function publishAnnouncement(event) {
     }
     if (selectedAnnouncementFile) {
       if (selectedAnnouncementFile.size > 2 * 1024 * 1024) throw new Error('Attachments must be 2 MB or smaller.');
+      uploadStatus.textContent = 'Uploading attachment…';
       const response = await fetch(`/api/admin/announcements/${encodeURIComponent(result.announcement.id)}/attachment`, {
         method: 'PUT',
         credentials: 'same-origin',
@@ -4143,6 +4224,7 @@ async function publishAnnouncement(event) {
       });
       const attachmentResult = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(attachmentResult.error || 'Attachment could not be uploaded.');
+      uploadStatus.textContent = 'Finishing up…';
     }
     $('#announcementEditorDialog').close();
     await refreshAnnouncementAdminList();
@@ -4151,6 +4233,12 @@ async function publishAnnouncement(event) {
     $('#announcementEditorError').textContent = error.message;
   } finally {
     submit.disabled = false;
+    submit.textContent = originalSubmitText;
+    setUploadBusy(submit, false);
+    form.removeAttribute('aria-busy');
+    uploadStatus.hidden = true;
+    uploadStatus.classList.remove('is-loading');
+    uploadStatus.removeAttribute('aria-busy');
   }
 }
 

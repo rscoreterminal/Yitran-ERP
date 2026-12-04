@@ -242,6 +242,47 @@ test('workspace rerenders preserve unsaved employee detail values without resche
   assert.equal(verificationSchedules, 0);
 });
 
+test('busy form state identifies uploads and restores the submit control', async () => {
+  const source = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
+  const busyFunction = source.match(/async function withFormBusy\(form, button, busyText, action\) \{[\s\S]*?\n\}/)?.[0];
+  const uploadFunction = source.match(/function setUploadBusy\(button, busy\) \{[\s\S]*?\n\}/)?.[0];
+  assert.ok(busyFunction);
+  assert.ok(uploadFunction);
+  const classes = new Set();
+  const attributes = new Map();
+  const button = {
+    textContent: 'Save',
+    disabled: false,
+    classList: { toggle(name, enabled) { if (enabled) classes.add(name); else classes.delete(name); } },
+    setAttribute(name, value) { attributes.set(name, value); },
+    removeAttribute(name) { attributes.delete(name); },
+  };
+  const formAttributes = new Map();
+  const form = {
+    dataset: {},
+    querySelectorAll(selector) {
+      return selector === 'button' ? [button] : [{ files: [{}] }];
+    },
+    setAttribute(name, value) { formAttributes.set(name, value); },
+    removeAttribute(name) { formAttributes.delete(name); },
+  };
+  const context = {};
+  vm.createContext(context);
+  vm.runInContext(`${uploadFunction}\n${busyFunction}\nglobalThis.testBusy = withFormBusy;`, context);
+  await context.testBusy(form, button, 'Saving…', async () => {
+    assert.equal(button.textContent, 'Uploading…');
+    assert.equal(button.disabled, true);
+    assert.equal(attributes.get('aria-busy'), 'true');
+    assert.equal(formAttributes.get('aria-busy'), 'true');
+    assert.equal(classes.has('is-loading'), true);
+  });
+  assert.equal(button.textContent, 'Save');
+  assert.equal(button.disabled, false);
+  assert.equal(attributes.has('aria-busy'), false);
+  assert.equal(formAttributes.has('aria-busy'), false);
+  assert.equal(classes.has('is-loading'), false);
+});
+
 test('profile photo validation accepts JPG and PNG while employee documents require PDF bytes', async () => {
   const source = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
   const pictureFunction = source.match(/async function loadProfilePictureImage\(file\) \{[\s\S]*?\n\}/)?.[0];
