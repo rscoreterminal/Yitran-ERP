@@ -98,7 +98,9 @@ test('location helpers validate coordinates, shorten addresses, and bound cache'
 test('employee document checker rejects blank, corrupt, and low-resolution images', async () => {
   const readable = await makeReadableDocumentImage();
   assert.deepEqual(await inspectEmployeeDocument(readable, 'image/png'), { valid: true, mime: 'image/png' });
-  assert.equal((await inspectEmployeeDocument(Buffer.from('%PDF-1.4'), 'application/pdf')).valid, true);
+  assert.equal((await inspectEmployeeDocument(Buffer.from('%PDF-1.4\n%%EOF'), 'application/pdf')).valid, true);
+  assert.equal((await inspectEmployeeDocument(Buffer.from('%PDF-1.4'), 'application/pdf')).code, 'PDF_INVALID');
+  assert.equal((await inspectEmployeeDocument(Buffer.from('%PDF-1.4\n/JavaScript\n%%EOF'), 'application/pdf')).code, 'PDF_INVALID');
 
   const redGradient = await makeBlankRedGradient();
   const blankResult = await inspectEmployeeDocument(redGradient, 'image/png');
@@ -118,13 +120,18 @@ test('profile photo validation accepts JPG and PNG while employee documents requ
   assert.ok(documentFunction);
 
   class FakeFile {
-    constructor(type, size = 100) {
+    constructor(type, size = 100, content = '%PDF-1.4\nvalid\n%%EOF') {
       this.type = type;
       this.size = size;
+      this.content = content;
     }
 
     slice() {
       return { arrayBuffer: async () => Uint8Array.from([0x25, 0x50, 0x44, 0x46, 0x2d]).buffer };
+    }
+
+    text() {
+      return Promise.resolve(this.content);
     }
   }
   class FakeImage {
@@ -146,9 +153,10 @@ test('profile photo validation accepts JPG and PNG while employee documents requ
   await assert.rejects(context.testLoadPicture(new FakeFile('image/webp')), /Choose a JPG, JPEG, or PNG image/);
   const validPdf = new FakeFile('application/pdf');
   assert.equal(await context.testNormalizeDocument(validPdf), validPdf);
-  const invalidPdf = new FakeFile('application/pdf');
-  invalidPdf.slice = () => ({ arrayBuffer: async () => Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d]).buffer });
+  const invalidPdf = new FakeFile('application/pdf', 100, '\u0089PNG\r\n');
   await assert.rejects(context.testNormalizeDocument(invalidPdf), /Only valid PDF documents are allowed/);
+  const activePdf = new FakeFile('application/pdf', 100, '%PDF-1.4\n/Launch\n%%EOF');
+  await assert.rejects(context.testNormalizeDocument(activePdf), /unsupported active content/);
 });
 
 test('birthday client helpers preserve multi-person lists and choose one dated greeting deterministically', () => {
@@ -2576,6 +2584,8 @@ test('post-login dialog queue preserves priority and runs only on a fresh sign-i
   assert.ok(priorityOne < priorityTwo && priorityTwo < priorityThree && priorityThree < priorityFour);
   assert.match(queue, /!freshSignInPending/);
   assert.match(source, /freshSignInPending = true;/);
+  assert.match(source, /freshNotificationDeliveryPending = loginRole === 'employee'/);
+  assert.match(source, /\/api\/notifications\?freshLogin=1/);
 });
 
 test('employee deadline countdown stays visible after profile data loads', () => {
@@ -2720,11 +2730,29 @@ test('startup rejects legacy blank employee images and allows replacement on sub
     const details = await app.request('/api/profile/details', { cookie: login.cookie });
     const rejectedDocument = details.payload.documents.find((item) => item.kind === 'qualification');
     assert.equal(details.payload.status, 'submitted');
+    assert.equal(details.payload.completionStatus, 'draft');
     assert.equal(rejectedDocument.name, null);
     assert.equal(rejectedDocument.qualityIssue.reason, 'IMAGE_BLANK');
     const notification = await app.request('/api/notifications', { cookie: login.cookie });
-    assert.ok(notification.payload.items.some((item) => item.type === 'profile_document_rejected'));
+    const pendingNotice = notification.payload.items.find((item) => item.type === 'profile_document_rejected');
+    assert.ok(pendingNotice);
+    assert.equal(pendingNotice.correctionDeadline, null);
+    assert.match(pendingNotice.body, /starts when you next sign in/i);
     assert.equal(fs.existsSync(path.join(dataDirectory, 'documents', `${documentId}.json`)), false);
+
+    const adminCookie = await createAdmin(app);
+    const inProgress = await app.request('/api/admin/profile-completion', { cookie: adminCookie });
+    assert.equal(inProgress.payload.summary.completed, 0);
+    assert.equal(inProgress.payload.summary.inProgress, 1);
+    assert.equal(inProgress.payload.employees[0].status, 'draft');
+
+    const deliveredNotice = await app.request('/api/notifications?freshLogin=1', { cookie: login.cookie });
+    const deliveredIssue = deliveredNotice.payload.items.find((item) => item.type === 'profile_document_rejected');
+    const correctionMs = Date.parse(deliveredIssue.correctionDeadline) - Date.now();
+    assert.ok(correctionMs > 11.9 * 60 * 60 * 1000 && correctionMs <= 12 * 60 * 60 * 1000);
+    assert.match(deliveredIssue.body, /Upload a valid PDF by/);
+    const timedInProgress = await app.request('/api/admin/profile-completion', { cookie: adminCookie });
+    assert.equal(timedInProgress.payload.employees[0].documentCorrectionDeadline, deliveredIssue.correctionDeadline);
 
     const replacement = await app.requestRaw('/api/profile/documents/qualification', {
       method: 'PUT',
@@ -2736,6 +2764,9 @@ test('startup rejects legacy blank employee images and allows replacement on sub
     const replacementPayload = JSON.parse(replacement.body.toString());
     assert.equal(replacementPayload.status, 'submitted');
     assert.equal(replacementPayload.documents.find((item) => item.kind === 'qualification').qualityIssue, null);
+    const completed = await app.request('/api/admin/profile-completion', { cookie: adminCookie });
+    assert.equal(completed.payload.summary.completed, 1);
+    assert.equal(completed.payload.summary.inProgress, 0);
   }, initialState, {
     prepareData: async (dataDirectory) => {
       const documentsDirectory = path.join(dataDirectory, 'documents');
@@ -2786,6 +2817,7 @@ test('repeat invalid documents block check-in for 72 hours without blocking chec
             message: 'This image appears blank or lacks enough visible detail to review.',
             firstRejectedAt: new Date(Date.now() - 13 * 60 * 60 * 1000).toISOString(),
             lastRejectedAt: new Date(Date.now() - 13 * 60 * 60 * 1000).toISOString(),
+            notifiedAt: new Date(Date.now() - 13 * 60 * 60 * 1000).toISOString(),
             correctionDeadline: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
             attempts: 1,
             readAt: null,
@@ -2884,7 +2916,8 @@ test('employee details are plaintext, role-scoped, versioned, and deletable', as
       method: 'PUT', cookie: employeeCookie, headers: { 'Content-Type': 'application/pdf', 'X-File-Name': 'bad.pdf' },
       body: Buffer.from('%PDF-1.4\n/JavaScript\n'),
     });
-    assert.equal(badPdf.status, 400);
+    assert.equal(badPdf.status, 422);
+    assert.equal(JSON.parse(badPdf.body.toString()).code, 'EMPLOYEE_DOCUMENT_REJECTED');
     const badType = await app.requestRaw('/api/profile/documents/resume', {
       method: 'PUT', cookie: employeeCookie, headers: { 'Content-Type': 'application/pdf' }, body: Buffer.from('not a document'),
     });

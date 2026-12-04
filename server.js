@@ -349,6 +349,15 @@ function employeeDetailsRecord(employeeId) {
   if (!details.documents) details.documents = {};
   if (!details.documentQualityIssues || typeof details.documentQualityIssues !== 'object'
     || Array.isArray(details.documentQualityIssues)) details.documentQualityIssues = {};
+  for (const issue of Object.values(details.documentQualityIssues)) {
+    if (!issue || typeof issue !== 'object') continue;
+    if (!Number.isFinite(Date.parse(issue.notifiedAt))) {
+      issue.notifiedAt = null;
+      issue.correctionDeadline = null;
+    } else if (!Number.isFinite(Date.parse(issue.correctionDeadline))) {
+      issue.correctionDeadline = null;
+    }
+  }
   if (typeof details.documentAttendanceBlockUntil !== 'string') details.documentAttendanceBlockUntil = null;
   if (!Array.isArray(details.reminders)) details.reminders = [];
   if (!Array.isArray(details.adminUpdates)) details.adminUpdates = [];
@@ -383,7 +392,7 @@ function profileDocumentList(details) {
       mime: document.mime,
       size: document.size,
       createdAt: document.createdAt,
-      qualityIssue: issue && !issue.resolvedAt ? { ...issue } : null,
+      qualityIssue: issue && !issue.resolvedAt ? { ...issue, message: documentQualityMessage(issue) } : null,
     } : {
       kind,
       label,
@@ -391,9 +400,26 @@ function profileDocumentList(details) {
       mime: null,
       size: 0,
       createdAt: null,
-      qualityIssue: issue && !issue.resolvedAt ? { ...issue } : null,
+      qualityIssue: issue && !issue.resolvedAt ? { ...issue, message: documentQualityMessage(issue) } : null,
     };
   });
+}
+
+function hasActiveDocumentQualityIssue(details) {
+  return Object.values(details.documentQualityIssues).some((issue) => issue && !issue.resolvedAt);
+}
+
+function documentQualityMessage(issue) {
+  if (issue.reason === 'IMAGE_UNREADABLE') return 'The previously uploaded image could not be read.';
+  if (issue.reason === 'IMAGE_TOO_SMALL') return 'The previously uploaded image did not meet the minimum review dimensions.';
+  if (issue.reason === 'IMAGE_BLANK') return 'The previously uploaded image was blank or lacked enough visible detail.';
+  return issue.message || 'The document was rejected.';
+}
+
+function profileCompletionStatus(details) {
+  return details.status === 'submitted' && hasActiveDocumentQualityIssue(details)
+    ? 'draft'
+    : details.status;
 }
 
 function profileDetailsView(employee, details, now = new Date()) {
@@ -401,6 +427,7 @@ function profileDetailsView(employee, details, now = new Date()) {
   return {
     employeeId: employee.id,
     status: details.status,
+    completionStatus: profileCompletionStatus(details),
     fields: {
       dateOfBirth: details.dateOfBirth || '',
       bloodGroup: details.bloodGroup || '',
@@ -442,9 +469,12 @@ function documentQualityNotificationBody(issue, details, now) {
     if (issue.resolvedAt) {
       return `Your replacement for the ${EMPLOYEE_DOCUMENT_KINDS[issue.kind]} was accepted, but check-in remains blocked until ${formatDocumentQualityTime(details.documentAttendanceBlockUntil)}. Check-out remains available.`;
     }
-    return `Your ${EMPLOYEE_DOCUMENT_KINDS[issue.kind]} upload was rejected: ${issue.message} Check-in is blocked until ${formatDocumentQualityTime(details.documentAttendanceBlockUntil)}. Check-out remains available. Upload a clear replacement; the attendance block still lasts the full 72 hours.`;
+    return `Your ${EMPLOYEE_DOCUMENT_KINDS[issue.kind]} upload was rejected: ${documentQualityMessage(issue)} Check-in is blocked until ${formatDocumentQualityTime(details.documentAttendanceBlockUntil)}. Check-out remains available. Upload a valid PDF; the attendance block still lasts the full 72 hours.`;
   }
-  return `Your ${EMPLOYEE_DOCUMENT_KINDS[issue.kind]} upload was rejected: ${issue.message} Upload a clear replacement within 12 hours, by ${formatDocumentQualityTime(issue.correctionDeadline)}. A second invalid upload after that window blocks check-in for 72 hours.`;
+  if (!issue.correctionDeadline) {
+    return `Your ${EMPLOYEE_DOCUMENT_KINDS[issue.kind]} upload was rejected: ${documentQualityMessage(issue)} Upload a valid PDF. Your 12-hour correction window starts when you next sign in and receive this notification. A further rejected upload after that window blocks check-in for 72 hours.`;
+  }
+  return `Your ${EMPLOYEE_DOCUMENT_KINDS[issue.kind]} upload was rejected: ${documentQualityMessage(issue)} Upload a valid PDF by ${formatDocumentQualityTime(issue.correctionDeadline)}. A further rejected upload after that window blocks check-in for 72 hours.`;
 }
 
 function isActiveDocumentAttendanceBlock(details, now = Date.now()) {
@@ -464,7 +494,8 @@ function recordDocumentQualityRejection(details, kind, failure, {
   const issue = existing || {
     kind,
     firstRejectedAt: now.toISOString(),
-    correctionDeadline: new Date(nowMs + EMPLOYEE_DOCUMENT_CORRECTION_MS).toISOString(),
+    notifiedAt: null,
+    correctionDeadline: null,
     attempts: 0,
   };
   issue.kind = kind;
@@ -566,6 +597,7 @@ registerNotificationProvider((employee, now) => {
       body: documentQualityNotificationBody({ ...issue, kind }, details, now),
       priority: 'important',
       createdAt: issue.lastRejectedAt || issue.firstRejectedAt || now.toISOString(),
+      correctionDeadline: issue.correctionDeadline || null,
       read: Boolean(issue.readAt),
       acknowledged: false,
     });
@@ -1577,10 +1609,41 @@ async function handleApiInternal(request, response, url) {
       }));
     }
     notifications.sort((left, right) => String(right.createdAt || '').localeCompare(String(left.createdAt || '')));
+    const isFreshEmployeeLogin = auth.user.role === 'employee' && url.searchParams.get('freshLogin') === '1';
+    const responseItems = notifications.slice(0, 50);
+    if (isFreshEmployeeLogin) {
+      for (const item of notifications.filter((entry) => entry.type === 'profile_document_rejected')) {
+        if (responseItems.includes(item)) continue;
+        if (responseItems.length === 50) responseItems.pop();
+        responseItems.push(item);
+      }
+      responseItems.sort((left, right) => String(right.createdAt || '').localeCompare(String(left.createdAt || '')));
+    }
+    if (isFreshEmployeeLogin) {
+      const details = database.employeeDetails[auth.user.id];
+      let changed = false;
+      if (details) {
+        for (const item of responseItems) {
+          const match = /^virtual:employee-details-document-quality:(aadhaarCard|qualification|resume)$/.exec(item.id);
+          if (!match) continue;
+          const issue = details.documentQualityIssues?.[match[1]];
+          if (!issue || issue.resolvedAt || (issue.notifiedAt && Number.isFinite(Date.parse(issue.correctionDeadline)))) continue;
+          issue.notifiedAt = now.toISOString();
+          issue.correctionDeadline = new Date(now.getTime() + EMPLOYEE_DOCUMENT_CORRECTION_MS).toISOString();
+          item.correctionDeadline = issue.correctionDeadline;
+          item.body = documentQualityNotificationBody({ ...issue, kind: match[1] }, details, now);
+          changed = true;
+        }
+      }
+      if (changed) {
+        await saveDatabase({ bumpRevision: false });
+        notificationReadRevision += 1;
+      }
+    }
     const unreadCount = notifications.filter((item) => !item.read).length;
     return sendJson(response, 200, {
       serverNow: now.toISOString(),
-      items: notifications.slice(0, 50),
+      items: responseItems,
       unreadCount,
     });
   }
@@ -2279,17 +2342,23 @@ async function handleApiInternal(request, response, url) {
       const details = employeeDetailsRecord(employee.id);
       const deadline = profileDeadlineState(employee, details, now);
       const ended = !isEmployedOn(employee, today);
+      const documentCorrectionDeadline = Object.values(details.documentQualityIssues)
+        .map((issue) => issue && !issue.resolvedAt && issue.correctionDeadline)
+        .filter((value) => Number.isFinite(Date.parse(value)))
+        .sort((left, right) => Date.parse(left) - Date.parse(right))[0] || null;
+      const effectiveDeadline = documentCorrectionDeadline || deadline.dueAt;
       return {
         employeeId: employee.id,
         name: employee.name,
         profilePicture: employee.profilePicture || null,
-        status: details.status,
+        status: profileCompletionStatus(details),
         dueAt: deadline.dueAt,
+        documentCorrectionDeadline,
         extendedUntil: details.extendedUntil || null,
         employmentStatus: employee.employmentStatus || (employee.active ? 'Active' : 'Inactive'),
         endDate: employee.endDate || '',
         ended,
-        deadlineState: deadline.deadlineState,
+        deadlineState: !effectiveDeadline ? 'none' : Date.parse(effectiveDeadline) <= now.getTime() ? 'overdue' : 'active',
       };
     });
     const summary = {

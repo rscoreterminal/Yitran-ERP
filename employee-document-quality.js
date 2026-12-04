@@ -5,9 +5,10 @@ const SAMPLE_SIZE = 64;
 const MINIMUM_CONTRAST = 12;
 const MINIMUM_EDGE_RATIO = 0.005;
 
-const INVALID_IMAGE_MESSAGE = 'This image could not be read. Upload a clear JPEG or PNG photo of the complete document.';
-const SMALL_IMAGE_MESSAGE = 'This image is too small to review. Upload a clear photo or scan at least 320 pixels on both sides.';
-const BLANK_IMAGE_MESSAGE = 'This image appears blank or lacks enough visible detail to review. Upload a clear photo or scan of the complete document.';
+const INVALID_IMAGE_MESSAGE = 'This image could not be read.';
+const SMALL_IMAGE_MESSAGE = 'This image is too small to review.';
+const BLANK_IMAGE_MESSAGE = 'This image appears blank or lacks enough visible detail to review.';
+const INVALID_PDF_MESSAGE = 'This PDF is incomplete or contains unsupported active content. Upload a complete, safe PDF document.';
 
 function qualityFailure(code, message) {
   return { valid: false, code, message };
@@ -38,7 +39,13 @@ function inspectPixels(pixels, width, height) {
 }
 
 async function inspectEmployeeDocument(buffer, mime) {
-  if (mime === 'application/pdf') return { valid: true, mime };
+  if (mime === 'application/pdf') {
+    const pdf = buffer.toString('latin1');
+    if (!/%%EOF\s*$/.test(pdf) || /\/(?:JavaScript|JS|Launch|OpenAction)\b/i.test(pdf)) {
+      return qualityFailure('PDF_INVALID', INVALID_PDF_MESSAGE);
+    }
+    return { valid: true, mime };
+  }
   if (mime !== 'image/jpeg' && mime !== 'image/png') {
     return qualityFailure('UNSUPPORTED_DOCUMENT', 'Upload a PDF, JPEG, or PNG document.');
   }
@@ -75,4 +82,5 @@ module.exports = {
   INVALID_IMAGE_MESSAGE,
   SMALL_IMAGE_MESSAGE,
   BLANK_IMAGE_MESSAGE,
+  INVALID_PDF_MESSAGE,
 };

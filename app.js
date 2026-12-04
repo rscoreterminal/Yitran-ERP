@@ -79,6 +79,7 @@ let leafletPromise = null;
 let serverRetryTimer = null;
 let deferredInstallPrompt = null;
 let freshSignInPending = false;
+let freshNotificationDeliveryPending = false;
 let installPromptWaitTimer = null;
 let installPromptWaitResolve = null;
 let postLoginDialogQueueRunning = false;
@@ -553,6 +554,7 @@ function updateInstallExperience() {
 
 function clearFreshSignIn() {
   freshSignInPending = false;
+  freshNotificationDeliveryPending = false;
   if (installPromptWaitTimer) window.clearTimeout(installPromptWaitTimer);
   installPromptWaitTimer = null;
   if (installPromptWaitResolve) {
@@ -2387,10 +2389,19 @@ function renderNotificationPanel() {
       card.append(complete);
     }
     if (item.type === 'profile_document_rejected') {
+      if (item.correctionDeadline) {
+        const countdown = document.createElement('strong');
+        countdown.className = 'notification-document-correction-countdown';
+        countdown.dataset.correctionDeadline = item.correctionDeadline;
+        countdown.title = new Date(item.correctionDeadline).toLocaleString('en-IN', {
+          timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short',
+        });
+        card.append(countdown);
+      }
       const replace = document.createElement('button');
       replace.type = 'button';
       replace.className = 'text-button notification-complete-details';
-      replace.textContent = 'Review and replace document';
+      replace.textContent = 'Upload valid PDF';
       replace.addEventListener('click', async () => {
         closeNotificationPanel();
         await showEmployeeDetailsSheet();
@@ -2432,19 +2443,22 @@ function renderNotificationPanel() {
 
 async function refreshNotifications({ silentError = false } = {}) {
   if (currentUser?.role !== 'employee') return;
+  const deliverFreshLoginNotice = freshNotificationDeliveryPending;
   notificationLoading = true;
   notificationLoadError = '';
   renderNotificationPanel();
   try {
-    const result = await api('/api/notifications');
+    const result = await api(deliverFreshLoginNotice ? '/api/notifications?freshLogin=1' : '/api/notifications');
     notificationItems = result.items || [];
     notificationUnreadCount = result.unreadCount || 0;
+    if (deliverFreshLoginNotice) freshNotificationDeliveryPending = false;
   } catch (error) {
     notificationLoadError = error.message || 'Notifications could not be loaded.';
     if (!silentError) showToast(notificationLoadError);
   } finally {
     notificationLoading = false;
     renderNotificationPanel();
+    syncProfileDeadlineTicker();
   }
 }
 
@@ -2607,8 +2621,22 @@ function profileDeadlineTone(milliseconds) {
   return '';
 }
 
+function updateDocumentCorrectionCountdowns() {
+  $$('.profile-document-correction-countdown, .notification-document-correction-countdown, .admin-document-correction-countdown')
+    .forEach((element) => {
+      const deadline = Date.parse(element.dataset.correctionDeadline);
+      if (!Number.isFinite(deadline)) return;
+      const remaining = deadline - (Date.now() + profileDeadlineOffsetMs);
+      element.textContent = `Time remaining: ${EmployeeDetailsShared.formatCountdown(remaining)}`;
+      element.classList.remove('deadline-warning', 'deadline-urgent');
+      const tone = profileDeadlineTone(remaining);
+      if (tone) element.classList.add(tone);
+    });
+}
+
 function updateProfileDeadlineCountdown() {
   updateAdminProfileDeadlineCountdown();
+  updateDocumentCorrectionCountdowns();
   const dueAt = employeeDetailsData?.dueAt;
   const targets = [
     $('#profileDetailsCountdown'),
@@ -2676,8 +2704,14 @@ function profileDeadlineViewIsVisible() {
 function syncProfileDeadlineTicker() {
   const hasEmployeeDeadline = currentUser?.role === 'employee' && employeeDetailsData?.dueAt;
   const hasAdminDeadline = currentUser?.role === 'admin'
-    && employeeDetailsAdminData?.employees?.some((employee) => employee.dueAt);
-  if (profileDeadlineViewIsVisible() && (hasEmployeeDeadline || hasAdminDeadline)) {
+    && employeeDetailsAdminData?.employees?.some((employee) => employee.dueAt || employee.documentCorrectionDeadline);
+  const hasEmployeeDocumentDeadline = currentUser?.role === 'employee'
+    && ((employeeDetailsData?.documents || []).some((item) => item.qualityIssue?.correctionDeadline)
+      || notificationItems.some((item) => item.correctionDeadline));
+  const hasAdminDocumentDeadline = currentUser?.role === 'admin'
+    && (employeeDetailsAdminRecord?.documents || []).some((item) => item.qualityIssue?.correctionDeadline);
+  if (profileDeadlineViewIsVisible()
+    && (hasEmployeeDeadline || hasAdminDeadline || hasEmployeeDocumentDeadline || hasAdminDocumentDeadline)) {
     if (!profileDeadlineTimer) {
       profileDeadlineTimer = window.setInterval(updateProfileDeadlineCountdown, 1000);
     }
@@ -2710,25 +2744,34 @@ function renderEmployeeDetailsForm() {
   const documents = new Map((details.documents || []).map((item) => [item.kind, item]));
   Object.keys(PROFILE_DOCUMENT_LABELS).forEach((kind) => {
     const card = $(`[data-profile-document="${kind}"]`);
-    const document = documents.get(kind);
-    const qualityIssue = document?.qualityIssue;
+    const documentInfo = documents.get(kind);
+    const qualityIssue = documentInfo?.qualityIssue;
     const status = card.querySelector('.profile-document-status');
     status.textContent = qualityIssue
-      ? 'Rejected · replace this image'
-      : document?.name
-        ? `${document.mime === 'application/pdf' ? 'PDF' : document.mime === 'image/jpeg' ? 'JPG' : 'PNG'} · ${formatNotificationBytes(document.size)}`
+      ? 'Rejected · valid PDF required'
+      : documentInfo?.name
+        ? `${documentInfo.mime === 'application/pdf' ? 'PDF' : documentInfo.mime === 'image/jpeg' ? 'JPG' : 'PNG'} · ${formatNotificationBytes(documentInfo.size)}`
         : 'Not uploaded';
     status.classList.toggle('is-rejected', Boolean(qualityIssue));
-    const correctionDeadline = qualityIssue?.correctionDeadline
-      ? new Date(qualityIssue.correctionDeadline).toLocaleString('en-IN', {
-        timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short',
-      })
-      : '';
     card.querySelector('.profile-document-name').textContent = qualityIssue
-      ? `${qualityIssue.message}${correctionDeadline ? ` Replace by ${correctionDeadline} IST.` : ''}`
-      : document?.name || '';
-    card.querySelector('.profile-document-remove').hidden = !document?.name;
-    card.dataset.documentId = document?.name ? 'present' : '';
+      ? `${qualityIssue.message} Upload a valid PDF to restore completion. ${qualityIssue.correctionDeadline
+        ? 'If another upload is rejected after the timer expires, check-in will be blocked for 72 hours.'
+        : 'Your 12-hour correction window starts when you sign in and receive this notification.'}`
+      : documentInfo?.name || '';
+    let countdown = card.querySelector('.profile-document-correction-countdown');
+    if (qualityIssue?.correctionDeadline) {
+      if (!countdown) {
+        countdown = document.createElement('strong');
+        countdown.className = 'profile-document-correction-countdown';
+        card.querySelector('div').append(countdown);
+      }
+      countdown.dataset.correctionDeadline = qualityIssue.correctionDeadline;
+      countdown.title = new Date(qualityIssue.correctionDeadline).toLocaleString('en-IN', {
+        timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short',
+      });
+    } else countdown?.remove();
+    card.querySelector('.profile-document-remove').hidden = !documentInfo?.name;
+    card.dataset.documentId = documentInfo?.name ? 'present' : '';
     const locked = details.status === 'submitted';
     card.querySelector('.profile-document-input').disabled = locked && !qualityIssue;
     card.querySelector('.profile-document-choose').disabled = locked && !qualityIssue;
@@ -2740,23 +2783,33 @@ function renderEmployeeDetailsForm() {
   $('#employeeDetailsReadOnlyMessage').hidden = details.status !== 'submitted';
   if (details.status === 'submitted') {
     const hasRejectedDocument = (details.documents || []).some((item) => item.qualityIssue);
+    const correctionWindowStarted = (details.documents || [])
+      .some((item) => item.qualityIssue?.correctionDeadline);
     $('#employeeDetailsReadOnlyMessage').textContent = hasRejectedDocument
-      ? 'Your details are submitted. Replace the rejected document below; other fields remain locked.'
+      ? correctionWindowStarted
+        ? 'Your submitted profile is now in progress because a document was rejected. Upload a valid PDF below before the 12-hour timer expires. A further rejected upload after expiry blocks check-in for 72 hours; check-out remains available.'
+        : 'Your submitted profile is now in progress because a document was rejected. Upload a valid PDF below. The 12-hour correction timer starts when you sign in and receive the rejection notification; a further rejected upload after expiry blocks check-in for 72 hours.'
       : 'To change anything, contact your administrator.';
   }
   $('#employeeDetailsActions').hidden = details.status === 'submitted';
-  $('#openEmployeeDetailsButton').textContent = details.status === 'submitted' ? 'View details' : 'Complete details';
+  $('#openEmployeeDetailsButton').textContent = details.status === 'submitted'
+    ? details.completionStatus === 'draft' ? 'Replace rejected documents' : 'View details'
+    : 'Complete details';
   const mandatory = isProfileBlockMandatory();
   $('#closeEmployeeDetailsSheet').hidden = mandatory;
   $('#employeeDetailsSheetSignOut').hidden = !mandatory;
   if (details.status === 'submitted') {
-    const submitted = details.updatedAt
-      ? new Date(details.updatedAt).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric' })
-      : '—';
-    const edited = details.lastAdminEditAt
-      ? ` Last updated by administrator on ${new Date(details.lastAdminEditAt).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric' })}.`
-      : '';
-    $('#employeeDetailsSummary').textContent = `Submitted on ${submitted}.${edited}`;
+    if (details.completionStatus === 'draft') {
+      $('#employeeDetailsSummary').textContent = 'Status: In progress · replace each rejected document with a valid PDF to restore completion.';
+    } else {
+      const submitted = details.updatedAt
+        ? new Date(details.updatedAt).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric' })
+        : '—';
+      const edited = details.lastAdminEditAt
+        ? ` Last updated by administrator on ${new Date(details.lastAdminEditAt).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric' })}.`
+        : '';
+      $('#employeeDetailsSummary').textContent = `Submitted on ${submitted}.${edited}`;
+    }
   }
   const locked = details.status === 'submitted';
   $$('#employeeDetailsForm input, #employeeDetailsForm select').forEach((input) => { input.disabled = locked; });
@@ -2818,10 +2871,13 @@ async function saveEmployeeDetailsDraft() {
 
 async function normalizeProfileDocument(file) {
   if (!file || file.size < 5) throw new Error('Choose a valid PDF document.');
-  const header = new Uint8Array(await file.slice(0, 5).arrayBuffer());
-  if (header.length !== 5 || header[0] !== 0x25 || header[1] !== 0x50
-    || header[2] !== 0x44 || header[3] !== 0x46 || header[4] !== 0x2d) {
+  if (file.size > 2 * 1024 * 1024) throw new Error('Choose a PDF no larger than 2 MB.');
+  const content = await file.text();
+  if (!content.startsWith('%PDF-')) {
     throw new Error('Only valid PDF documents are allowed.');
+  }
+  if (!/%%EOF\s*$/.test(content) || /\/(?:JavaScript|JS|Launch|OpenAction)\b/i.test(content)) {
+    throw new Error('This PDF is incomplete or contains unsupported active content.');
   }
   return file;
 }
@@ -2831,6 +2887,7 @@ async function uploadEmployeeDocument(kind, file) {
   const card = $(`[data-profile-document="${kind}"]`);
   const progress = card.querySelector('progress');
   const status = card.querySelector('.profile-document-status');
+  status.classList.remove('is-rejected');
   try {
     const uploadFile = await normalizeProfileDocument(file);
     if (uploadFile.size > 2 * 1024 * 1024) throw new Error('Choose a document no larger than 2 MB.');
@@ -2845,8 +2902,10 @@ async function uploadEmployeeDocument(kind, file) {
     renderEmployeeDetailsForm();
     $('#employeeDetailsError').textContent = '';
   } catch (error) {
-    status.textContent = 'Upload failed · choose to retry';
-    $('#employeeDetailsError').textContent = error.message;
+    status.textContent = 'Not uploaded · PDF required';
+    status.classList.add('is-rejected');
+    card.querySelector('.profile-document-name').textContent = error.message;
+    $('#employeeDetailsError').textContent = '';
     if (error.payload?.code === 'EMPLOYEE_DOCUMENT_REJECTED') {
       try {
         await refreshEmployeeDetails({ quiet: true });
@@ -3024,7 +3083,11 @@ function renderProfileCompletionAdmin() {
     copy.className = 'profile-completion-copy';
     addProfileText(copy, 'strong', employee.name);
     addProfileText(copy, 'small', `${employee.employeeId} · ${employee.employmentStatus}`);
-    if (employee.dueAt) {
+    if (employee.documentCorrectionDeadline) {
+      addProfileText(copy, 'small', profileStatusLabel(employee.status));
+      const countdown = addProfileText(copy, 'small', '', 'admin-document-correction-countdown');
+      countdown.dataset.correctionDeadline = employee.documentCorrectionDeadline;
+    } else if (employee.dueAt) {
       const countdown = addProfileText(copy, 'small', 'Deadline', 'admin-profile-countdown');
       countdown.dataset.dueAt = employee.dueAt;
       if (employee.ended) countdown.textContent = 'Ended';
@@ -3116,6 +3179,14 @@ function renderAdminEmployeeDetails() {
   const status = addProfileText(identity, 'span', employee.employmentStatus, `account-status ${employee.employmentStatus === 'Active' ? 'active-account' : employee.employmentStatus === 'Terminated' ? 'terminated-account' : employee.employmentStatus === 'Resigned' ? 'resigned-account' : 'inactive-account'}`);
   header.append(avatar, identity, status);
   root.append(header);
+  if (data.completionStatus === 'draft') {
+    addProfileText(
+      root,
+      'p',
+      'Profile status: In progress. Replace rejected documents with valid PDFs to restore completion.',
+      'inline-notice',
+    );
+  }
   if (employee.endDate) addProfileText(root, 'p', `Last working day: ${displayDate(employee.endDate)}${employeeTenure(employee) ? ` · Tenure ${employeeTenure(employee)}` : ''}`, 'muted');
   const actions = document.createElement('div');
   actions.className = 'profile-detail-actions';
@@ -3208,6 +3279,18 @@ function renderAdminDocumentsTab(container, data) {
     addProfileText(card, 'p', documentInfo?.name
       ? `${documentInfo.name} · ${formatNotificationBytes(documentInfo.size)} · ${documentInfo.mime === 'application/pdf' ? 'PDF' : documentInfo.mime === 'image/jpeg' ? 'JPG' : 'PNG'}`
       : qualityIssue ? `Rejected: ${qualityIssue.message}` : 'No document uploaded.');
+    if (qualityIssue) {
+      addProfileText(card, 'p', 'Upload a valid PDF to restore completion. A further rejected upload after the 12-hour correction window blocks check-in for 72 hours.', 'muted');
+      if (qualityIssue.correctionDeadline) {
+        const countdown = addProfileText(card, 'strong', '', 'admin-document-correction-countdown');
+        countdown.dataset.correctionDeadline = qualityIssue.correctionDeadline;
+        countdown.title = new Date(qualityIssue.correctionDeadline).toLocaleString('en-IN', {
+          timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short',
+        });
+      } else {
+        addProfileText(card, 'p', 'The 12-hour timer starts when the employee signs in and receives the rejection notification.', 'muted');
+      }
+    }
     if (documentInfo?.name) {
       const base = `/api/admin/employees/${encodeURIComponent(data.employee.id)}/documents/${encodeURIComponent(kind)}`;
       const links = document.createElement('div');
@@ -3234,7 +3317,7 @@ function renderAdminDocumentsTab(container, data) {
     const upload = document.createElement('button');
     upload.type = 'button';
     upload.className = 'button';
-    upload.textContent = documentInfo?.name ? 'Replace' : 'Upload';
+    upload.textContent = documentInfo?.name ? 'Replace PDF' : 'Upload PDF';
     upload.addEventListener('click', () => input.click());
     card.append(input, upload);
     if (documentInfo?.name) {
@@ -5433,6 +5516,7 @@ function attachEvents() {
       try {
         await api('/api/login', requestOptions('POST', { ...values, role: loginRole }));
         freshSignInPending = true;
+        freshNotificationDeliveryPending = loginRole === 'employee';
         try { window.localStorage.setItem('yitran-session-hint', loginRole); } catch (_) {}
         saveRememberedLogin(
           loginRole,
