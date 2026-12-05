@@ -2959,12 +2959,14 @@ async function normalizeProfileDocument(file) {
   return file;
 }
 
-function openDocumentPreview({ file = null, src = '', title, description, uploadAction = null }) {
+function openDocumentPreview({ file = null, src = '', mime = 'application/pdf', title, description, uploadAction = null }) {
   const dialog = $('#documentPreviewDialog');
   if (documentPreviewIsUploading) return;
   if (dialog.open) clearDocumentPreview();
   if (documentPreviewObjectUrl) URL.revokeObjectURL(documentPreviewObjectUrl);
   documentPreviewObjectUrl = file ? URL.createObjectURL(file) : null;
+  const isImage = mime === 'image/jpeg' || mime === 'image/png';
+  const previewSource = documentPreviewObjectUrl || src;
   documentPreviewUploadAction = uploadAction;
   documentPreviewIsUploading = false;
   $('#documentPreviewTitle').textContent = title;
@@ -2977,7 +2979,11 @@ function openDocumentPreview({ file = null, src = '', title, description, upload
   $('#confirmDocumentUpload').disabled = Boolean(uploadAction);
   $('#confirmDocumentUpload').textContent = 'Upload this PDF';
   $('#documentPreviewFrame').title = title;
-  $('#documentPreviewFrame').src = documentPreviewObjectUrl || src;
+  $('#documentPreviewFrame').hidden = isImage;
+  $('#documentPreviewImage').hidden = !isImage;
+  $('#documentPreviewImage').alt = `${title} image`;
+  if (isImage) $('#documentPreviewImage').src = previewSource;
+  else $('#documentPreviewFrame').src = previewSource;
   dialog.showModal();
 }
 
@@ -2987,6 +2993,9 @@ function clearDocumentPreview() {
   documentPreviewObjectUrl = null;
   documentPreviewUploadAction = null;
   $('#documentPreviewFrame').removeAttribute('src');
+  $('#documentPreviewFrame').hidden = false;
+  $('#documentPreviewImage').removeAttribute('src');
+  $('#documentPreviewImage').hidden = true;
   $('#documentPreviewConfirm').checked = false;
   $('#documentPreviewError').textContent = '';
 }
@@ -2997,6 +3006,7 @@ async function previewSelectedProfileDocument(kind, file, uploadAction) {
     await normalizeProfileDocument(file);
     openDocumentPreview({
       file,
+      mime: 'application/pdf',
       title: `Review ${PROFILE_DOCUMENT_LABELS[kind].toLowerCase()}`,
       description: `${file.name} · ${formatNotificationBytes(file.size)}. Check the preview and confirm this is the correct document before uploading.`,
       uploadAction,
@@ -3440,6 +3450,9 @@ function renderAdminDocumentsTab(container, data) {
     addProfileText(card, 'p', documentInfo?.name
       ? `${documentInfo.name} · ${formatNotificationBytes(documentInfo.size)} · ${documentInfo.mime === 'application/pdf' ? 'PDF' : documentInfo.mime === 'image/jpeg' ? 'JPG' : 'PNG'}`
       : qualityIssue ? `Rejected: ${qualityIssue.message}` : 'No document uploaded.');
+    if (documentInfo?.mime === 'image/jpeg' || documentInfo?.mime === 'image/png') {
+      addProfileText(card, 'p', 'Legacy image · Replace with a PDF to meet current upload requirements.', 'admin-profile-document-legacy-note');
+    }
     if (qualityIssue) {
       addProfileText(card, 'p', 'Upload a valid PDF to restore completion. A further rejected upload after the 12-hour correction window blocks check-in for 72 hours.', 'muted');
       if (qualityIssue.correctionDeadline) {
@@ -3462,6 +3475,7 @@ function renderAdminDocumentsTab(container, data) {
       view.textContent = 'Preview';
       view.addEventListener('click', () => openDocumentPreview({
         src: base,
+        mime: documentInfo.mime,
         title: `Preview ${label.toLowerCase()}`,
         description: `${documentInfo.name} · ${formatNotificationBytes(documentInfo.size)}. Review the document contents; the preview does not verify its authenticity.`,
       }));
@@ -5663,6 +5677,7 @@ function attachEvents() {
       if (!documentInfo) return;
       openDocumentPreview({
         src: `/api/profile/documents/${encodeURIComponent(kind)}?preview=1`,
+        mime: documentInfo.mime,
         title: `Preview ${PROFILE_DOCUMENT_LABELS[kind].toLowerCase()}`,
         description: `${documentInfo.name} · ${formatNotificationBytes(documentInfo.size)}. Review the document contents; the preview does not verify its authenticity.`,
       });

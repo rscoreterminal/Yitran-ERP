@@ -2264,6 +2264,7 @@ test('local UI and Leaflet assets are served with the required CSP', async (t) =
     assert.match(markup, /id="documentPreviewDialog"/);
     assert.match(markup, /id="documentPreviewConfirm"/);
     assert.match(markup, /id="documentPreviewFrame"[^>]*sandbox="allow-scripts"/);
+    assert.match(markup, /id="documentPreviewImage"[^>]*hidden/);
 
     const leaflet = await fetch(`${app.baseUrl}/assets/leaflet/leaflet.js`);
     assert.equal(leaflet.status, 200);

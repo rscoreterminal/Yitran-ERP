@@ -474,6 +474,7 @@
         <button class="icon-button" id="closeDocumentPreview" type="button" aria-label="Close document preview"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button>
       </header>
       <iframe id="documentPreviewFrame" title="PDF document preview" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
+      <img id="documentPreviewImage" alt="Uploaded document preview" hidden>
       <label class="document-preview-confirm" id="documentPreviewConfirmRow" hidden><input id="documentPreviewConfirm" type="checkbox"><span id="documentPreviewConfirmText">I reviewed this document and confirmed that it matches the selected document type.</span></label>
       <p class="form-error document-preview-error" id="documentPreviewError" role="alert"></p>
       <div class="dialog-actions"><button class="button" id="cancelDocumentPreview" type="button">Close</button><button class="button primary" id="confirmDocumentUpload" type="button" hidden disabled>Upload this PDF</button></div>
