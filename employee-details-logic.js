@@ -61,6 +61,33 @@ function istDate(date = new Date()) {
   return `${get('year')}-${get('month')}-${get('day')}`;
 }
 
+function addDurationExcludingSundays(start, durationMs) {
+  const startMs = start instanceof Date ? start.getTime() : Date.parse(start);
+  if (!Number.isFinite(startMs) || !Number.isFinite(durationMs) || durationMs < 0) {
+    throw new RangeError('A valid start time and non-negative duration are required.');
+  }
+  let timestamp = startMs;
+  let remaining = durationMs;
+  const weekday = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Kolkata', weekday: 'short' });
+  while (remaining > 0) {
+    const [year, month, day] = istDate(new Date(timestamp)).split('-').map(Number);
+    const nextMidnight = Date.UTC(year, month - 1, day + 1) - 330 * 60 * 1000;
+    if (weekday.format(new Date(timestamp)) === 'Sun') {
+      timestamp = nextMidnight;
+      continue;
+    }
+    const countableTime = nextMidnight - timestamp;
+    if (remaining <= countableTime) {
+      timestamp += remaining;
+      remaining = 0;
+    } else {
+      timestamp = nextMidnight;
+      remaining -= countableTime;
+    }
+  }
+  return new Date(timestamp);
+}
+
 function dateYearsLater(value, years) {
   const [year, month, day] = value.split('-').map(Number);
   const date = new Date(Date.UTC(year + years, month - 1, day));
@@ -135,6 +162,7 @@ module.exports = {
   formatAadhaar,
   validDate,
   istDate,
+  addDurationExcludingSundays,
   validateProfileFields,
   isEmployedOn,
   deadlineFor,

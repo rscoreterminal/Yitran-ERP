@@ -10,7 +10,7 @@ const ExcelJS = require('exceljs');
 const { Pool } = require('pg');
 const HOLIDAY_LISTS = require('./holiday-lists.js');
 const { createDocumentStore, configureDocumentStore, MAX_DOCUMENT_BYTES, sniffDocument } = require('./document-store.js');
-const { inspectEmployeeDocument } = require('./employee-document-quality.js');
+const { inspectEmployeeDocumentUpload, PDF_REQUIRED_MESSAGE } = require('./employee-document-quality.js');
 const {
   registerNotificationProvider,
   notificationProviders,
@@ -23,6 +23,7 @@ const {
   formatAadhaar,
   validDate: validDateOnly,
   istDate,
+  addDurationExcludingSundays,
   validateProfileFields,
   isEmployedOn,
   deadlineFor,
@@ -409,6 +410,7 @@ function hasActiveDocumentQualityIssue(details) {
 }
 
 function documentQualityMessage(issue) {
+  if (issue.reason === 'DOCUMENT_PDF_REQUIRED') return issue.message || PDF_REQUIRED_MESSAGE;
   if (issue.reason === 'IMAGE_UNREADABLE') return 'The previously uploaded image could not be read.';
   if (issue.reason === 'IMAGE_TOO_SMALL') return 'The previously uploaded image did not meet the minimum review dimensions.';
   if (issue.reason === 'IMAGE_BLANK') return 'The previously uploaded image was blank or lacked enough visible detail.';
@@ -468,12 +470,12 @@ function documentQualityNotificationBody(issue, details, now) {
     if (issue.resolvedAt) {
       return `Your replacement for the ${EMPLOYEE_DOCUMENT_KINDS[issue.kind]} was accepted, but check-in remains blocked until ${formatDocumentQualityTime(details.documentAttendanceBlockUntil)}. Check-out remains available.`;
     }
-    return `Your ${EMPLOYEE_DOCUMENT_KINDS[issue.kind]} upload was rejected: ${documentQualityMessage(issue)} Check-in is blocked until ${formatDocumentQualityTime(details.documentAttendanceBlockUntil)}. Check-out remains available. Upload a valid PDF; the attendance block still lasts the full 72 hours.`;
+    return `Your ${EMPLOYEE_DOCUMENT_KINDS[issue.kind]} upload was rejected: ${documentQualityMessage(issue)} Check-in is blocked until ${formatDocumentQualityTime(details.documentAttendanceBlockUntil)}. Check-out remains available. The block lasts for 72 hours excluding Sundays.`;
   }
   if (!issue.correctionDeadline) {
-    return `Your ${EMPLOYEE_DOCUMENT_KINDS[issue.kind]} upload was rejected: ${documentQualityMessage(issue)} Upload a valid PDF. Your 12-hour correction window starts when you next sign in and receive this notification. A further rejected upload after that window blocks check-in for 72 hours.`;
+    return `Your ${EMPLOYEE_DOCUMENT_KINDS[issue.kind]} upload was rejected: ${documentQualityMessage(issue)} Upload a valid PDF. Your 12-hour correction window starts when you next sign in and receive this notification. A further rejected upload after that window blocks check-in for 72 hours, excluding Sundays.`;
   }
-  return `Your ${EMPLOYEE_DOCUMENT_KINDS[issue.kind]} upload was rejected: ${documentQualityMessage(issue)} Upload a valid PDF by ${formatDocumentQualityTime(issue.correctionDeadline)}. A further rejected upload after that window blocks check-in for 72 hours.`;
+  return `Your ${EMPLOYEE_DOCUMENT_KINDS[issue.kind]} upload was rejected: ${documentQualityMessage(issue)} Upload a valid PDF by ${formatDocumentQualityTime(issue.correctionDeadline)}. A further rejected upload after that window blocks check-in for 72 hours, excluding Sundays.`;
 }
 
 function isActiveDocumentAttendanceBlock(details, now = Date.now()) {
@@ -507,7 +509,10 @@ function recordDocumentQualityRejection(details, kind, failure, {
   const deadline = Date.parse(issue.correctionDeadline);
   const activeBlock = isActiveDocumentAttendanceBlock(details, nowMs);
   if (actorIsEmployee && deadline <= nowMs && !activeBlock) {
-    details.documentAttendanceBlockUntil = new Date(nowMs + EMPLOYEE_DOCUMENT_ATTENDANCE_BLOCK_MS).toISOString();
+    details.documentAttendanceBlockUntil = addDurationExcludingSundays(
+      now,
+      EMPLOYEE_DOCUMENT_ATTENDANCE_BLOCK_MS,
+    ).toISOString();
     issue.blockedAt = now.toISOString();
   }
   details.documentQualityIssues[kind] = issue;
@@ -532,7 +537,7 @@ function recordDocumentQualityRejectionAudit(employee, kind, failure, actor, now
     action: 'employee.document_quality_rejected',
     targetType: 'employee',
     targetId: employee.id,
-    summary: `Rejected the ${kind} upload for image quality: ${failure.code}.`,
+    summary: `Rejected the ${kind} document: ${failure.code}.`,
     at: now.toISOString(),
   });
 }
@@ -543,29 +548,42 @@ async function migrateExistingEmployeeDocumentQuality() {
   for (const employee of database.users.filter((user) => user.role === 'employee')) {
     const details = employeeDetailsRecord(employee.id);
     for (const [kind, metadata] of Object.entries(details.documents)) {
-      if (!metadata || !['image/jpeg', 'image/png'].includes(metadata.mime)
-        || details.documentQualityIssues[kind]) continue;
-      let document;
-      try {
-        document = await documentStore.readDocument(metadata.docId);
-      } catch (error) {
-        if (error.code !== 'DOCUMENT_INTEGRITY_ERROR' && !(error instanceof SyntaxError)) throw error;
-        document = null;
-      }
-      const result = document
-        ? await inspectEmployeeDocument(document.buffer, document.mime)
-        : { valid: false, code: 'IMAGE_UNREADABLE', message: 'The saved image could not be read. Upload a clear JPEG or PNG photo of the complete document.' };
-      if (result.valid || !['IMAGE_BLANK', 'IMAGE_UNREADABLE'].includes(result.code)) continue;
+      if (!metadata || !['image/jpeg', 'image/png'].includes(metadata.mime)) continue;
       await documentStore.deleteDocument(metadata.docId);
       delete details.documents[kind];
-      const issue = recordDocumentQualityRejection(details, kind, result, {
-        actorIsEmployee: false,
-        now,
-      });
-      recordDocumentQualityRejectionAudit(employee, kind, result, { id: 'system', name: 'System' }, now);
-      issue.readAt = null;
+      const failure = {
+        valid: false,
+        code: 'DOCUMENT_PDF_REQUIRED',
+        message: `This saved ${metadata.mime === 'image/jpeg' ? 'JPG' : 'PNG'} is not accepted. Employee details require a PDF; upload a PDF version of this document.`,
+      };
+      let issue = details.documentQualityIssues[kind];
+      if (issue) {
+        issue.reason = failure.code;
+        issue.message = failure.message;
+        issue.lastRejectedAt = now.toISOString();
+        issue.readAt = null;
+        delete issue.resolvedAt;
+      } else {
+        issue = recordDocumentQualityRejection(details, kind, failure, { actorIsEmployee: false, now });
+      }
+      recordDocumentQualityRejectionAudit(employee, kind, failure, { id: 'system', name: 'System' }, now);
       details.version += 1;
       changed = true;
+    }
+    const blockUntil = Date.parse(details.documentAttendanceBlockUntil);
+    if (Number.isFinite(blockUntil)) {
+      const blockedAt = Object.values(details.documentQualityIssues)
+        .map((issue) => Date.parse(issue?.blockedAt))
+        .filter(Number.isFinite)
+        .sort((left, right) => right - left)[0];
+      const blockStart = Number.isFinite(blockedAt)
+        ? new Date(blockedAt)
+        : new Date(blockUntil - EMPLOYEE_DOCUMENT_ATTENDANCE_BLOCK_MS);
+      const adjustedBlockUntil = addDurationExcludingSundays(blockStart, EMPLOYEE_DOCUMENT_ATTENDANCE_BLOCK_MS).toISOString();
+      if (adjustedBlockUntil !== details.documentAttendanceBlockUntil) {
+        details.documentAttendanceBlockUntil = adjustedBlockUntil;
+        changed = true;
+      }
     }
   }
   if (changed) await saveDatabase();
@@ -2271,7 +2289,7 @@ async function handleApiInternal(request, response, url) {
     }
     const mime = sniffDocument(buffer);
     if (!mime) return sendCodedError(response, 415, 'Only valid PDF documents are allowed.', 'UNSUPPORTED_DOCUMENT');
-    const quality = await inspectEmployeeDocument(buffer, mime, kind);
+    const quality = await inspectEmployeeDocumentUpload(buffer, mime, kind);
     if (!quality.valid) {
       const previous = details.documents[kind];
       const issue = recordDocumentQualityRejection(details, kind, quality, {
@@ -2603,7 +2621,7 @@ async function handleApiInternal(request, response, url) {
     }
     const mime = sniffDocument(buffer);
     if (!mime) return sendCodedError(response, 415, 'Only valid PDF documents are allowed.', 'UNSUPPORTED_DOCUMENT');
-    const quality = await inspectEmployeeDocument(buffer, mime, kind);
+    const quality = await inspectEmployeeDocumentUpload(buffer, mime, kind);
     if (!quality.valid) {
       const previous = details.documents[kind];
       const issue = recordDocumentQualityRejection(details, kind, quality, {

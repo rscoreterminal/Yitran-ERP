@@ -11,6 +11,7 @@ const SMALL_IMAGE_MESSAGE = 'This image is too small to review.';
 const BLANK_IMAGE_MESSAGE = 'This image appears blank or lacks enough visible detail to review.';
 const INVALID_PDF_MESSAGE = 'This PDF is incomplete or contains unsupported active content. Upload a complete, safe PDF document.';
 const EMPTY_PDF_MESSAGE = 'This PDF has no readable page content. Upload a document that contains text or a scanned page.';
+const PDF_REQUIRED_MESSAGE = 'Employee details require a PDF file. Upload a PDF version of this document; JPG and PNG uploads are not accepted.';
 
 function qualityFailure(code, message) {
   return { valid: false, code, message };
@@ -161,8 +162,16 @@ async function inspectEmployeeDocument(buffer, mime, kind) {
   }
 }
 
+async function inspectEmployeeDocumentUpload(buffer, mime, kind) {
+  if (mime !== 'application/pdf') {
+    return qualityFailure('DOCUMENT_PDF_REQUIRED', PDF_REQUIRED_MESSAGE);
+  }
+  return inspectEmployeeDocument(buffer, mime, kind);
+}
+
 module.exports = {
   inspectEmployeeDocument,
+  inspectEmployeeDocumentUpload,
   inspectPixels,
   MIN_IMAGE_DIMENSION,
   SAMPLE_SIZE,
@@ -171,5 +180,6 @@ module.exports = {
   BLANK_IMAGE_MESSAGE,
   INVALID_PDF_MESSAGE,
   EMPTY_PDF_MESSAGE,
+  PDF_REQUIRED_MESSAGE,
   documentKindMatchesText,
 };

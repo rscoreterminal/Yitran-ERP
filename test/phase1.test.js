@@ -18,9 +18,10 @@ const {
   validateProfileFields,
   isEmployedOn,
   deadlineFor,
+  addDurationExcludingSundays,
 } = require('../employee-details-logic.js');
 const { formatCountdown } = require('../employee-details-shared.js');
-const { inspectEmployeeDocument } = require('../employee-document-quality.js');
+const { inspectEmployeeDocument, inspectEmployeeDocumentUpload } = require('../employee-document-quality.js');
 const {
   BIRTHDAY_TOMORROW_HEADS_UP_HOUR_IST,
   birthdayWindow,
@@ -114,6 +115,26 @@ test('employee document checker rejects blank, corrupt, and low-resolution image
   const small = await sharp({ create: { width: 120, height: 100, channels: 3, background: '#ffffff' } }).png().toBuffer();
   assert.equal((await inspectEmployeeDocument(small, 'image/png')).code, 'IMAGE_TOO_SMALL');
   assert.equal((await inspectEmployeeDocument(Buffer.from('not an image'), 'image/jpeg')).code, 'IMAGE_UNREADABLE');
+  const imageUpload = await inspectEmployeeDocumentUpload(readable, 'image/png', 'qualification');
+  assert.equal(imageUpload.valid, false);
+  assert.equal(imageUpload.code, 'DOCUMENT_PDF_REQUIRED');
+  assert.match(imageUpload.message, /JPG and PNG uploads are not accepted/i);
+});
+
+test('document attendance blocks count 72 hours and pause across IST Sundays', () => {
+  const duration = 72 * 60 * 60 * 1000;
+  assert.equal(
+    addDurationExcludingSundays(new Date('2026-12-04T04:30:00.000Z'), duration).toISOString(),
+    '2026-12-08T04:30:00.000Z',
+  );
+  assert.equal(
+    addDurationExcludingSundays(new Date('2026-12-06T04:30:00.000Z'), duration).toISOString(),
+    '2026-12-09T18:30:00.000Z',
+  );
+  assert.equal(
+    addDurationExcludingSundays(new Date('2026-12-07T04:30:00.000Z'), duration).toISOString(),
+    '2026-12-10T04:30:00.000Z',
+  );
 });
 
 test('employee detail submission validates Aadhaar format and required document quality without comparing PDF text', () => {
@@ -280,8 +301,10 @@ test('profile photo validation accepts JPG and PNG while employee documents requ
   const source = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
   const pictureFunction = source.match(/async function loadProfilePictureImage\(file\) \{[\s\S]*?\n\}/)?.[0];
   const documentFunction = source.match(/async function normalizeProfileDocument\(file\) \{[\s\S]*?\n\}/)?.[0];
+  const imageSignatureFunction = source.match(/async function isRecognizedImageDocument\(file\) \{[\s\S]*?\n\}/)?.[0];
   assert.ok(pictureFunction);
   assert.ok(documentFunction);
+  assert.ok(imageSignatureFunction);
 
   class FakeFile {
     constructor(type, size = 100, content = '%PDF-1.4\nvalid\n%%EOF') {
@@ -310,7 +333,7 @@ test('profile photo validation accepts JPG and PNG while employee documents requ
     readProfilePictureSource: async () => 'data:image/jpeg;base64,photo',
   };
   vm.createContext(context);
-  vm.runInContext(`${pictureFunction}\n${documentFunction}\nglobalThis.testLoadPicture = loadProfilePictureImage;\nglobalThis.testNormalizeDocument = normalizeProfileDocument;`, context);
+  vm.runInContext(`${pictureFunction}\n${documentFunction}\n${imageSignatureFunction}\nglobalThis.testLoadPicture = loadProfilePictureImage;\nglobalThis.testNormalizeDocument = normalizeProfileDocument;\nglobalThis.testImageSignature = isRecognizedImageDocument;`, context);
 
   assert.equal((await context.testLoadPicture(new FakeFile('image/jpeg'))).naturalWidth, 640);
   assert.equal((await context.testLoadPicture(new FakeFile('image/png'))).naturalWidth, 640);
@@ -321,6 +344,12 @@ test('profile photo validation accepts JPG and PNG while employee documents requ
   await assert.rejects(context.testNormalizeDocument(invalidPdf), /Only valid PDF documents are allowed/);
   const activePdf = new FakeFile('application/pdf', 100, '%PDF-1.4\n/Launch\n%%EOF');
   await assert.rejects(context.testNormalizeDocument(activePdf), /unsupported active content/);
+  const jpegFile = { slice: () => ({ arrayBuffer: async () => Uint8Array.from([0xff, 0xd8, 0xff, 0]).buffer }) };
+  const pngFile = { slice: () => ({ arrayBuffer: async () => Uint8Array.from([0x89, 0x50, 0x4e, 0x47]).buffer }) };
+  const pdfFile = { slice: () => ({ arrayBuffer: async () => Uint8Array.from([0x25, 0x50, 0x44, 0x46]).buffer }) };
+  assert.equal(await context.testImageSignature(jpegFile), true);
+  assert.equal(await context.testImageSignature(pngFile), true);
+  assert.equal(await context.testImageSignature(pdfFile), false);
 });
 
 test('birthday client helpers preserve multi-person lists and choose one dated greeting deterministically', () => {
@@ -2844,14 +2873,23 @@ test('employee details accept PDF only for employee and administrator uploads', 
       headers: { 'Content-Type': 'image/png', 'X-File-Name': 'qualification.png' },
       body: await makeReadableDocumentImage(),
     });
-    assert.equal(imageUpload.status, 415);
-    assert.match(JSON.parse(imageUpload.body.toString()).error, /only valid pdf/i);
+    assert.equal(imageUpload.status, 422);
+    assert.equal(JSON.parse(imageUpload.body.toString()).code, 'EMPLOYEE_DOCUMENT_REJECTED');
+    assert.match(JSON.parse(imageUpload.body.toString()).error, /require a PDF/i);
     const photoUpload = await app.requestRaw('/api/profile/documents/resume', {
       method: 'PUT', cookie: employeeCookie,
       headers: { 'Content-Type': 'image/jpeg', 'X-File-Name': 'resume.jpg' },
       body: await makeReadableDocumentImage(),
     });
-    assert.equal(photoUpload.status, 415);
+    assert.equal(photoUpload.status, 422);
+    assert.equal(JSON.parse(photoUpload.body.toString()).code, 'EMPLOYEE_DOCUMENT_REJECTED');
+    const imageRejectedDetails = await app.request('/api/profile/details', { cookie: employeeCookie });
+    assert.equal(imageRejectedDetails.payload.documents.find((item) => item.kind === 'qualification')
+      .qualityIssue.reason, 'DOCUMENT_PDF_REQUIRED');
+    const imageRejectedNotification = (await app.request('/api/notifications', { cookie: employeeCookie }))
+      .payload.items.find((item) => item.type === 'profile_document_rejected');
+    assert.match(imageRejectedNotification.body, /JPG and PNG uploads are not accepted/i);
+    assert.match(imageRejectedNotification.body, /Upload a valid PDF/i);
 
     const unrelatedPdf = await app.requestRaw('/api/profile/documents/qualification', {
       method: 'PUT', cookie: employeeCookie,
@@ -2873,8 +2911,6 @@ test('employee details accept PDF only for employee and administrator uploads', 
     const qualification = employeeDetails.payload.documents.find((item) => item.kind === 'qualification');
     assert.equal(qualification.mime, 'application/pdf');
     assert.equal(qualification.qualityIssue, null);
-    assert.equal((await app.request('/api/notifications', { cookie: employeeCookie })).payload.items
-      .some((item) => item.type === 'profile_document_rejected'), false);
 
     const employeeId = (await app.request('/api/me', { cookie: employeeCookie })).payload.user.id;
     const adminImage = await app.requestRaw(
@@ -2886,7 +2922,8 @@ test('employee details accept PDF only for employee and administrator uploads', 
         body: await makeReadableDocumentImage(),
       },
     );
-    assert.equal(adminImage.status, 415);
+    assert.equal(adminImage.status, 422);
+    assert.equal(JSON.parse(adminImage.body.toString()).code, 'EMPLOYEE_DOCUMENT_REJECTED');
     const adminPdf = await app.requestRaw(
       `/api/admin/employees/${encodeURIComponent(employeeId)}/documents/resume`,
       {
@@ -2901,14 +2938,16 @@ test('employee details accept PDF only for employee and administrator uploads', 
       cookie: adminCookie,
     });
     assert.equal(adminDetails.payload.documents.find((item) => item.kind === 'resume').mime, 'application/pdf');
+    assert.equal((await app.request('/api/notifications', { cookie: employeeCookie })).payload.items
+      .some((item) => item.type === 'profile_document_rejected'), false);
   });
 });
 
-test('startup rejects legacy blank employee images and allows replacement on submitted profiles', async (t) => {
+test('startup rejects legacy employee JPG files and requests PDF replacement', async (t) => {
   const employeeId = 'EMP-LEGACY-QUALITY';
   const password = 'legacy-quality-password';
   const documentId = crypto.randomUUID();
-  const image = await makeBlankRedGradient();
+  const image = await sharp(await makeReadableDocumentImage()).jpeg().toBuffer();
   const hash = crypto.createHash('sha256').update(image).digest('hex');
   const initialState = {
     users: [authenticatedEmployee(employeeId, password)],
@@ -2920,8 +2959,8 @@ test('startup rejects legacy blank employee images and allows replacement on sub
         documents: {
           qualification: {
             docId: documentId,
-            name: 'qualification.png',
-            mime: 'image/png',
+            name: 'qualification.jpg',
+            mime: 'image/jpeg',
             size: image.length,
             createdAt: new Date().toISOString(),
           },
@@ -2941,11 +2980,13 @@ test('startup rejects legacy blank employee images and allows replacement on sub
     assert.equal(details.payload.status, 'submitted');
     assert.equal(details.payload.completionStatus, 'draft');
     assert.equal(rejectedDocument.name, null);
-    assert.equal(rejectedDocument.qualityIssue.reason, 'IMAGE_BLANK');
+    assert.equal(rejectedDocument.qualityIssue.reason, 'DOCUMENT_PDF_REQUIRED');
+    assert.match(rejectedDocument.qualityIssue.message, /saved JPG.*require a PDF/i);
     const notification = await app.request('/api/notifications', { cookie: login.cookie });
     const pendingNotice = notification.payload.items.find((item) => item.type === 'profile_document_rejected');
     assert.ok(pendingNotice);
     assert.equal(pendingNotice.correctionDeadline, null);
+    assert.match(pendingNotice.body, /upload a PDF/i);
     assert.match(pendingNotice.body, /starts when you next sign in/i);
     assert.equal(fs.existsSync(path.join(dataDirectory, 'documents', `${documentId}.json`)), false);
 
@@ -2994,7 +3035,7 @@ test('startup rejects legacy blank employee images and allows replacement on sub
   });
 });
 
-test('repeat invalid documents block check-in for 72 hours without blocking check-out or admin policy settings', async (t) => {
+test('repeat invalid documents block check-in for 72 non-Sunday hours without blocking check-out or admin policy settings', async (t) => {
   const employeeId = 'EMP-QUALITY-BLOCK';
   const password = 'quality-block-password';
   const adminPassword = 'quality-admin-password';
@@ -3057,7 +3098,15 @@ test('repeat invalid documents block check-in for 72 hours without blocking chec
     const rejectionPayload = JSON.parse(rejected.body.toString());
     assert.equal(rejected.status, 422);
     assert.ok(Date.parse(rejectionPayload.attendanceBlockedUntil) > Date.now());
-    assert.ok(Math.abs(Date.parse(rejectionPayload.attendanceBlockedUntil) - Date.now() - 72 * 60 * 60 * 1000) < 5000);
+    const rejectedDetails = await app.request('/api/profile/details', { cookie: employeeLogin.cookie });
+    const rejectedIssue = rejectedDetails.payload.documents.find((item) => item.kind === 'qualification').qualityIssue;
+    assert.ok(rejectedIssue.blockedAt);
+    assert.equal(
+      Date.parse(rejectionPayload.attendanceBlockedUntil),
+      addDurationExcludingSundays(new Date(rejectedIssue.blockedAt), 72 * 60 * 60 * 1000).getTime(),
+    );
+    assert.match((await app.request('/api/notifications', { cookie: employeeLogin.cookie })).payload.items
+      .find((item) => item.type === 'profile_document_rejected').body, /72 hours excluding Sundays/i);
 
     const setProfileEnforcementOff = await app.request('/api/admin/profile-enforcement', {
       method: 'POST',

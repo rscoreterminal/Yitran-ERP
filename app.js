@@ -2816,7 +2816,7 @@ function renderEmployeeDetailsForm() {
     status.classList.toggle('is-rejected', Boolean(qualityIssue));
     card.querySelector('.profile-document-name').textContent = qualityIssue
       ? `${qualityIssue.message} Upload a valid PDF to restore completion. ${qualityIssue.correctionDeadline
-        ? 'If another upload is rejected after the timer expires, check-in will be blocked for 72 hours.'
+        ? 'If another upload is rejected after the timer expires, check-in will be blocked for 72 hours, excluding Sundays.'
         : 'Your 12-hour correction window starts when you sign in and receive this notification.'}`
       : documentInfo?.name || '';
     let countdown = card.querySelector('.profile-document-correction-countdown');
@@ -2849,8 +2849,8 @@ function renderEmployeeDetailsForm() {
       .some((item) => item.qualityIssue?.correctionDeadline);
     $('#employeeDetailsReadOnlyMessage').textContent = hasRejectedDocument
       ? correctionWindowStarted
-        ? 'Your submitted profile is now in progress because a document was rejected. Upload a valid PDF below before the 12-hour timer expires. A further rejected upload after expiry blocks check-in for 72 hours; check-out remains available.'
-        : 'Your submitted profile is now in progress because a document was rejected. Upload a valid PDF below. The 12-hour correction timer starts when you sign in and receive the rejection notification; a further rejected upload after expiry blocks check-in for 72 hours.'
+        ? 'Your submitted profile is now in progress because a document was rejected. Upload a valid PDF below before the 12-hour timer expires. A further rejected upload after expiry blocks check-in for 72 hours, excluding Sundays; check-out remains available.'
+        : 'Your submitted profile is now in progress because a document was rejected. Upload a valid PDF below. The 12-hour correction timer starts when you sign in and receive the rejection notification; a further rejected upload after expiry blocks check-in for 72 hours, excluding Sundays.'
       : 'To change anything, contact your administrator.';
   }
   $('#employeeDetailsActions').hidden = details.status === 'submitted';
@@ -2959,6 +2959,12 @@ async function normalizeProfileDocument(file) {
   return file;
 }
 
+async function isRecognizedImageDocument(file) {
+  const signature = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+  return (signature[0] === 0xff && signature[1] === 0xd8 && signature[2] === 0xff)
+    || (signature[0] === 0x89 && signature[1] === 0x50 && signature[2] === 0x4e && signature[3] === 0x47);
+}
+
 function openDocumentPreview({ file = null, src = '', mime = 'application/pdf', title, description, uploadAction = null }) {
   const dialog = $('#documentPreviewDialog');
   if (documentPreviewIsUploading) return;
@@ -3000,7 +3006,7 @@ function clearDocumentPreview() {
   $('#documentPreviewError').textContent = '';
 }
 
-async function previewSelectedProfileDocument(kind, file, uploadAction) {
+async function previewSelectedProfileDocument(kind, file, uploadAction, rejectImageAction = null) {
   if (!file) return;
   try {
     await normalizeProfileDocument(file);
@@ -3012,11 +3018,26 @@ async function previewSelectedProfileDocument(kind, file, uploadAction) {
       uploadAction,
     });
   } catch (error) {
+    let message = error.message;
+    if (rejectImageAction && file.size > 0 && file.size <= 2 * 1024 * 1024) {
+      try {
+        if (await isRecognizedImageDocument(file)) await rejectImageAction();
+      } catch (rejectionError) {
+        message = rejectionError.message;
+        if (rejectionError.payload?.code === 'EMPLOYEE_DOCUMENT_REJECTED') {
+          try {
+            await refreshEmployeeDetails({ quiet: true });
+          } catch (refreshError) {
+            showToast(`The upload was rejected. ${refreshError.message}`);
+          }
+        }
+      }
+    }
     const card = $(`[data-profile-document="${kind}"]`);
     if (card) {
       card.querySelector('.profile-document-status').textContent = 'Not uploaded';
       card.querySelector('.profile-document-status').classList.add('is-rejected');
-      card.querySelector('.profile-document-name').textContent = error.message;
+      card.querySelector('.profile-document-name').textContent = message;
     } else {
       showToast(error.message);
     }
@@ -3454,7 +3475,7 @@ function renderAdminDocumentsTab(container, data) {
       addProfileText(card, 'p', 'Legacy image · Replace with a PDF to meet current upload requirements.', 'admin-profile-document-legacy-note');
     }
     if (qualityIssue) {
-      addProfileText(card, 'p', 'Upload a valid PDF to restore completion. A further rejected upload after the 12-hour correction window blocks check-in for 72 hours.', 'muted');
+      addProfileText(card, 'p', 'Upload a valid PDF to restore completion. A further rejected upload after the 12-hour correction window blocks check-in for 72 hours, excluding Sundays.', 'muted');
       if (qualityIssue.correctionDeadline) {
         const countdown = addProfileText(card, 'strong', '', 'admin-document-correction-countdown');
         countdown.dataset.correctionDeadline = qualityIssue.correctionDeadline;
@@ -5663,7 +5684,19 @@ function attachEvents() {
     input.addEventListener('change', () => {
       const file = input.files[0] || null;
       input.value = '';
-      if (file) void previewSelectedProfileDocument(kind, file, () => uploadEmployeeDocument(kind, file));
+      if (file) void previewSelectedProfileDocument(
+        kind,
+        file,
+        () => uploadEmployeeDocument(kind, file),
+        () => api(`/api/profile/documents/${encodeURIComponent(kind)}`, {
+          method: 'PUT',
+          body: file,
+          headers: {
+            'Content-Type': file.type || 'application/octet-stream',
+            'X-File-Name': file.name.replace(/[^A-Za-z0-9._ -]/g, '_'),
+          },
+        }),
+      );
     });
     card.querySelector('.profile-document-choose').addEventListener('click', () => {
       input.removeAttribute('capture');
