@@ -94,6 +94,9 @@ let selectedAnnouncementFile = null;
 let removeAnnouncementAttachment = false;
 let initialAnnouncementExpiryDate = '';
 let employeeDetailsData = null;
+let documentPreviewObjectUrl = null;
+let documentPreviewUploadAction = null;
+let documentPreviewIsUploading = false;
 let profileDeadlineOffsetMs = 0;
 let profileDeadlineTimer = null;
 let profileDeadlineMilestones = new Set();
@@ -2829,6 +2832,7 @@ function renderEmployeeDetailsForm() {
       });
     } else countdown?.remove();
     card.querySelector('.profile-document-remove').hidden = !documentInfo?.name;
+    card.querySelector('.profile-document-preview').hidden = !documentInfo?.name;
     card.dataset.documentId = documentInfo?.name ? 'present' : '';
     const locked = details.status === 'submitted';
     card.querySelector('.profile-document-input').disabled = locked && !qualityIssue;
@@ -2955,6 +2959,60 @@ async function normalizeProfileDocument(file) {
   return file;
 }
 
+function openDocumentPreview({ file = null, src = '', title, description, uploadAction = null }) {
+  const dialog = $('#documentPreviewDialog');
+  if (documentPreviewIsUploading) return;
+  if (dialog.open) clearDocumentPreview();
+  if (documentPreviewObjectUrl) URL.revokeObjectURL(documentPreviewObjectUrl);
+  documentPreviewObjectUrl = file ? URL.createObjectURL(file) : null;
+  documentPreviewUploadAction = uploadAction;
+  documentPreviewIsUploading = false;
+  $('#documentPreviewTitle').textContent = title;
+  $('#documentPreviewDescription').textContent = description;
+  $('#documentPreviewError').textContent = '';
+  $('#documentPreviewConfirm').checked = false;
+  $('#documentPreviewConfirmRow').hidden = !uploadAction;
+  $('#documentPreviewConfirm').disabled = !uploadAction;
+  $('#confirmDocumentUpload').hidden = !uploadAction;
+  $('#confirmDocumentUpload').disabled = Boolean(uploadAction);
+  $('#confirmDocumentUpload').textContent = 'Upload this PDF';
+  $('#documentPreviewFrame').title = title;
+  $('#documentPreviewFrame').src = documentPreviewObjectUrl || src;
+  dialog.showModal();
+}
+
+function clearDocumentPreview() {
+  if (documentPreviewIsUploading) return;
+  if (documentPreviewObjectUrl) URL.revokeObjectURL(documentPreviewObjectUrl);
+  documentPreviewObjectUrl = null;
+  documentPreviewUploadAction = null;
+  $('#documentPreviewFrame').removeAttribute('src');
+  $('#documentPreviewConfirm').checked = false;
+  $('#documentPreviewError').textContent = '';
+}
+
+async function previewSelectedProfileDocument(kind, file, uploadAction) {
+  if (!file) return;
+  try {
+    await normalizeProfileDocument(file);
+    openDocumentPreview({
+      file,
+      title: `Review ${PROFILE_DOCUMENT_LABELS[kind].toLowerCase()}`,
+      description: `${file.name} · ${formatNotificationBytes(file.size)}. Check the preview and confirm this is the correct document before uploading.`,
+      uploadAction,
+    });
+  } catch (error) {
+    const card = $(`[data-profile-document="${kind}"]`);
+    if (card) {
+      card.querySelector('.profile-document-status').textContent = 'Not uploaded';
+      card.querySelector('.profile-document-status').classList.add('is-rejected');
+      card.querySelector('.profile-document-name').textContent = error.message;
+    } else {
+      showToast(error.message);
+    }
+  }
+}
+
 async function uploadEmployeeDocument(kind, file) {
   if (!file) return;
   const card = $(`[data-profile-document="${kind}"]`);
@@ -2989,6 +3047,7 @@ async function uploadEmployeeDocument(kind, file) {
     renderEmployeeDetailsForm();
     restoreEmployeeDetailsFormValues(latestFormValues);
     $('#employeeDetailsError').textContent = '';
+    return true;
   } catch (error) {
     const hasExistingDocument = Boolean(employeeDetailsData?.documents?.find((item) => item.kind === kind && item.name));
     status.textContent = error.payload?.code === 'EMPLOYEE_DOCUMENT_REJECTED'
@@ -3006,6 +3065,7 @@ async function uploadEmployeeDocument(kind, file) {
         showToast(`The upload was rejected. ${refreshError.message}`);
       }
     }
+    return false;
   } finally {
     progress.hidden = true;
     progress.setAttribute('value', '0');
@@ -3396,11 +3456,15 @@ function renderAdminDocumentsTab(container, data) {
       const base = `/api/admin/employees/${encodeURIComponent(data.employee.id)}/documents/${encodeURIComponent(kind)}`;
       const links = document.createElement('div');
       links.className = 'admin-profile-document-links';
-      const view = document.createElement('a');
-      view.href = base;
-      view.target = '_blank';
-      view.rel = 'noopener';
-      view.textContent = 'View';
+      const view = document.createElement('button');
+      view.type = 'button';
+      view.className = 'button';
+      view.textContent = 'Preview';
+      view.addEventListener('click', () => openDocumentPreview({
+        src: base,
+        title: `Preview ${label.toLowerCase()}`,
+        description: `${documentInfo.name} · ${formatNotificationBytes(documentInfo.size)}. Review the document contents; the preview does not verify its authenticity.`,
+      }));
       const download = document.createElement('a');
       download.href = `${base}?download=1`;
       download.download = documentInfo.name;
@@ -3421,9 +3485,11 @@ function renderAdminDocumentsTab(container, data) {
     uploadStatusText.textContent = 'Uploading document…';
     uploadStatus.append(uploadStatusText);
     input.addEventListener('change', () => {
-      if (input.files[0]) {
-        void uploadAdminProfileDocument(data.employee.id, kind, input.files[0], card, upload, uploadStatus);
-      }
+      const file = input.files[0] || null;
+      input.value = '';
+      if (file) void previewSelectedProfileDocument(kind, file, () => (
+        uploadAdminProfileDocument(data.employee.id, kind, file, card, upload, uploadStatus)
+      ));
     });
     const upload = document.createElement('button');
     upload.type = 'button';
@@ -3607,8 +3673,10 @@ async function uploadAdminProfileDocument(employeeId, kind, file, card, button, 
     });
     await loadAdminEmployeeDetails(employeeId, { quiet: true });
     await refreshProfileCompletionAdmin();
+    return true;
   } catch (error) {
     showToast(error.message);
+    return false;
   } finally {
     button.textContent = originalLabel;
     button.disabled = false;
@@ -5579,8 +5647,9 @@ function attachEvents() {
     const kind = card.dataset.profileDocument;
     const input = card.querySelector('.profile-document-input');
     input.addEventListener('change', () => {
-      if (input.files[0]) void uploadEmployeeDocument(kind, input.files[0]);
+      const file = input.files[0] || null;
       input.value = '';
+      if (file) void previewSelectedProfileDocument(kind, file, () => uploadEmployeeDocument(kind, file));
     });
     card.querySelector('.profile-document-choose').addEventListener('click', () => {
       input.removeAttribute('capture');
@@ -5589,7 +5658,59 @@ function attachEvents() {
     card.querySelector('.profile-document-remove').addEventListener('click', () => {
       void removeEmployeeDocument(kind);
     });
+    card.querySelector('.profile-document-preview').addEventListener('click', () => {
+      const documentInfo = employeeDetailsData?.documents?.find((item) => item.kind === kind && item.name);
+      if (!documentInfo) return;
+      openDocumentPreview({
+        src: `/api/profile/documents/${encodeURIComponent(kind)}?preview=1`,
+        title: `Preview ${PROFILE_DOCUMENT_LABELS[kind].toLowerCase()}`,
+        description: `${documentInfo.name} · ${formatNotificationBytes(documentInfo.size)}. Review the document contents; the preview does not verify its authenticity.`,
+      });
+    });
   });
+  $('#documentPreviewConfirm').addEventListener('change', (event) => {
+    $('#confirmDocumentUpload').disabled = !event.currentTarget.checked || documentPreviewIsUploading;
+  });
+  $('#confirmDocumentUpload').addEventListener('click', async () => {
+    if (!documentPreviewUploadAction || !$('#documentPreviewConfirm').checked || documentPreviewIsUploading) return;
+    const button = $('#confirmDocumentUpload');
+    const cancel = $('#cancelDocumentPreview');
+    const close = $('#closeDocumentPreview');
+    documentPreviewIsUploading = true;
+    button.disabled = true;
+    button.textContent = 'Uploading…';
+    cancel.disabled = true;
+    close.disabled = true;
+    $('#documentPreviewConfirm').disabled = true;
+    setUploadBusy(button, true);
+    try {
+      const uploaded = await documentPreviewUploadAction();
+      if (uploaded) {
+        documentPreviewIsUploading = false;
+        $('#documentPreviewDialog').close();
+      } else {
+        $('#documentPreviewError').textContent = 'Upload was not completed. Review the upload status and try again.';
+      }
+    } finally {
+      documentPreviewIsUploading = false;
+      button.textContent = 'Upload this PDF';
+      button.disabled = !$('#documentPreviewConfirm').checked;
+      cancel.disabled = false;
+      close.disabled = false;
+      $('#documentPreviewConfirm').disabled = false;
+      setUploadBusy(button, false);
+    }
+  });
+  $('#closeDocumentPreview').addEventListener('click', () => {
+    if (!documentPreviewIsUploading) $('#documentPreviewDialog').close();
+  });
+  $('#cancelDocumentPreview').addEventListener('click', () => {
+    if (!documentPreviewIsUploading) $('#documentPreviewDialog').close();
+  });
+  $('#documentPreviewDialog').addEventListener('cancel', (event) => {
+    if (documentPreviewIsUploading) event.preventDefault();
+  });
+  $('#documentPreviewDialog').addEventListener('close', clearDocumentPreview);
   $('#profileCompletionSettingsButton').addEventListener('click', openProfileCompletionSettings);
   $('#remindIncompleteEmployeesButton').addEventListener('click', () => { void sendProfileReminder(); });
   $('#remindSelectedEmployeesButton').addEventListener('click', () => {

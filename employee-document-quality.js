@@ -1,4 +1,5 @@
 const sharp = require('sharp');
+const zlib = require('node:zlib');
 
 const MIN_IMAGE_DIMENSION = 320;
 const SAMPLE_SIZE = 64;
@@ -9,6 +10,7 @@ const INVALID_IMAGE_MESSAGE = 'This image could not be read.';
 const SMALL_IMAGE_MESSAGE = 'This image is too small to review.';
 const BLANK_IMAGE_MESSAGE = 'This image appears blank or lacks enough visible detail to review.';
 const INVALID_PDF_MESSAGE = 'This PDF is incomplete or contains unsupported active content. Upload a complete, safe PDF document.';
+const EMPTY_PDF_MESSAGE = 'This PDF has no readable page content. Upload a document that contains text or a scanned page.';
 
 function qualityFailure(code, message) {
   return { valid: false, code, message };
@@ -38,11 +40,96 @@ function inspectPixels(pixels, width, height) {
   return { contrast, edgeRatio: comparisons ? edges / comparisons : 0 };
 }
 
-async function inspectEmployeeDocument(buffer, mime) {
+function inspectPdfContent(buffer) {
+  const source = buffer.toString('latin1');
+  const streams = [];
+  let totalDecodedBytes = 0;
+  let cursor = 0;
+  while (cursor < source.length) {
+    const streamMatch = /stream(?:\r\n|\n|\r)/g;
+    streamMatch.lastIndex = cursor;
+    const match = streamMatch.exec(source);
+    if (!match) break;
+    const dataStart = streamMatch.lastIndex;
+    const dataEnd = source.indexOf('endstream', dataStart);
+    if (dataEnd < 0) break;
+    const dictionaryStart = source.lastIndexOf('<<', match.index);
+    const dictionaryEnd = dictionaryStart >= 0 ? source.indexOf('>>', dictionaryStart) : -1;
+    const dictionary = dictionaryEnd >= 0 && dictionaryEnd <= match.index
+      ? source.slice(dictionaryStart, dictionaryEnd + 2)
+      : '';
+    let dataEndTrimmed = dataEnd;
+    if (source[dataEndTrimmed - 1] === '\n') dataEndTrimmed -= 1;
+    if (source[dataEndTrimmed - 1] === '\r') dataEndTrimmed -= 1;
+    const raw = Buffer.from(source.slice(dataStart, dataEndTrimmed), 'latin1');
+    let stream = raw;
+    if (/\/FlateDecode\b/.test(dictionary)) {
+      try {
+        stream = zlib.inflateSync(raw, { maxOutputLength: 4 * 1024 * 1024 });
+      } catch {
+        cursor = dataEnd + 9;
+        continue;
+      }
+    }
+    totalDecodedBytes += stream.length;
+    if (totalDecodedBytes > 10 * 1024 * 1024) return { hasPage: false, hasImage: false, text: '' };
+    streams.push(stream.toString('latin1'));
+    cursor = dataEnd + 9;
+  }
+  const decoded = streams.join('\n');
+  const hasPage = /\/Type\s*\/Page\b/.test(source) || streams.some((stream) => /\/Type\s*\/Page\b/.test(stream));
+  if (!hasPage) return false;
+  const hasImage = /\/Subtype\s*\/Image\b/.test(source) && /\bDo\b/.test(decoded);
+  const textBlocks = decoded.match(/BT[\s\S]*?ET/g) || [];
+  const text = textBlocks.flatMap((block) => {
+    const strings = [];
+    for (const match of block.matchAll(/\(((?:\\.|[^\\)])*)\)\s*(?:Tj|'|")/g)) {
+      strings.push(match[1]
+        .replace(/\\([\\()])/g, '$1')
+        .replace(/\\([nrtbf])/g, (_whole, escaped) => ({ n: '\n', r: '\r', t: '\t', b: '\b', f: '\f' })[escaped]));
+    }
+    for (const match of block.matchAll(/<([0-9a-f]{2,})>\s*Tj/gi)) {
+      const bytes = match[1].match(/.{2}/g) || [];
+      strings.push(bytes.map((byte) => {
+        const code = Number.parseInt(byte, 16);
+        return code >= 32 && code <= 126 ? String.fromCharCode(code) : ' ';
+      }).join(''));
+    }
+    return strings;
+  }).join(' ').replace(/\s+/g, ' ').trim();
+  return { hasPage, hasImage, text };
+}
+
+function documentKindMatchesText(kind, text) {
+  const normalized = text.toLocaleLowerCase('en');
+  if (kind === 'aadhaarCard') {
+    return /\b(aadhaar|aadhar|uidai)\b|unique identification/.test(normalized);
+  }
+  if (kind === 'qualification') {
+    return /\b(mark\s*sheet|marksheet|transcript|diploma|degree|certificate|qualification|bachelor|master|university|education board)\b/.test(normalized);
+  }
+  if (kind === 'resume') {
+    if (/\b(resume|curriculum vitae|work experience|professional experience|employment history|work history)\b/.test(normalized)) return true;
+    return ['skills', 'education', 'experience'].filter((term) => normalized.includes(term)).length >= 2;
+  }
+  return true;
+}
+
+async function inspectEmployeeDocument(buffer, mime, kind) {
   if (mime === 'application/pdf') {
     const pdf = buffer.toString('latin1');
     if (!/%%EOF\s*$/.test(pdf) || /\/(?:JavaScript|JS|Launch|OpenAction)\b/i.test(pdf)) {
       return qualityFailure('PDF_INVALID', INVALID_PDF_MESSAGE);
+    }
+    const content = inspectPdfContent(buffer);
+    if (!content || !content.hasPage || (!content.hasImage && content.text.replace(/\W/g, '').length < 8)) {
+      return qualityFailure('PDF_EMPTY', EMPTY_PDF_MESSAGE);
+    }
+    if (content.text && kind && !documentKindMatchesText(kind, content.text)) {
+      return qualityFailure(
+        'DOCUMENT_TYPE_MISMATCH',
+        'The readable PDF content does not appear to match this document type. Preview it and upload the correct document.',
+      );
     }
     return { valid: true, mime };
   }
@@ -83,4 +170,6 @@ module.exports = {
   SMALL_IMAGE_MESSAGE,
   BLANK_IMAGE_MESSAGE,
   INVALID_PDF_MESSAGE,
+  EMPTY_PDF_MESSAGE,
+  documentKindMatchesText,
 };

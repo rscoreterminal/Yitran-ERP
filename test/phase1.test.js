@@ -98,7 +98,11 @@ test('location helpers validate coordinates, shorten addresses, and bound cache'
 test('employee document checker rejects blank, corrupt, and low-resolution images', async () => {
   const readable = await makeReadableDocumentImage();
   assert.deepEqual(await inspectEmployeeDocument(readable, 'image/png'), { valid: true, mime: 'image/png' });
-  assert.equal((await inspectEmployeeDocument(Buffer.from('%PDF-1.4\n%%EOF'), 'application/pdf')).valid, true);
+  assert.equal((await inspectEmployeeDocument(makePdf('A valid document'), 'application/pdf')).valid, true);
+  assert.equal((await inspectEmployeeDocument(makePdf('UIDAI Aadhaar identification'), 'application/pdf', 'aadhaarCard')).valid, true);
+  assert.equal((await inspectEmployeeDocument(makePdf('Employee experience and work history'), 'application/pdf', 'qualification')).code, 'DOCUMENT_TYPE_MISMATCH');
+  assert.equal((await inspectEmployeeDocument(makePdf('', { scanned: true }), 'application/pdf')).valid, true);
+  assert.equal((await inspectEmployeeDocument(Buffer.from('%PDF-1.4\n%%EOF'), 'application/pdf')).code, 'PDF_EMPTY');
   assert.equal((await inspectEmployeeDocument(Buffer.from('%PDF-1.4'), 'application/pdf')).code, 'PDF_INVALID');
   assert.equal((await inspectEmployeeDocument(Buffer.from('%PDF-1.4\n/JavaScript\n%%EOF'), 'application/pdf')).code, 'PDF_INVALID');
 
@@ -820,6 +824,37 @@ function validAadhaar(prefix = '23456789012') {
     if (isVerhoeffValid(candidate)) return candidate;
   }
   throw new Error('Could not generate test Aadhaar checksum.');
+}
+
+function makePdf(text, { scanned = false } = {}) {
+  const content = scanned
+    ? '/Im0 Do\n'
+    : `BT /F1 12 Tf 12 24 Td (${String(text).replace(/[\\()]/g, '\\$&')}) Tj ET\n`;
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources ${scanned
+      ? '<< /XObject << /Im0 6 0 R >> >>'
+      : '<< /Font << /F1 4 0 R >> >>'} /Contents 5 0 R >>`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    `<< /Length ${Buffer.byteLength(content, 'latin1')} >>\nstream\n${content}endstream`,
+  ];
+  if (scanned) {
+    objects.push('<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length 3 >>\nstream\n\u0000\u0000\u0000\nendstream');
+  }
+  let pdf = '%PDF-1.4\n';
+  const offsets = [0];
+  objects.forEach((object, index) => {
+    offsets.push(Buffer.byteLength(pdf, 'latin1'));
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
+  });
+  const xrefOffset = Buffer.byteLength(pdf, 'latin1');
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  offsets.slice(1).forEach((offset) => {
+    pdf += `${String(offset).padStart(10, '0')} 00000 n \n`;
+  });
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+  return Buffer.from(pdf, 'latin1');
 }
 
 function isKolkataDayOff(dateString, holidays) {
@@ -2226,6 +2261,9 @@ test('local UI and Leaflet assets are served with the required CSP', async (t) =
     assert.match(markup, /id="deleteSelectedRecordsButton"/);
     assert.match(markup, /id="applyEmployeeBulkAction"/);
     assert.match(markup, /id="bulkApproveReviews"/);
+    assert.match(markup, /id="documentPreviewDialog"/);
+    assert.match(markup, /id="documentPreviewConfirm"/);
+    assert.match(markup, /id="documentPreviewFrame"[^>]*sandbox="allow-scripts"/);
 
     const leaflet = await fetch(`${app.baseUrl}/assets/leaflet/leaflet.js`);
     assert.equal(leaflet.status, 200);
@@ -2233,6 +2271,7 @@ test('local UI and Leaflet assets are served with the required CSP', async (t) =
     const policy = leaflet.headers.get('content-security-policy');
     assert.match(policy, /img-src 'self' data: https:\/\/tile\.openstreetmap\.org/);
     assert.match(policy, /connect-src 'self' https:\/\/nominatim\.openstreetmap\.org/);
+    assert.match(policy, /frame-src 'self' blob:/);
     assert.doesNotMatch(policy, /script-src[^;]*https?:\/\//);
 
     const license = await fetch(`${app.baseUrl}/assets/leaflet/LICENSE.txt`);
@@ -2813,7 +2852,16 @@ test('employee details accept PDF only for employee and administrator uploads', 
     });
     assert.equal(photoUpload.status, 415);
 
-    const pdf = Buffer.from('%PDF-1.4\nValid employee document\n%%EOF', 'utf8');
+    const unrelatedPdf = await app.requestRaw('/api/profile/documents/qualification', {
+      method: 'PUT', cookie: employeeCookie,
+      headers: { 'Content-Type': 'application/pdf', 'X-File-Name': 'wrong-document.pdf' },
+      body: makePdf('Employment history and work experience'),
+    });
+    assert.equal(unrelatedPdf.status, 422);
+    assert.equal(JSON.parse(unrelatedPdf.body.toString()).code, 'EMPLOYEE_DOCUMENT_REJECTED');
+    const rejectedDetails = await app.request('/api/profile/details', { cookie: employeeCookie });
+    assert.equal(rejectedDetails.payload.documents.find((item) => item.kind === 'qualification').qualityIssue.reason, 'DOCUMENT_TYPE_MISMATCH');
+    const pdf = makePdf('University qualification certificate');
     const employeePdf = await app.requestRaw('/api/profile/documents/qualification', {
       method: 'PUT', cookie: employeeCookie,
       headers: { 'Content-Type': 'application/pdf', 'X-File-Name': 'qualification.pdf' },
@@ -2844,7 +2892,7 @@ test('employee details accept PDF only for employee and administrator uploads', 
         method: 'PUT',
         cookie: adminCookie,
         headers: { 'Content-Type': 'application/pdf', 'X-File-Name': 'resume.pdf' },
-        body: pdf,
+        body: makePdf('Employment history and experience'),
       },
     );
     assert.equal(adminPdf.status, 200, adminPdf.body.toString());
@@ -2918,7 +2966,7 @@ test('startup rejects legacy blank employee images and allows replacement on sub
       method: 'PUT',
       cookie: login.cookie,
       headers: { 'Content-Type': 'application/pdf', 'X-File-Name': 'replacement.pdf' },
-      body: Buffer.from('%PDF-1.4\nValid replacement\n%%EOF'),
+      body: makePdf('Updated qualification'),
     });
     assert.equal(replacement.status, 200);
     const replacementPayload = JSON.parse(replacement.body.toString());
@@ -3035,7 +3083,7 @@ test('repeat invalid documents block check-in for 72 hours without blocking chec
       method: 'PUT',
       cookie: employeeLogin.cookie,
       headers: { 'Content-Type': 'application/pdf', 'X-File-Name': 'qualification.pdf' },
-      body: Buffer.from('%PDF-1.4\nValid replacement\n%%EOF'),
+      body: makePdf('Updated qualification'),
     });
     assert.equal(validReplacement.status, 200);
     const validReplacementPayload = JSON.parse(validReplacement.body.toString());
@@ -3071,7 +3119,6 @@ test('employee details are plaintext, role-scoped, versioned, and deletable', as
     assert.equal(draft.payload.fields.aadhaarNumber, formatted);
     assert.equal((await app.request('/api/bootstrap', { cookie: employeeCookie })).payload.employees.length, 0);
 
-    const pdf = Buffer.from('%PDF-1.4\nprivate-document-content\n%%EOF', 'utf8');
     const badPdf = await app.requestRaw(`/api/profile/documents/aadhaarCard`, {
       method: 'PUT', cookie: employeeCookie, headers: { 'Content-Type': 'application/pdf', 'X-File-Name': 'bad.pdf' },
       body: Buffer.from('%PDF-1.4\n/JavaScript\n'),
@@ -3083,9 +3130,9 @@ test('employee details are plaintext, role-scoped, versioned, and deletable', as
     });
     assert.equal(badType.status, 415);
     for (const [kind, body, name, mime] of [
-      ['aadhaarCard', pdf, 'aadhaar.pdf', 'application/pdf'],
-      ['qualification', pdf, 'qualification.pdf', 'application/pdf'],
-      ['resume', pdf, 'resume.pdf', 'application/pdf'],
+      ['aadhaarCard', makePdf('Aadhaar identification card'), 'aadhaar.pdf', 'application/pdf'],
+      ['qualification', makePdf('University qualification certificate'), 'qualification.pdf', 'application/pdf'],
+      ['resume', makePdf('Employment history and experience'), 'resume.pdf', 'application/pdf'],
     ]) {
       const upload = await app.requestRaw(`/api/profile/documents/${kind}`, {
         method: 'PUT', cookie: employeeCookie, headers: { 'Content-Type': mime, 'X-File-Name': name }, body,
@@ -3101,7 +3148,8 @@ test('employee details are plaintext, role-scoped, versioned, and deletable', as
     assert.equal(stateText.includes('private-document-content'), false);
     const storedDocuments = fs.readdirSync(path.join(dataDirectory, 'documents'))
       .map((filename) => JSON.parse(fs.readFileSync(path.join(dataDirectory, 'documents', filename), 'utf8')));
-    assert.ok(storedDocuments.some((document) => Buffer.from(document.data, 'base64').equals(pdf)));
+    assert.ok(storedDocuments.some((document) => Buffer.from(document.data, 'base64')
+      .equals(makePdf('Aadhaar identification card'))));
 
     const adminBootstrap = await app.request('/api/bootstrap', { cookie: adminCookie });
     const bootstrapText = JSON.stringify(adminBootstrap.payload);
@@ -3125,6 +3173,10 @@ test('employee details are plaintext, role-scoped, versioned, and deletable', as
     assert.equal(ownDocument.headers.get('cache-control'), 'private, no-store');
     assert.equal(ownDocument.headers.get('content-security-policy'), 'sandbox; default-src \'none\'');
     const storedDocumentId = storedState.employeeDetails[employee.id].documents.aadhaarCard.docId;
+    const ownDocumentPreview = await app.requestRaw('/api/profile/documents/aadhaarCard?preview=1', { cookie: employeeCookie });
+    assert.equal(ownDocumentPreview.status, 200);
+    assert.match(ownDocumentPreview.headers.get('content-disposition'), /^inline;/);
+    assert.deepEqual(ownDocumentPreview.body, Buffer.from(storedDocuments.find((item) => item.id === storedDocumentId).data, 'base64'));
     for (const staticPath of [
       '/data/attendance.json',
       `/data/documents/${storedDocumentId}.json`,
@@ -3167,6 +3219,7 @@ test('employee details are plaintext, role-scoped, versioned, and deletable', as
     const adminDocument = await app.requestRaw(`/api/admin/employees/${encodeURIComponent(employee.id)}/documents/aadhaarCard`, { cookie: adminCookie });
     assert.equal(adminDocument.status, 200);
     assert.equal(adminDocument.headers.get('content-type'), 'application/pdf');
+    assert.match(adminDocument.headers.get('content-disposition'), /^inline;/);
     assert.equal(adminDocument.headers.get('content-security-policy'), "sandbox; default-src 'none'");
     const deniedAdminDocument = await app.requestRaw(`/api/admin/employees/${encodeURIComponent(employee.id)}/documents/aadhaarCard`, { cookie: employeeCookie });
     assert.equal(deniedAdminDocument.status, 403);

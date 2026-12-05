@@ -2398,3 +2398,49 @@ td.name { color: var(--text); font-weight: 700; }
   .upload-operation-status.is-loading::before,
   .employee-import-status.is-loading::before { animation: none; }
 }
+.document-preview-dialog {
+  display: grid;
+  width: min(920px, calc(100vw - 32px));
+  max-width: none;
+  max-height: min(92dvh, 900px);
+  grid-template-rows: auto minmax(320px, 1fr) auto auto auto;
+  gap: 14px;
+  padding: 20px;
+  border-color: var(--border2);
+  background: var(--surface);
+}
+.document-preview-dialog:not([open]) { display: none; }
+.document-preview-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
+.document-preview-header .eyebrow { margin: 0 0 4px; color: var(--blue); font-size: 10px; font-weight: 800; letter-spacing: .1em; }
+.document-preview-header h2 { margin: 0; color: var(--text); font: 700 20px var(--font-heading); overflow-wrap: anywhere; }
+.document-preview-header p:last-child { margin: 5px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.document-preview-dialog iframe { width: 100%; min-height: 320px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface2); }
+.document-preview-confirm { display: flex; align-items: flex-start; gap: 10px; padding: 12px; border: 1px solid var(--border2); border-radius: 11px; background: var(--surface2); color: var(--text2); font-size: 12px; line-height: 1.5; }
+.document-preview-confirm input { width: 18px; height: 18px; flex: 0 0 auto; margin: 1px 0 0; accent-color: var(--blue); }
+.document-preview-confirm:focus-within { outline: 3px solid color-mix(in srgb, var(--blue) 25%, transparent); outline-offset: 2px; }
+.document-preview-error { margin: 0; }
+.document-preview-dialog .dialog-actions { margin-top: 0; }
+.profile-document-preview { flex: 0 0 auto; }
+.profile-document-card .profile-document-preview[hidden] { display: none; }
+.admin-profile-document-links .button { min-height: 36px; padding: 7px 11px; font-size: 12px; }
+@media (max-width: 760px) {
+  .document-preview-dialog {
+    position: fixed;
+    inset: auto 0 0;
+    width: 100%;
+    height: min(94dvh, 900px);
+    max-height: 94dvh;
+    grid-template-rows: auto minmax(0, 1fr) auto auto auto;
+    margin: 0;
+    padding: 18px 14px calc(14px + env(safe-area-inset-bottom));
+    border-right: 0;
+    border-bottom: 0;
+    border-left: 0;
+    border-radius: 20px 20px 0 0;
+  }
+  .document-preview-dialog iframe { min-height: 0; }
+  .document-preview-dialog .dialog-actions .button { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .document-preview-confirm:focus-within { transition: none; }
+}

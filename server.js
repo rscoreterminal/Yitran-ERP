@@ -2246,7 +2246,7 @@ async function handleApiInternal(request, response, url) {
       if (!metadata) return sendJson(response, 404, { error: 'Document not found.' });
       const document = await documentStore.readDocument(metadata.docId);
       if (!document) return sendJson(response, 404, { error: 'Document not found.' });
-      await writeProfileDocument(response, document, metadata.name, true);
+      await writeProfileDocument(response, document, metadata.name, url.searchParams.get('preview') !== '1');
       return;
     }
     const activeQualityIssue = details.documentQualityIssues[kind] && !details.documentQualityIssues[kind].resolvedAt;
@@ -2271,7 +2271,7 @@ async function handleApiInternal(request, response, url) {
     }
     const mime = sniffDocument(buffer);
     if (!mime) return sendCodedError(response, 415, 'Only valid PDF documents are allowed.', 'UNSUPPORTED_DOCUMENT');
-    const quality = await inspectEmployeeDocument(buffer, mime);
+    const quality = await inspectEmployeeDocument(buffer, mime, kind);
     if (!quality.valid) {
       const previous = details.documents[kind];
       const issue = recordDocumentQualityRejection(details, kind, quality, {
@@ -2603,7 +2603,7 @@ async function handleApiInternal(request, response, url) {
     }
     const mime = sniffDocument(buffer);
     if (!mime) return sendCodedError(response, 415, 'Only valid PDF documents are allowed.', 'UNSUPPORTED_DOCUMENT');
-    const quality = await inspectEmployeeDocument(buffer, mime);
+    const quality = await inspectEmployeeDocument(buffer, mime, kind);
     if (!quality.valid) {
       const previous = details.documents[kind];
       const issue = recordDocumentQualityRejection(details, kind, quality, {
@@ -3797,7 +3797,7 @@ function serveStatic(request, response, pathname) {
       'Content-Type': 'text/plain; charset=utf-8',
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
-      'Content-Security-Policy': "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'; connect-src 'self' https://nominatim.openstreetmap.org; base-uri 'none'; frame-ancestors 'none'",
+      'Content-Security-Policy': "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; media-src 'self' blob:; frame-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'; connect-src 'self' https://nominatim.openstreetmap.org; base-uri 'none'; frame-ancestors 'none'",
       'Referrer-Policy': 'same-origin',
     }).end('File not found');
     return;
@@ -3824,7 +3824,7 @@ function serveStatic(request, response, pathname) {
   }
   const securityHeaders = {
     'X-Content-Type-Options': 'nosniff',
-    'Content-Security-Policy': "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'; connect-src 'self' https://nominatim.openstreetmap.org; base-uri 'none'; frame-ancestors 'none'",
+    'Content-Security-Policy': "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; media-src 'self' blob:; frame-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'; connect-src 'self' https://nominatim.openstreetmap.org; base-uri 'none'; frame-ancestors 'none'",
     'Referrer-Policy': 'same-origin',
   };
   if (requested === 'sw.js' && process.env.DISABLE_SERVICE_WORKER === '1') {
